@@ -9,3 +9,5 @@ node_modules/
 /web/src/wasm/
 /web/test-results/
 /web/playwright-report/
+
+/.worktrees*
