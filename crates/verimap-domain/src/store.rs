@@ -704,6 +704,28 @@ pub(crate) mod tests {
     fn changes_merge_and_errors_explain_themselves() {
         let mut c = Changes::default();
         assert!(c.is_empty());
+        // Each part on its own makes the changes non-empty.
+        assert!(
+            !Changes {
+                clock: true,
+                ..Changes::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                entities: BTreeSet::from([id("trk:1")]),
+                ..Changes::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                annotations: BTreeSet::from([id("op:1")]),
+                ..Changes::default()
+            }
+            .is_empty()
+        );
         c.merge(Changes {
             clock: true,
             entities: BTreeSet::from([id("trk:1")]),

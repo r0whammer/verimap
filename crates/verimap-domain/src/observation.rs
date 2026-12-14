@@ -367,6 +367,26 @@ mod tests {
     }
 
     #[test]
+    fn scene_frame_envelope_from_a_source_registered_in_another_frame_is_rejected() {
+        // The second operand of the frame check: the envelope is in the scene
+        // frame, but the source registered a sensor frame.
+        let bounds =
+            SceneBounds::new((-10_000, 10_000), (-10_000, 10_000), (-1_000, 1_000)).unwrap();
+        let mut n = Normalizer::new(bounds);
+        n.register(SourceRegistration {
+            id: SourceId::new("s", "cam-1").unwrap(),
+            session: 1,
+            clock_domain: "scene".into(),
+            frame_id: "camera".into(),
+            transform_version: 1,
+        });
+        assert_eq!(
+            n.normalize(&envelope(1)),
+            Err(ObservationError::UnknownFrame)
+        );
+    }
+
+    #[test]
     fn rejects_envelope_problems_before_payload() {
         let mut n = normalizer();
         type Case = (fn(&mut ObservationEnvelope), ObservationError);
