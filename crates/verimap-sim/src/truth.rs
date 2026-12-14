@@ -37,6 +37,12 @@ pub(crate) struct Truth {
 }
 
 impl Truth {
+    /// Known platform position at `tick`, millimetres. The demo platform
+    /// follows the vehicle path; this is an assumption, not an estimate.
+    pub(crate) fn platform_position_mm(&self, tick: u64) -> (i64, i64) {
+        self.vehicle.position(tick)
+    }
+
     pub(crate) fn positions(&self, tick: u64) -> impl Iterator<Item = (EntityClass, (i64, i64))> {
         std::iter::once((EntityClass::Vehicle, self.vehicle.position(tick))).chain(
             self.others
