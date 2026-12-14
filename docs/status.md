@@ -194,8 +194,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2296/2302 lines
-(99.74%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2461/2467 lines
+(99.76%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -229,9 +229,10 @@ the CI job summary, not a PR comment.
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
 | Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 (0.4 adds session files) | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
+| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
 
-Pose/camera/LiDAR sources, surface rendering, and the rest of M2 are not
-started. Issues #3–#13.
+Camera/LiDAR sources, surface rendering, and the rest of M2 are not
+started. Issues #4–#13.
 
 ## Not started
 
