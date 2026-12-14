@@ -16,7 +16,7 @@ committed snapshot of the compiled theorems (see
 [Inventory and regression gate](#inventory-and-regression-gate)). Every
 public function in `crates/verimap-kernel`, by its fully qualified path,
 is a production symbol of a property; `just audit` fails if one is not.
-The current kernel has 11 public functions, and each has a checked
+The current kernel has 16 public functions, and each has a checked
 property. Nothing outside this crate is extracted, so proof coverage of
 the rest of the program is zero by the boundary in the next section, not
 by a missing theorem.
@@ -54,9 +54,13 @@ accuracy, geodesy, rendering, persistence, or the application as a whole.
 | 3 | `slot.duplicate-conflict` | At the live revision, equal content is `Duplicate` and different content is `Conflict`; repeating an applied upsert is a no-op `Duplicate`; repeating a delete at its revision is `Duplicate` | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_delete`, `VeriMap.slot_upsert` | none | `Revisions.lean`: `slot_upsert_same_revision`, `slot_upsert_idempotent`, `slot_delete_repeat_is_duplicate` | `same_content` is computed by the domain store (equal fix and source for tracks, equal annotation for markers); that comparison is tested, not proved | proof checked | see below |
 | 4 | `slot.tombstone` | A tombstone is never overwritten or re-deleted: no upsert applies to a deleted slot, and a delete leaves it unchanged. Upsert applies exactly when the slot is vacant or live at a lower revision; delete exactly when live at a lower revision | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_delete`, `VeriMap.slot_upsert` | one scene epoch (the slot type has no epoch) | `Revisions.lean`: `slot_upsert_keeps_tombstone`, `slot_delete_keeps_tombstone`, `slot_upsert_apply_iff`, `slot_delete_apply_iff` | the store keeps every tombstone for the session (tested) | proof checked | see below |
 | 5 | `slot.revision-monotone` | The revision a slot records never decreases | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_delete`, `VeriMap.slot_upsert` | none (`Vacant` counts as revision 0, `Spec/Slots.lean`) | `Revisions.lean`: `slot_upsert_revision_monotone`, `slot_delete_revision_monotone` | none | proof checked | see below |
-| 6 | `store.invalid-update-no-effect` | Invalid update has no effect (whole command or event) | — | — | — | — | none | not modeled (#20) | — |
+| 6a | `clock.advance` | A rejected clock update returns the current tick. An accepted update advances to the requested tick with a matching timestamp | `verimap_kernel::advance_clock` | `VeriMap.advance_clock` | none (all `u64` triples) | `Clock.lean`: `advance_clock_spec` | none | proof checked | see below |
+| 6b | `store.invalid-update-no-effect` | Invalid update has no effect (whole command or event) | — | — | — | — | none | not modeled (#20) | — |
 | 7 | `sequence.next` | The authority sequence step is `last + 1` below `u64::MAX` and reports `SequenceExhausted` at the maximum; it never wraps | `verimap_kernel::next_sequence` | `VeriMap.next_sequence` | none | `Revisions.lean`: `next_sequence_spec` | none | proof checked | see below |
 | 8 | `slot.base-revision` | An edit's base revision matches exactly when the object is live at that revision | `verimap_kernel::base_revision_matches` | `VeriMap.base_revision_matches` | none | `Revisions.lean`: `base_revision_matches_spec` | none | proof checked | see below |
+| 9a | `cell.index` | Floor division by 1000 within ±100 km, rejecting coordinates outside the range without panic | `verimap_kernel::cell_index` | `VeriMap.cell_index` | none (all i64) | `Cells.lean`: `cell_index_spec`, `cell_index_in_range` | none | proof checked | fd23c93 |
+| 9b | `cell.split` | Split a cell into chunk * 32 + local with local in 0..32, rejecting out-of-range cells without panic | `verimap_kernel::chunk_cell` | `VeriMap.chunk_cell` | none (all i64) | `Cells.lean`: `chunk_cell_spec` | none | proof checked | fd23c93 |
+| 9c | `cell.accessors` | ChunkCell accessors return the stored chunk and local indices | `verimap_kernel::ChunkCell::chunk`, `verimap_kernel::ChunkCell::local` | `VeriMap.ChunkCell.impl.chunk`, `VeriMap.ChunkCell.impl.local` | none | `Cells.lean`: `ChunkCell.chunk_spec`, `ChunkCell.local_spec` | none | proof checked | fd23c93 |
 
 <!-- proof-inventory:end -->
 
@@ -76,13 +80,19 @@ property test that random journals replay to the same state), not by a
 proof. No theorem here yet says that a whole scene, a batch, or a replay
 has these properties.
 
-Row 6 at the slot level is part of row 2: a refused decision returns the
-input slot. The store-level claim needs more. A rejected event or command
-must leave the entire scene unchanged, so the store validates the whole
-event before mutating (`SceneStore::plan`, then commit). That is tested,
-not modeled.
+Row 6a covers the clock tick alone. The store supplies its current tick,
+the requested tick and the event timestamp. It uses the accepted tick to
+plan freshness changes and returns an error on either rejection. Row 2
+covers refused slot writes. Neither proof covers how the store composes
+these transitions with sequence checks, change tracking or map mutations.
+That integration is tested. Chunk revision and bounds checks are candidates
+for the next transitions.
 
-**Last checked:** rows 1a–1d were introduced and checked in commit
+**Last checked:** On 2026-12-13, `just check-generated` and `just audit`
+checked the kernel and proofs at `db196de`, including row 6a. The audit
+covered 98 theorems including auxiliary lemmas.
+
+Rows 1a–1d were introduced and checked in commit
 `896e1c5`. Row 1e was introduced with the inventory (issue #41). On
 2026-12-13, on that change's tree (commit `4edde69`), `just check-generated`
 and `just audit` checked rows 1a–8: the regenerated model was unchanged,
@@ -157,7 +167,7 @@ the base do not count, and none may be deleted or edited):
 
 A new public kernel function needs a property in the same change: proof
 checked, or *not modeled*/*model generated*/*proof pending* with a rationale
-and a follow-up issue. Row 6 is tracked this way under #20. The step also
+and a follow-up issue. Row 6b is tracked this way under #20. The step also
 writes a report to the job summary: property counts by status in the base and
 the head, audited theorems, kernel functions with a checked property, and the
 list of changes.
@@ -231,3 +241,42 @@ On 2026-10-25 the audit was shown to reject a planted `sorry`
 (`sorryAx`) and a planted `native_decide` (its auxiliary axiom) through
 check 3 alone. Note that `lake build` accepts a `sorry` with only a warning,
 so the audit is a required step.
+
+## Property and mutation checks
+
+Run `just rust-test` in the development shell. Copy the printed seed into
+`PROPTEST_RNG_SEED=42 just rust-test` to reproduce a run (replace 42).
+The PR job uses the GitHub run ID. Proptest shrinks failures and records
+the failing seed with the minimized input in a comment. Download the
+`proptest-regressions` artifact on failure, restore the files under
+`crates/` at their original paths, and commit them with the fix. Keep
+the strategy stable or promote the minimized example to a named test
+when changing generators. Proptest replays saved cases before fresh ones.
+
+The marker model runs 64 histories of up to 39 attempted events. It checks
+each prefix against an independent revision counter and v1 byte layout,
+including rejected epochs, stale sequences, gaps, invalid positions and
+wrong ticks. The protocol test checks 128 canonical decimal JSON round
+trips and rejects noncanonical alternatives. These are sampled checks.
+
+Run `just mutations` for the PR gate. Both the Rust tests and this gate
+run in `just verify`. Budget five minutes for the bounded checks after
+dependency download. The dedicated CI job has a 15-minute limit and the
+runner limits each Cargo invocation to three minutes. Every Monday at
+04:17 UTC and on manual dispatch, CI runs the broader suite, also
+available with `python3 scripts/mutations.py --broad`.
+
+At c489732 the kernel tests caught **16/16** boundary and equality
+mutants and **29/29** including reversed inequalities. Zero survived.
+For example, changing the confidence upper bound from `<=` to `<`
+incorrectly rejects 10,000 basis points and fails the guard tests.
+No equivalent mutants are excluded. Any future exclusion needs a
+reviewed argument showing identical behavior for every reachable input.
+
+The threshold is 100% on every PR across all space-delimited comparisons
+in the kernel's single Rust source file, including changed comparisons.
+The runner requires at least 16 cases and reports each location and
+survivor. Review the inventory when splitting the file or changing guard
+syntax. This score covers those operators only. Each run starts with
+passing tests in a temporary workspace and changes one operator at a
+time. Build failures and timeouts fail the job without earning credit.

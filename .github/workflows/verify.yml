@@ -135,6 +135,9 @@ jobs:
       - name: Rust and web tests
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test
 
+      - name: WASM replay fixtures in headless Chromium
+        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test-wasm
+
       # Writes the per-language summary (unit vs combined coverage, uncovered
       # locations, scope changes, exceptions) to the job summary. Expanded
       # exclusions are approved in the separate coverage-scope workflow.
@@ -168,7 +171,7 @@ jobs:
       - name: Check proofs, audit axioms and placeholders, and the proof inventory
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just audit
 
-      - name: Browser end-to-end tests
+      - name: Browser end-to-end tests (Chromium desktop and mobile, Firefox, WebKit)
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just e2e
 
       - name: Upload Playwright report

@@ -59,6 +59,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Kernel revision rules: single-slot upsert/delete decisions, base-revision precondition, checked sequence step | done, proof checked | `crates/verimap-kernel`, `tests/slots.rs`; docs/verification.md rows 2–5, 7, 8 |
+| Clock update validation and tick preservation on rejection | proof checked for the clock tick only | `advance_clock`, `Properties/Clock.lean`, docs/verification.md row 6a |
 | Committed events, scene store (validate the whole event, then apply; every object write through the kernel rules), tombstones, scene clock and freshness | done, tested | `crates/verimap-domain` (`store.rs`, `event.rs`, `entity.rs`) |
 | Authority: command validation, strictly increasing sequences, bounded journal (200,000 events), operator markers with revision preconditions | done, tested | `authority.rs`; `tests/scene.rs` |
 | Full replay and canonical state hash (fixed-order encoding, FNV-1a) | done, tested | `canonical.rs`; property test: random journals replay to the same state |
@@ -70,7 +71,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `445c9821cc99a621` (event 429) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `a3d03f97b8b509c1` (event 826) |
 
 ### What `just verify` checked
 
@@ -195,8 +196,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **1844/1850 lines
-(99.68%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
+(99.72%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -214,8 +215,8 @@ components stay with the Playwright suite.
 | Consistency check: every public kernel function covered, symbols match `Code/Funs.lean`, theorems audited and about the generated symbols | done | `just audit` (`scripts/proof_inventory.py check`) |
 | Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
 | Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
-| Accessor theorems (row 1e), so all 11 public kernel functions have a checked property | done, proof checked | `Properties/Guards.lean` |
-| Row 6, invalid update has no effect | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+| Accessor theorems (row 1e) | done, proof checked | `Properties/Guards.lean` |
+| Row 6b, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
 
 Limits: the gate checks that a changed statement was declared and that a
 theorem mentions the generated symbol, not that the new statement is as
@@ -224,7 +225,13 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
+## M2 surface chunks
+
+Issue #1 adds chunk replacement and deletion, canonical encoding v2, and
+protocol 0.3. `just chunk-replay` compares native and WASM hashes after
+creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c.
+
 ## Not started
 
-M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
+Remaining M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
 recipes: `just demo-lan`, `just test-wasm`, `just bench`.

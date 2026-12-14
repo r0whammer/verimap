@@ -30,10 +30,26 @@ lint: wasm
     cargo clippy -p verimap-wasm --target wasm32-unknown-unknown -- -D warnings
     cd web && pnpm run typecheck && pnpm run lint
 
+# Print the seed before running bounded properties and example tests
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PROPTEST_RNG_SEED="${PROPTEST_RNG_SEED:-$(date +%s)}"
+    echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+    cargo test --locked --workspace --all-features
+
+# Require every kernel comparison mutant to be caught
+mutations:
+    python3 scripts/mutations.py
+
 # Deterministic Rust and web unit/integration tests
-test: web-install
-    cargo test --workspace --all-features
+test: web-install chunk-replay
+    just rust-test
     cd web && pnpm run test
+
+# Compare live and replayed WASM state with native fixtures in headless Chromium
+test-wasm: web-install wasm
+    cd web && node scripts/test-wasm.mjs
 
 # Rust and pure-web coverage, unit tests and combined (docs/coverage.md).
 # Fails on an uncovered production line that is not allowlisted, new code
@@ -79,7 +95,7 @@ build: web-install wasm
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build
-    cd web && pnpm run e2e
+    cd web && verimap-xvfb pnpm run e2e
 
 # Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)
 toolchain-check: _nix
@@ -136,7 +152,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:
@@ -150,3 +166,15 @@ _nix:
 [private]
 _proofs-ready: _nix
     @test -f proofs/lakefile.toml || { echo "proofs/ not set up; run: just init-proofs"; exit 1; }
+
+# Compare hashes after creation, replacement, and deletion of a surface chunk.
+chunk-replay:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cargo run -q -p verimap-wasm --example chunk_replay > "$tmp/native"
+    cargo build -p verimap-wasm --target wasm32-unknown-unknown --example chunk_replay
+    wasm-bindgen --target nodejs --out-dir "$tmp" target/wasm32-unknown-unknown/debug/examples/chunk_replay.wasm
+    node -e 'console.log(require(process.argv[1]).chunk_hashes())' "$tmp/chunk_replay.js" > "$tmp/wasm"
+    diff -u "$tmp/native" "$tmp/wasm"
