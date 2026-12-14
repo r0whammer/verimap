@@ -41,18 +41,24 @@ test('switches between 3D and 2D and back', async ({ page }) => {
   expect(seen.errors).toEqual([]);
 });
 
+interface Button {
+  getBoundingClientRect(): { width: number; height: number };
+}
+
 test('controls meet the 44 px touch target', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('core-status')).toHaveText('Ready', { timeout: 20_000 });
   for (const button of await page.getByRole('button').all()) {
     if (!(await button.isVisible())) continue;
-    const box = await button.boundingBox();
+    // Read CSS dimensions directly. Firefox rounds the corner coordinates
+    // Playwright uses for boundingBox(), losing precision on subtraction.
+    const { width, height } = await button.evaluate((element: Button) => {
+      const rect = element.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    });
     const label = await button.innerText();
-    expect(box, label).not.toBeNull();
-    // Firefox can report 44 CSS pixels as 43.999999046325684 in Playwright.
-    const epsilon = 0.00001;
-    expect(box?.width ?? 0, label).toBeGreaterThanOrEqual(44 - epsilon);
-    expect(box?.height ?? 0, label).toBeGreaterThanOrEqual(44 - epsilon);
+    expect(width, label).toBeGreaterThanOrEqual(44);
+    expect(height, label).toBeGreaterThanOrEqual(44);
   }
 });
 
