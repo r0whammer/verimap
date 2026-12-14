@@ -1,0 +1,3 @@
+description = "a weakened theorem statement fails without review"
+mode = "compare"
+expect = ["statement-changed"]

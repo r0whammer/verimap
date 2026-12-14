@@ -1,0 +1,3 @@
+description = "an unregistered assumption id fails"
+mode = "check"
+expect = ["unknown-assumption"]

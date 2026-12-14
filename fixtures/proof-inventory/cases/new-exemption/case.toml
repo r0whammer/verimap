@@ -1,0 +1,3 @@
+description = "a new exemption fails without review"
+mode = "compare"
+expect = ["new-exemption"]

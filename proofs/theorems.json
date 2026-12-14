@@ -1,0 +1,483 @@
+{
+  "allowed_axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "theorems": {
+    "Aeneas.Std.I64.ofInt.congr_simp": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (x x_1 : ℤ) (e_x : x = x_1)\n  (hInBounds :\n    Aeneas.Std.IScalar.cMin Aeneas.Std.IScalarTy.I64 ≤ x ∧ x ≤ Aeneas.Std.IScalar.cMax Aeneas.Std.IScalarTy.I64),\n  x#i64 = x_1#i64"
+    },
+    "VeriMap.AxisBoundsMm.contains_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.AxisBoundsMm",
+        "VeriMap.AxisBoundsMm.contains",
+        "VeriMap.AxisBoundsMm.max",
+        "VeriMap.AxisBoundsMm.min"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (b : VeriMap.AxisBoundsMm) (v : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (b.contains v) fun r => r = true ↔ ↑b.min ≤ ↑v ∧ ↑v ≤ ↑b.max"
+    },
+    "VeriMap.AxisBoundsMm.impl.max_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.AxisBoundsMm",
+        "VeriMap.AxisBoundsMm.impl.max",
+        "VeriMap.AxisBoundsMm.max"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (b : VeriMap.AxisBoundsMm), Aeneas.Std.WP.spec (VeriMap.AxisBoundsMm.impl.max b) fun r => r = b.max"
+    },
+    "VeriMap.AxisBoundsMm.impl.min_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.AxisBoundsMm",
+        "VeriMap.AxisBoundsMm.impl.min",
+        "VeriMap.AxisBoundsMm.min"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (b : VeriMap.AxisBoundsMm), Aeneas.Std.WP.spec (VeriMap.AxisBoundsMm.impl.min b) fun r => r = b.min"
+    },
+    "VeriMap.AxisBoundsMm.new_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.AxisBoundsMm",
+        "VeriMap.AxisBoundsMm.max",
+        "VeriMap.AxisBoundsMm.min",
+        "VeriMap.AxisBoundsMm.new",
+        "VeriMap.KernelError"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (lo hi : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.AxisBoundsMm.new lo hi) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok b => VeriMap.Spec.ValidAxisBounds ↑lo ↑hi ∧ b.min = lo ∧ b.max = hi\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.CoordinateOutOfRange =>\n      ¬(VeriMap.Spec.CoordInRange ↑lo ∧ VeriMap.Spec.CoordInRange ↑hi)\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.BoundsInverted =>\n      VeriMap.Spec.CoordInRange ↑lo ∧ VeriMap.Spec.CoordInRange ↑hi ∧ ↑hi < ↑lo\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.SequenceExhausted => False"
+    },
+    "VeriMap.CONFIDENCE_MAX_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CONFIDENCE_MAX"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "↑VeriMap.CONFIDENCE_MAX = VeriMap.Spec.confidenceMax"
+    },
+    "VeriMap.COORD_MAX_MM_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.COORD_MAX_MM"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "↑VeriMap.COORD_MAX_MM = VeriMap.Spec.coordMaxMm"
+    },
+    "VeriMap.COORD_MIN_MM_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.COORD_MIN_MM"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "↑VeriMap.COORD_MIN_MM = VeriMap.Spec.coordMinMm"
+    },
+    "VeriMap.Confidence.impl.basis_points_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Confidence",
+        "VeriMap.Confidence.basis_points",
+        "VeriMap.Confidence.impl.basis_points"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (c : VeriMap.Confidence), Aeneas.Std.WP.spec (VeriMap.Confidence.impl.basis_points c) fun r => r = c.basis_points"
+    },
+    "VeriMap.Confidence.new_accepted_le_max": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Confidence",
+        "VeriMap.Confidence.basis_points",
+        "VeriMap.Confidence.new",
+        "VeriMap.KernelError"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (bp : Aeneas.Std.U16),\n  Aeneas.Std.WP.spec (VeriMap.Confidence.new bp) fun r =>\n    ∀ (c : VeriMap.Confidence), r = Aeneas.Std.core.result.Result.Ok c → ↑c.basis_points ≤ VeriMap.Spec.confidenceMax"
+    },
+    "VeriMap.Confidence.new_max_accepted": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Confidence",
+        "VeriMap.Confidence.basis_points",
+        "VeriMap.Confidence.new",
+        "VeriMap.KernelError"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "Aeneas.Std.WP.spec (VeriMap.Confidence.new 10000#u16) fun r =>\n  ∃ c, r = Aeneas.Std.core.result.Result.Ok c ∧ c.basis_points = 10000#u16"
+    },
+    "VeriMap.Confidence.new_rejects_above_max": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Confidence",
+        "VeriMap.Confidence.new",
+        "VeriMap.KernelError",
+        "VeriMap.KernelError.ConfidenceOutOfRange"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (bp : Aeneas.Std.U16),\n  VeriMap.Spec.confidenceMax < ↑bp →\n    Aeneas.Std.WP.spec (VeriMap.Confidence.new bp) fun r =>\n      r = Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange"
+    },
+    "VeriMap.Confidence.new_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Confidence",
+        "VeriMap.Confidence.basis_points",
+        "VeriMap.Confidence.new",
+        "VeriMap.KernelError",
+        "VeriMap.KernelError.ConfidenceOutOfRange"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (bp : Aeneas.Std.U16),\n  Aeneas.Std.WP.spec (VeriMap.Confidence.new bp) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok c => VeriMap.Spec.ValidConfidence ↑bp ∧ c.basis_points = bp\n    | Aeneas.Std.core.result.Result.Err e =>\n      ¬VeriMap.Spec.ValidConfidence ↑bp ∧ e = VeriMap.KernelError.ConfidenceOutOfRange"
+    },
+    "VeriMap.SEQUENCE_MAX_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.SEQUENCE_MAX"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "↑VeriMap.SEQUENCE_MAX = Aeneas.Std.U64.max"
+    },
+    "VeriMap.advance_clock_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ClockUpdate",
+        "VeriMap.advance_clock"
+      ],
+      "module": "VeriMap.Properties.Clock",
+      "statement": "∀ (current requested timestamp : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.advance_clock current requested timestamp) fun r =>\n    match r with\n    | VeriMap.ClockUpdate.NotAdvanced tick => tick = current ∧ requested ≤ current\n    | VeriMap.ClockUpdate.WrongTime tick => tick = current ∧ current < requested ∧ timestamp ≠ requested\n    | VeriMap.ClockUpdate.Advanced tick => tick = requested ∧ current < requested ∧ timestamp = requested"
+    },
+    "VeriMap.base_revision_matches_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.base_revision_matches"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (base : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.base_revision_matches s base) fun b => b = true ↔ s = VeriMap.Slot.Live base"
+    },
+    "VeriMap.coord_in_range_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.coord_in_range"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (v : Aeneas.Std.I64), Aeneas.Std.WP.spec (VeriMap.coord_in_range v) fun b => b = true ↔ VeriMap.Spec.CoordInRange ↑v"
+    },
+    "VeriMap.coord_in_range_spec.mvcgen_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.coord_in_range"
+      ],
+      "module": "VeriMap.Properties.Guards",
+      "statement": "∀ (v : Aeneas.Std.I64),\n  ⦃⌜True⌝⦄ VeriMap.coord_in_range v ⦃Std.Do.PostCond.noThrow fun r => ⌜r = true ↔ VeriMap.Spec.CoordInRange ↑v⌝⦄"
+    },
+    "VeriMap.next_sequence_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.KernelError",
+        "VeriMap.KernelError.SequenceExhausted",
+        "VeriMap.next_sequence"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (last : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.next_sequence last) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok n => ↑last < Aeneas.Std.U64.max ∧ ↑n = ↑last + 1\n    | Aeneas.Std.core.result.Result.Err e => ↑last = Aeneas.Std.U64.max ∧ e = VeriMap.KernelError.SequenceExhausted"
+    },
+    "VeriMap.slot_delete_apply_iff": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.slot_delete"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_delete s r) fun t =>\n    t.decision = VeriMap.Decision.Apply ↔ ∃ c, s = VeriMap.Slot.Live c ∧ ↑c < ↑r"
+    },
+    "VeriMap.slot_delete_changes_only_on_apply": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Deleted",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_delete"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_delete s r) fun t =>\n    t.decision = VeriMap.Decision.Apply ∧ t.slot = VeriMap.Slot.Deleted r ∨\n      t.decision ≠ VeriMap.Decision.Apply ∧ t.slot = s"
+    },
+    "VeriMap.slot_delete_keeps_tombstone": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Slot",
+        "VeriMap.Slot.Deleted",
+        "VeriMap.Transition",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_delete"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (d r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_delete (VeriMap.Slot.Deleted d) r) fun t => t.slot = VeriMap.Slot.Deleted d"
+    },
+    "VeriMap.slot_delete_repeat_is_duplicate": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Duplicate",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Deleted",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_delete"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_delete (VeriMap.Slot.Deleted r) r) fun t =>\n    t.decision = VeriMap.Decision.Duplicate ∧ t.slot = VeriMap.Slot.Deleted r"
+    },
+    "VeriMap.slot_delete_revision_monotone": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Slot",
+        "VeriMap.Transition",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_delete"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_delete s r) fun t => VeriMap.Spec.slotRevision s ≤ VeriMap.Spec.slotRevision t.slot"
+    },
+    "VeriMap.slot_upsert_apply_iff": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.Slot.Vacant",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert s r same) fun t =>\n    t.decision = VeriMap.Decision.Apply ↔ s = VeriMap.Slot.Vacant ∨ ∃ c, s = VeriMap.Slot.Live c ∧ ↑c < ↑r"
+    },
+    "VeriMap.slot_upsert_changes_only_on_apply": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert s r same) fun t =>\n    t.decision = VeriMap.Decision.Apply ∧ t.slot = VeriMap.Slot.Live r ∨\n      t.decision ≠ VeriMap.Decision.Apply ∧ t.slot = s"
+    },
+    "VeriMap.slot_upsert_idempotent": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Decision.Duplicate",
+        "VeriMap.Slot",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert s r true) fun t =>\n    t.decision = VeriMap.Decision.Apply →\n      Aeneas.Std.WP.spec (VeriMap.slot_upsert t.slot r true) fun t' =>\n        t'.decision = VeriMap.Decision.Duplicate ∧ t'.slot = t.slot"
+    },
+    "VeriMap.slot_upsert_keeps_tombstone": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Deleted",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (d r : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert (VeriMap.Slot.Deleted d) r same) fun t =>\n    t.decision ≠ VeriMap.Decision.Apply ∧ t.slot = VeriMap.Slot.Deleted d"
+    },
+    "VeriMap.slot_upsert_older_is_stale": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Stale",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Vacant",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64) (same : Bool),\n  s ≠ VeriMap.Slot.Vacant ∧ ↑r < VeriMap.Spec.slotRevision s →\n    Aeneas.Std.WP.spec (VeriMap.slot_upsert s r same) fun t => t.decision = VeriMap.Decision.Stale ∧ t.slot = s"
+    },
+    "VeriMap.slot_upsert_revision_monotone": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Slot",
+        "VeriMap.Transition",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (s : VeriMap.Slot) (r : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert s r same) fun t =>\n    VeriMap.Spec.slotRevision s ≤ VeriMap.Spec.slotRevision t.slot"
+    },
+    "VeriMap.slot_upsert_same_revision": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.Decision",
+        "VeriMap.Decision.Conflict",
+        "VeriMap.Decision.Duplicate",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.Transition",
+        "VeriMap.Transition.decision",
+        "VeriMap.Transition.slot",
+        "VeriMap.slot_upsert"
+      ],
+      "module": "VeriMap.Properties.Revisions",
+      "statement": "∀ (r : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.slot_upsert (VeriMap.Slot.Live r) r same) fun t =>\n    (t.decision = if same = true then VeriMap.Decision.Duplicate else VeriMap.Decision.Conflict) ∧\n      t.slot = VeriMap.Slot.Live r"
+    }
+  }
+}

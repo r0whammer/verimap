@@ -1,0 +1,242 @@
+# Kernel proof inventory: the machine-readable verification ledger.
+#
+# scripts/proof_inventory.py checks this file against the kernel source, the
+# generated model (VeriMap/Code/Funs.lean), and the compiled theorems
+# (proofs/theorems.json, refreshed from the Lean audit), and renders the
+# property table in docs/verification.md from it. In CI it is also compared
+# with the PR base: see "Proof regression gate" in docs/verification.md.
+#
+# Rules:
+# - `id` is stable. Never rename or reuse one; retire it with a `removed`
+#   review record and add a new property instead.
+# - `status` is one of: not modeled, model generated, proof pending,
+#   proof checked. Anything below proof checked needs `rationale` and a
+#   `follow_up` issue reference.
+# - `production` lists fully qualified public kernel functions; `lean` must
+#   be exactly their generated definitions; every theorem of a checked
+#   property must mention at least one of them, and each must be mentioned.
+# - `assumptions` name entries of [[assumption]]. Adding one to a checked
+#   property needs an `assumption-added` review record.
+# - [[review]] is an append-only log. A record approves a regression only in
+#   the change that adds it.
+
+schema = 1
+
+[policy]
+# Must equal `allowedAxioms` in proofs/VeriMap/Audit.lean.
+allowed_axioms = ["Classical.choice", "Quot.sound", "propext"]
+
+[[assumption]]
+id = "caller-passes-held-slot"
+text = "the caller passes the slot it holds for that object"
+approved = "Reviewed with rows 2–5 in the M1 checkpoint (after fc7a3a1); the store's use is tested in crates/verimap-domain/tests/scene.rs."
+
+[[assumption]]
+id = "same-content-by-store"
+text = "`same_content` is computed by the domain store (equal fix and source for tracks, equal annotation for markers); that comparison is tested, not proved"
+approved = "Reviewed with rows 2–5 in the M1 checkpoint (after fc7a3a1)."
+
+[[assumption]]
+id = "store-keeps-tombstones"
+text = "the store keeps every tombstone for the session (tested)"
+approved = "Reviewed with rows 2–5 in the M1 checkpoint (after fc7a3a1)."
+
+[[property]]
+id = "guard.confidence"
+row = "1a"
+property = "Accepted confidence is within `0..=10000` bp and unchanged; everything above is rejected with `ConfidenceOutOfRange`; never panics"
+production = ["verimap_kernel::Confidence::new"]
+lean = ["VeriMap.Confidence.new"]
+preconditions = "none (all `u16`)"
+theorems = [
+  "VeriMap.Confidence.new_spec",
+  "VeriMap.Confidence.new_accepted_le_max",
+  "VeriMap.Confidence.new_max_accepted",
+  "VeriMap.Confidence.new_rejects_above_max",
+]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "guard.coord-range"
+row = "1b"
+property = "Coordinate guard decides `-10⁸ ≤ v ≤ 10⁸` mm; never panics"
+production = ["verimap_kernel::coord_in_range"]
+lean = ["VeriMap.coord_in_range"]
+preconditions = "none (all `i64`)"
+theorems = ["VeriMap.coord_in_range_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "guard.axis-bounds"
+row = "1c"
+property = "Axis bounds accept exactly valid intervals (ends in range, `min ≤ max`) and keep both ends; out-of-range ends report `CoordinateOutOfRange`, otherwise inversion reports `BoundsInverted`; never `ConfidenceOutOfRange`; never panics"
+production = ["verimap_kernel::AxisBoundsMm::new"]
+lean = ["VeriMap.AxisBoundsMm.new"]
+preconditions = "none (all `i64` pairs)"
+theorems = ["VeriMap.AxisBoundsMm.new_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "guard.axis-contains"
+row = "1d"
+property = "Interval membership decides `min ≤ v ≤ max`; never panics"
+production = ["verimap_kernel::AxisBoundsMm::contains"]
+lean = ["VeriMap.AxisBoundsMm.contains"]
+preconditions = "none"
+theorems = ["VeriMap.AxisBoundsMm.contains_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "guard.accessors"
+row = "1e"
+property = "The accessors return the stored field (the value rows 1a and 1c describe); never panic"
+production = [
+  "verimap_kernel::Confidence::basis_points",
+  "verimap_kernel::AxisBoundsMm::min",
+  "verimap_kernel::AxisBoundsMm::max",
+]
+lean = [
+  "VeriMap.AxisBoundsMm.impl.max",
+  "VeriMap.AxisBoundsMm.impl.min",
+  "VeriMap.Confidence.impl.basis_points",
+]
+preconditions = "none"
+theorems = [
+  "VeriMap.Confidence.impl.basis_points_spec",
+  "VeriMap.AxisBoundsMm.impl.min_spec",
+  "VeriMap.AxisBoundsMm.impl.max_spec",
+]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "slot.refusal-preserves"
+row = "2"
+property = "A stale, duplicate, conflicting, or tombstoned write leaves the object's slot unchanged; only `Apply` changes it. An upsert older than the recorded revision is `Stale`"
+production = ["verimap_kernel::slot_upsert", "verimap_kernel::slot_delete"]
+lean = ["VeriMap.slot_delete", "VeriMap.slot_upsert"]
+preconditions = "none (all slots, `u64` revisions, `same_content`)"
+theorems = [
+  "VeriMap.slot_upsert_changes_only_on_apply",
+  "VeriMap.slot_upsert_older_is_stale",
+  "VeriMap.slot_delete_changes_only_on_apply",
+]
+assumptions = ["caller-passes-held-slot"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "slot.duplicate-conflict"
+row = "3"
+property = "At the live revision, equal content is `Duplicate` and different content is `Conflict`; repeating an applied upsert is a no-op `Duplicate`; repeating a delete at its revision is `Duplicate`"
+production = ["verimap_kernel::slot_upsert", "verimap_kernel::slot_delete"]
+lean = ["VeriMap.slot_delete", "VeriMap.slot_upsert"]
+preconditions = "none"
+theorems = [
+  "VeriMap.slot_upsert_same_revision",
+  "VeriMap.slot_upsert_idempotent",
+  "VeriMap.slot_delete_repeat_is_duplicate",
+]
+assumptions = ["same-content-by-store"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "slot.tombstone"
+row = "4"
+property = "A tombstone is never overwritten or re-deleted: no upsert applies to a deleted slot, and a delete leaves it unchanged. Upsert applies exactly when the slot is vacant or live at a lower revision; delete exactly when live at a lower revision"
+production = ["verimap_kernel::slot_upsert", "verimap_kernel::slot_delete"]
+lean = ["VeriMap.slot_delete", "VeriMap.slot_upsert"]
+preconditions = "one scene epoch (the slot type has no epoch)"
+theorems = [
+  "VeriMap.slot_upsert_keeps_tombstone",
+  "VeriMap.slot_delete_keeps_tombstone",
+  "VeriMap.slot_upsert_apply_iff",
+  "VeriMap.slot_delete_apply_iff",
+]
+assumptions = ["store-keeps-tombstones"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "slot.revision-monotone"
+row = "5"
+property = "The revision a slot records never decreases"
+production = ["verimap_kernel::slot_upsert", "verimap_kernel::slot_delete"]
+lean = ["VeriMap.slot_delete", "VeriMap.slot_upsert"]
+preconditions = "none (`Vacant` counts as revision 0, `Spec/Slots.lean`)"
+theorems = [
+  "VeriMap.slot_upsert_revision_monotone",
+  "VeriMap.slot_delete_revision_monotone",
+]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "clock.advance"
+row = "6a"
+property = "A rejected clock update returns the current tick. An accepted update advances to the requested tick with a matching timestamp"
+production = ["verimap_kernel::advance_clock"]
+lean = ["VeriMap.advance_clock"]
+preconditions = "none (all `u64` triples)"
+theorems = ["VeriMap.advance_clock_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "store.invalid-update-no-effect"
+row = "6b"
+property = "Invalid update has no effect (whole command or event)"
+preconditions = "—"
+status = "not modeled"
+rationale = "The clock transition is proved separately. Composition with sequence checks and scene mutations in verimap-domain remains outside the extracted kernel."
+follow_up = "#20"
+last_checked = "—"
+
+[[property]]
+id = "sequence.next"
+row = "7"
+property = "The authority sequence step is `last + 1` below `u64::MAX` and reports `SequenceExhausted` at the maximum; it never wraps"
+production = ["verimap_kernel::next_sequence"]
+lean = ["VeriMap.next_sequence"]
+preconditions = "none"
+theorems = ["VeriMap.next_sequence_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "slot.base-revision"
+row = "8"
+property = "An edit's base revision matches exactly when the object is live at that revision"
+production = ["verimap_kernel::base_revision_matches"]
+lean = ["VeriMap.base_revision_matches"]
+preconditions = "none"
+theorems = ["VeriMap.base_revision_matches_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+# Public kernel functions deliberately outside the proof boundary, each with a
+# rationale (none at present). Format:
+#   [[exempt]]
+#   symbol = "verimap_kernel::..."
+#   rationale = "why no theorem is useful"
+# A new exemption needs an `exempted` review record.
+
+# Review log (append-only). Format:
+#   [[review]]
+#   change = "removed" | "downgraded" | "theorem-removed" | "symbol-removed"
+#          | "statement-changed" | "assumption-added" | "assumption-changed"
+#          | "axiom-added" | "exempted" | "spec-changed"
+#   property = "<id>"          # the affected property, where applicable
+#   theorem = "VeriMap...."    # for theorem-removed / statement-changed
+#   symbol = "verimap_kernel::..."  # for symbol-removed / exempted
+#   assumption = "<id>"        # for assumption-added / assumption-changed
+#   axiom = "<Lean name>"      # for axiom-added
+#   file = "proofs/VeriMap/Spec/X.lean"  # for spec-changed
+#   replaced_by = ["<id>"]     # optional: properties that take over
+#   follow_up = "#N"           # required for downgraded
+#   rationale = "what changed, why, and how the reviewer checked strength"

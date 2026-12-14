@@ -1,0 +1,71 @@
+schema = 1
+
+[policy]
+allowed_axioms = ["Classical.choice", "Quot.sound", "propext"]
+
+[[assumption]]
+id = "caller-holds-state"
+text = "the caller passes the state it holds"
+approved = "fixture"
+
+[[property]]
+id = "gauge.bounds"
+row = "1"
+property = "Gauge accepts exactly 0..=100"
+production = ["verimap_kernel::Gauge::new"]
+lean = ["Fix.Gauge.new"]
+preconditions = "none"
+theorems = ["Fix.Gauge.new_spec", "Fix.Gauge.new_le"]
+status = "proof checked"
+last_checked = "fixture"
+
+[[property]]
+id = "gauge.value"
+row = "2"
+property = "The accessor returns the stored value"
+production = ["verimap_kernel::Gauge::value"]
+lean = ["Fix.Gauge.impl.value"]
+preconditions = "none"
+theorems = ["Fix.Gauge.impl.value_spec"]
+status = "proof checked"
+last_checked = "fixture"
+
+[[property]]
+id = "gauge.roundtrip"
+row = "3"
+property = "A constructed gauge reads back its value"
+production = ["verimap_kernel::Gauge::new", "verimap_kernel::Gauge::value"]
+lean = ["Fix.Gauge.impl.value", "Fix.Gauge.new"]
+preconditions = "none"
+theorems = ["Fix.Gauge.roundtrip"]
+status = "proof checked"
+last_checked = "fixture"
+
+[[property]]
+id = "step.next"
+row = "4"
+property = "The step is last + 1 and never wraps"
+production = ["verimap_kernel::step"]
+lean = ["Fix.step_handwritten"]
+preconditions = "none"
+theorems = ["Fix.step_spec"]
+assumptions = ["caller-holds-state"]
+status = "proof checked"
+last_checked = "fixture"
+
+[[property]]
+id = "apply.no-effect"
+row = "5"
+property = "A refused apply leaves the state unchanged"
+production = ["verimap_kernel::apply"]
+preconditions = "—"
+status = "not modeled"
+rationale = "fixture: not yet extracted"
+follow_up = "#20"
+last_checked = "—"
+
+[[review]]
+change = "downgraded"
+property = "step.next"
+follow_up = "#1"
+rationale = "historical record; must not approve a later downgrade"
