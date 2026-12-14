@@ -173,18 +173,7 @@ impl LocalSession {
             } else {
                 self.stats.received += 1;
                 self.stats.unresolved += 1;
-                let entity = self
-                    .binding
-                    .as_ref()
-                    .filter(|(key, id)| {
-                        *key == frame.image.track
-                            && self
-                                .authority
-                                .store()
-                                .entity(id)
-                                .is_some_and(|(_, entity)| entity.class() == frame.image.class)
-                    })
-                    .map(|(_, id)| id.clone());
+                let entity = self.bound_entity(&frame.image);
                 // At most one exposure every two journalled clock ticks.
                 self.unresolved.push(Unresolved {
                     acquired_tick: frame.acquired_tick,
@@ -195,6 +184,22 @@ impl LocalSession {
             }
         }
         Ok(())
+    }
+
+    /// The track last committed for `image`'s camera track, if it is still
+    /// in the store with the same class.
+    fn bound_entity(&self, image: &ImageDetection) -> Option<ObjectId> {
+        self.binding
+            .as_ref()
+            .filter(|(key, id)| {
+                *key == image.track
+                    && self
+                        .authority
+                        .store()
+                        .entity(id)
+                        .is_some_and(|(_, entity)| entity.class() == image.class)
+            })
+            .map(|(_, id)| id.clone())
     }
 
     /// Image-only reports in delivery order, including unassociated ones.
@@ -311,6 +316,30 @@ mod tests {
         );
         // A late fix leaves the association with the track it already had.
         assert!(s.unresolved().iter().all(|u| u.entity.is_some()));
+    }
+
+    #[test]
+    fn unresolved_reports_bind_only_to_the_same_camera_track_and_class() {
+        let mut s = LocalSession::new(1).unwrap();
+        s.advance(40).ok().unwrap();
+        let image = s.unresolved()[0].image.clone();
+        let bound = s.bound_entity(&image);
+        assert_eq!(bound.as_ref().map(ObjectId::as_str), Some("trk:1"));
+
+        // Another source session reusing the local number is unrelated.
+        let mut other = image.clone();
+        other.track.session = 2;
+        assert_eq!(s.bound_entity(&other), None);
+        // A different class from the same camera track is not attached.
+        let mut person = image.clone();
+        person.class = EntityClass::Person;
+        assert_eq!(s.bound_entity(&person), None);
+        // Nor is a binding to a track the store does not hold.
+        let (track, _) = s.binding.clone().unwrap();
+        s.binding = Some((track, ObjectId::parse("id", "trk:99").unwrap()));
+        assert_eq!(s.bound_entity(&image), None);
+        s.binding = None;
+        assert_eq!(s.bound_entity(&image), None);
     }
 
     #[test]
