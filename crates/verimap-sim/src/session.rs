@@ -239,6 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn full_journal_propagates_during_same_frame_ingest() {
+        let mut session = LocalSession::with_journal_limit(1, 1).unwrap();
+        session
+            .ingest(&envelope(1, 0, EntityClass::Vehicle))
+            .unwrap();
+
+        let second = envelope(2, 0, EntityClass::Vehicle);
+        assert_eq!(
+            session.ingest(&second),
+            Err(CommandError::JournalFull { limit: 1 })
+        );
+        assert_eq!(session.authority().journal().len(), 1);
+        assert_eq!(session.authority().store().entity_record_count(), 1);
+        assert_eq!(session.stats().accepted, 1);
+        assert_eq!(session.stats().rejected, 0);
+    }
+
+    #[test]
     fn stopped_advance_is_an_error() {
         let stopped = Advanced {
             changes: Changes::default(),
