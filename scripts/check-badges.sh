@@ -40,18 +40,13 @@ check_coverage() {
 }
 
 check_proofs() {
-  scripts/proof-inventory.sh >/dev/null
-  if grep -E '^\| .* \| (proof pending|model generated) \|' docs/verification.md; then
-    echo "check-badges: a ledger row is not proof checked" >&2
-    exit 1
-  fi
-  local n
-  n="$(grep -cE 'pub fn [A-Za-z0-9_]+' crates/verimap-kernel/src/lib.rs)"
-  local want="${n}/${n}"
+  # Public kernel functions with a checked property in proofs/inventory.toml.
+  local want
+  want="$(python3 scripts/proof_inventory.py badge)"
   local got
   got="$(json_message docs/badges/proofs.json)"
   if [[ "$got" != "$want" ]]; then
-    echo "check-badges: docs/badges/proofs.json says ${got}, kernel has ${want} public functions in the ledger" >&2
+    echo "check-badges: docs/badges/proofs.json says ${got}, proofs/inventory.toml gives ${want} public kernel functions with a checked property" >&2
     exit 1
   fi
   echo "check-badges: kernel proofs ${got}"

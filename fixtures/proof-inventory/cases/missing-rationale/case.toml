@@ -1,0 +1,3 @@
+description = "an unchecked property needs a rationale and an issue follow-up"
+mode = "check"
+expect = ["missing-rationale"]

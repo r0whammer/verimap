@@ -1,0 +1,3 @@
+description = "a statement change with a new review record passes"
+mode = "compare"
+expect = []
