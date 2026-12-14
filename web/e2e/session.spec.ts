@@ -106,6 +106,66 @@ test('markers are placed, renamed, moved, and deleted with explicit confirmation
   expect(seen.errors).toEqual([]);
 });
 
+// The Playwright runner uses Node's TypeScript libs, without DOM globals.
+interface MapCanvas {
+  getContext(type: 'webgl2'): {
+    getExtension(name: 'WEBGL_lose_context'): { loseContext(): void } | null;
+    isContextLost(): boolean;
+  } | null;
+}
+
+test('Restart map restores pickable tracks and markers after WebGL context loss', async ({
+  page,
+}, info) => {
+  test.slow(); // Two Cesium startups with software rendering.
+  const seen = await watch(page);
+  await openReady(page);
+  await playUntil(page, 40);
+  const track = page.getByRole('button', { name: /Vehicle trk:1/ });
+  await expect(track).toBeVisible();
+  await button(page, 'Add marker').click();
+  await pressMap(page, info, 30, 20);
+  await page.getByLabel('Marker label').fill('Gate A');
+  await button(page, 'Confirm').click();
+  const title = page.getByTestId('selection-title');
+  await expect(title).toHaveText('Marker “Gate A”');
+  const hash = page.getByTestId('state-hash');
+  await button(page, 'Compute state hash').click();
+  await expect(hash).toHaveText(/^[0-9a-f]{16}$/);
+  const before = await hash.innerText();
+
+  const canvas = page.locator('.map canvas');
+  await canvas.evaluate((element: MapCanvas) => {
+    const loss = element.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+    if (!loss) throw new Error('WEBGL_lose_context unavailable');
+    loss.loseContext();
+  });
+  const problems = page.getByRole('alert', { name: 'Renderer problems' });
+  await expect(problems).toContainText('WebGL context was lost');
+  await button(page, 'Restart map').click();
+  await expect(problems).toHaveCount(0);
+  await expect
+    .poll(() => canvas.evaluate((el: MapCanvas) => el.getContext('webgl2')?.isContextLost()))
+    .toBe(false);
+
+  // Lists alone would still work even if the new renderer started empty.
+  for (const [item, expected] of [
+    [track, 'Vehicle trk:1'],
+    [page.getByRole('button', { name: /Gate A/ }), 'Marker “Gate A”'],
+  ] as const) {
+    await item.click();
+    await button(page, 'Center on map').click();
+    await page.keyboard.press('Escape');
+    await expect(title).toHaveCount(0);
+    await pressMap(page, info);
+    await expect(title).toHaveText(expected);
+  }
+  await button(page, 'Compute state hash').click();
+  await expect(hash).toHaveText(before);
+  expect(seen.external).toEqual([]);
+  expect(seen.errors).toEqual([]);
+});
+
 test('review replays the journal read-only and matches the native state hash', async ({ page }) => {
   const seen = await watch(page);
   const checkpoint = fixture.checkpoints.find((c) => c.tick === 300);

@@ -74,6 +74,78 @@
       "module": "VeriMap.Properties.Guards",
       "statement": "∀ (lo hi : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.AxisBoundsMm.new lo hi) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok b => VeriMap.Spec.ValidAxisBounds ↑lo ↑hi ∧ b.min = lo ∧ b.max = hi\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.CoordinateOutOfRange =>\n      ¬(VeriMap.Spec.CoordInRange ↑lo ∧ VeriMap.Spec.CoordInRange ↑hi)\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.BoundsInverted =>\n      VeriMap.Spec.CoordInRange ↑lo ∧ VeriMap.Spec.CoordInRange ↑hi ∧ ↑hi < ↑lo\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.SequenceExhausted => False"
     },
+    "VeriMap.CELLS_PER_CHUNK_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELLS_PER_CHUNK"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "↑VeriMap.CELLS_PER_CHUNK = VeriMap.Spec.cellsPerChunk"
+    },
+    "VeriMap.CELL_INDEX_MAX_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELL_INDEX_MAX"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "Aeneas.Std.WP.spec VeriMap.CELL_INDEX_MAX fun i => ↑i = VeriMap.Spec.cellIndexMax"
+    },
+    "VeriMap.CELL_INDEX_MAX_spec.mvcgen_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELL_INDEX_MAX"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "⦃⌜True⌝⦄ VeriMap.CELL_INDEX_MAX ⦃Std.Do.PostCond.noThrow fun r => ⌜↑r = VeriMap.Spec.cellIndexMax⌝⦄"
+    },
+    "VeriMap.CELL_INDEX_MIN_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELL_INDEX_MIN"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "Aeneas.Std.WP.spec VeriMap.CELL_INDEX_MIN fun i => ↑i = VeriMap.Spec.cellIndexMin"
+    },
+    "VeriMap.CELL_INDEX_MIN_spec.mvcgen_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELL_INDEX_MIN"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "⦃⌜True⌝⦄ VeriMap.CELL_INDEX_MIN ⦃Std.Do.PostCond.noThrow fun r => ⌜↑r = VeriMap.Spec.cellIndexMin⌝⦄"
+    },
+    "VeriMap.CELL_SIZE_MM_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.CELL_SIZE_MM"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "↑VeriMap.CELL_SIZE_MM = VeriMap.Spec.cellSizeMm"
+    },
     "VeriMap.CONFIDENCE_MAX_val": {
       "axioms": [
         "Classical.choice",
@@ -109,6 +181,34 @@
       ],
       "module": "VeriMap.Properties.Guards",
       "statement": "↑VeriMap.COORD_MIN_MM = VeriMap.Spec.coordMinMm"
+    },
+    "VeriMap.ChunkCell.chunk_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkCell",
+        "VeriMap.ChunkCell.chunk",
+        "VeriMap.ChunkCell.impl.chunk"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "∀ (c : VeriMap.ChunkCell), Aeneas.Std.WP.spec (VeriMap.ChunkCell.impl.chunk c) fun r => r = c.chunk"
+    },
+    "VeriMap.ChunkCell.local_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkCell",
+        "VeriMap.ChunkCell.impl.local",
+        "VeriMap.ChunkCell.local"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "∀ (c : VeriMap.ChunkCell), Aeneas.Std.WP.spec (VeriMap.ChunkCell.impl.local c) fun r => r = c.local"
     },
     "VeriMap.Confidence.impl.basis_points_spec": {
       "axioms": [
@@ -197,6 +297,59 @@
       "module": "VeriMap.Properties.Revisions",
       "statement": "↑VeriMap.SEQUENCE_MAX = Aeneas.Std.U64.max"
     },
+    "VeriMap.Spec.cell_tdiv_fits": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Spec.Cells",
+      "statement": "∀ (n : ℤ),\n  -100000000 ≤ n ∧ n ≤ 100000000 → -9223372036854775808 ≤ n.tdiv 1000 - 1 ∧ n.tdiv 1000 - 1 ≤ 9223372036854775807"
+    },
+    "VeriMap.Spec.chunk_split_fits": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Spec.Cells",
+      "statement": "∀ (n : ℤ),\n  VeriMap.Spec.CellIndexInRange n →\n    Aeneas.Std.I64.min ≤ n.tdiv 32 - 1 ∧\n      n.tdiv 32 - 1 ≤ Aeneas.Std.I64.max ∧\n        Aeneas.Std.I64.min ≤ n.tmod 32 + 32 ∧\n          n.tmod 32 + 32 ≤ Aeneas.Std.I64.max ∧\n            (if n.tmod 32 < 0 then n.tdiv 32 - 1 else n.tdiv 32) = n / 32 ∧\n              (0 ≤ if n.tmod 32 < 0 then n.tmod 32 + 32 else n.tmod 32) ∧\n                (if n.tmod 32 < 0 then n.tmod 32 + 32 else n.tmod 32) < 32 ∧\n                  ((if n.tmod 32 < 0 then n.tdiv 32 - 1 else n.tdiv 32) * 32 +\n                      if n.tmod 32 < 0 then n.tmod 32 + 32 else n.tmod 32) =\n                    n"
+    },
+    "VeriMap.Spec.ediv_eq_tdiv_adjust": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Spec.Cells",
+      "statement": "∀ (n d : ℤ), 0 < d → n / d = n.tdiv d + if n.tmod d < 0 then -1 else 0"
+    },
+    "VeriMap.Spec.split_chunk": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Spec.Cells",
+      "statement": "∀ (n d : ℤ),\n  0 < d →\n    have q := n.tdiv d;\n    have r := n.tmod d;\n    have chunk := if r < 0 then q - 1 else q;\n    have localCell := if r < 0 then r + d else r;\n    chunk = n / d ∧ 0 ≤ localCell ∧ localCell < d ∧ chunk * d + localCell = n"
+    },
+    "VeriMap.advance_clock_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ClockUpdate",
+        "VeriMap.advance_clock"
+      ],
+      "module": "VeriMap.Properties.Clock",
+      "statement": "∀ (current requested timestamp : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.advance_clock current requested timestamp) fun r =>\n    match r with\n    | VeriMap.ClockUpdate.NotAdvanced tick => tick = current ∧ requested ≤ current\n    | VeriMap.ClockUpdate.WrongTime tick => tick = current ∧ current < requested ∧ timestamp ≠ requested\n    | VeriMap.ClockUpdate.Advanced tick => tick = requested ∧ current < requested ∧ timestamp = requested"
+    },
     "VeriMap.base_revision_matches_spec": {
       "axioms": [
         "Classical.choice",
@@ -210,6 +363,48 @@
       ],
       "module": "VeriMap.Properties.Revisions",
       "statement": "∀ (s : VeriMap.Slot) (base : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.base_revision_matches s base) fun b => b = true ↔ s = VeriMap.Slot.Live base"
+    },
+    "VeriMap.cell_index_in_range": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.KernelError",
+        "VeriMap.cell_index"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "∀ (coord : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.cell_index coord) fun r =>\n    ∀ (i : Aeneas.Std.I64), r = Aeneas.Std.core.result.Result.Ok i → VeriMap.Spec.CellIndexInRange ↑i"
+    },
+    "VeriMap.cell_index_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.KernelError",
+        "VeriMap.cell_index"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "∀ (coord : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.cell_index coord) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok i => VeriMap.Spec.CoordInRange ↑coord ∧ ↑i = ↑coord / VeriMap.Spec.cellSizeMm\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.CoordinateOutOfRange => ¬VeriMap.Spec.CoordInRange ↑coord\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.BoundsInverted => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.SequenceExhausted => False"
+    },
+    "VeriMap.chunk_cell_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkCell",
+        "VeriMap.ChunkCell.chunk",
+        "VeriMap.ChunkCell.local",
+        "VeriMap.KernelError",
+        "VeriMap.chunk_cell"
+      ],
+      "module": "VeriMap.Properties.Cells",
+      "statement": "∀ (cell : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.chunk_cell cell) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok c =>\n      VeriMap.Spec.CellIndexInRange ↑cell ∧\n        ↑c.chunk = ↑cell / VeriMap.Spec.cellsPerChunk ∧\n          0 ≤ ↑c.local ∧\n            ↑c.local < VeriMap.Spec.cellsPerChunk ∧ ↑c.chunk * VeriMap.Spec.cellsPerChunk + ↑c.local = ↑cell\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.CoordinateOutOfRange => ¬VeriMap.Spec.CellIndexInRange ↑cell\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.BoundsInverted => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.SequenceExhausted => False"
     },
     "VeriMap.coord_in_range_spec": {
       "axioms": [

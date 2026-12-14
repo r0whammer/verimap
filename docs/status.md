@@ -59,6 +59,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Kernel revision rules: single-slot upsert/delete decisions, base-revision precondition, checked sequence step | done, proof checked | `crates/verimap-kernel`, `tests/slots.rs`; docs/verification.md rows 2–5, 7, 8 |
+| Clock update validation and tick preservation on rejection | proof checked for the clock tick only | `advance_clock`, `Properties/Clock.lean`, docs/verification.md row 6a |
 | Committed events, scene store (validate the whole event, then apply; every object write through the kernel rules), tombstones, scene clock and freshness | done, tested | `crates/verimap-domain` (`store.rs`, `event.rs`, `entity.rs`) |
 | Authority: command validation, strictly increasing sequences, bounded journal (200,000 events), operator markers with revision preconditions | done, tested | `authority.rs`; `tests/scene.rs` |
 | Full replay and canonical state hash (fixed-order encoding, FNV-1a) | done, tested | `canonical.rs`; property test: random journals replay to the same state |
@@ -70,7 +71,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `445c9821cc99a621` (event 429) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `e50a3b2c297ad748` (event 429) |
 
 ### What `just verify` checked
 
@@ -185,8 +186,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **1971/1977 lines
-(99.70%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
+(99.72%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -204,8 +205,8 @@ components stay with the Playwright suite.
 | Consistency check: every public kernel function covered, symbols match `Code/Funs.lean`, theorems audited and about the generated symbols | done | `just audit` (`scripts/proof_inventory.py check`) |
 | Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
 | Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
-| Accessor theorems (row 1e), so all 11 public kernel functions have a checked property | done, proof checked | `Properties/Guards.lean` |
-| Row 6, invalid update has no effect | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+| Accessor theorems (row 1e) | done, proof checked | `Properties/Guards.lean` |
+| Row 6b, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
 
 Limits: the gate checks that a changed statement was declared and that a
 theorem mentions the generated symbol, not that the new statement is as
@@ -219,6 +220,7 @@ the CI job summary, not a PR comment.
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
+| Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
 | Simulated camera (#5) | implemented, tested | `crates/verimap-sim/src/camera.rs`, replay fixture and WASM inspector tests |
 
 The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses
@@ -234,9 +236,10 @@ track number link them to the last committed live association. Unmatched
 reports stay unassigned. Review filters by delivery tick. Raw image history
 requires the running session or seeded simulation replay.
 
-Chunk state, pose and LiDAR sources and surface rendering remain separate work.
+Pose and LiDAR sources, surface rendering, and the rest of M2 are not
+started.
 
 ## Not started
 
 M3 resilient demo, M4 gateway, M5 real data. Unavailable
-recipes: `just demo-lan`, `just test-wasm`, `just bench`.
+recipes: `just demo-lan`, `just bench`.
