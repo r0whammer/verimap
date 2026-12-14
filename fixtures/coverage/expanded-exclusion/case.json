@@ -1,0 +1,27 @@
+{
+  "description": "Expanding the scope (a new exclusion, a module dropped from unit tests, a narrower file filter, a new allowlist entry, a change to the gate itself) fails the scope check until it is approved; the reasons are reported.",
+  "runs": [
+    {
+      "args": ["scope"],
+      "exit": 1,
+      "contains": [
+        "expanded coverage scope needs review (coverage-scope-approved): new web exclusion: web/src/pure.ts",
+        "needs review (coverage-scope-approved): removed from web unit modules: web/src/pure.ts",
+        "needs review (coverage-scope-approved): web production filter drops: web/src/util.ts",
+        "needs review (coverage-scope-approved): new rust allowlist: crates/demo/src/lib.rs:4 `x * 2`",
+        "needs review (coverage-scope-approved): coverage gate changed: scripts/coverage.sh"
+      ]
+    },
+    {
+      "args": ["scope", "--approve"],
+      "exit": 0,
+      "contains": ["scope expansion (approved): new web exclusion: web/src/pure.ts", "coverage: scope passed"]
+    },
+    {
+      "args": ["scope"],
+      "env": { "VERIMAP_COVERAGE_SCOPE_APPROVED": "1" },
+      "exit": 0,
+      "contains": ["coverage: scope passed"]
+    }
+  ]
+}

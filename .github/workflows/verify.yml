@@ -42,7 +42,9 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # Full history: the proof-regression gate reads the base revision.
+      # Full history: the coverage gate diffs against the PR base (or the
+      # previous main commit) to find new lines and scope changes, and the
+      # proof-regression gate reads the base revision.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -136,8 +138,20 @@ jobs:
       - name: WASM replay fixtures in headless Chromium
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test-wasm
 
+      # Writes the per-language summary (unit vs combined coverage, uncovered
+      # locations, scope changes, exceptions) to the job summary. Expanded
+      # exclusions are approved in the separate coverage-scope workflow.
       - name: Coverage gates
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just coverage
+        env:
+          COVERAGE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          COVERAGE_REQUIRE_BASE: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
+        run: |
+          # A push that creates a branch has no previous commit (all zeros).
+          if [[ "$COVERAGE_BASE" =~ ^0+$ ]]; then
+            COVERAGE_BASE="$(git rev-parse HEAD^)"
+          fi
+          export COVERAGE_BASE
+          nix develop --accept-flake-config --fallback --no-update-lock-file --command just coverage
 
       - name: Generated model, schemas, and types are up to date
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just check-generated

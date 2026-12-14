@@ -1,0 +1,15 @@
+{
+  "rust": {
+    "production": ["crates/*/src/**/*.rs"],
+    "production_exclude": [],
+    "test_module_marker": "#[cfg(test)]",
+    "exclude": [],
+    "allow": [{ "path": "crates/demo/src/lib.rs", "line": 4, "reason": "pretend this line cannot be reached" }]
+  },
+  "web": {
+    "production": ["web/src/**/*.ts", "web/src/**/*.tsx"],
+    "production_exclude": ["web/src/**/*.test.ts", "web/src/util.ts"],
+    "unit": [],
+    "exclude": [{ "path": "web/src/View.tsx", "reason": "presentation component exercised end to end" }, { "path": "web/src/pure.ts", "reason": "moved behind the map; exercised by Playwright" }]
+  }
+}
