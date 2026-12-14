@@ -1,0 +1,49 @@
+# Compares scripts/coverage-scope.json, the gate's own files, and the
+# production file filters with the PR base. New exclusions, allowlist
+# entries, modules dropped from unit tests, narrower filters, and changes to
+# the gate fail this check until a maintainer adds the
+# `coverage-scope-approved` label; unexplained or stale entries fail even
+# then. Runs without Nix (the gate is standard-library Python), so adding
+# the label re-checks in seconds instead of rerunning verify.
+# See docs/coverage.md.
+name: coverage-scope
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Compare coverage scope with the base
+        env:
+          COVERAGE_BASE: ${{ github.event.pull_request.base.sha }}
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'coverage-scope-approved') }}
+        run: |
+          args=(scope --require-base --summary "$RUNNER_TEMP/scope.md")
+          if [[ "$APPROVED" == true ]]; then
+            args+=(--approve)
+          fi
+          status=0
+          python3 scripts/coverage_gate.py "${args[@]}" || status=$?
+          if [[ -f "$RUNNER_TEMP/scope.md" ]]; then
+            cat "$RUNNER_TEMP/scope.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
