@@ -173,7 +173,15 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
+## M2 in progress
+
+Simulator version 2 reports the known platform path with noise, gaps and
+delivery delay. The pose adapter and detector share a lifecycle interface
+and observation normalizer. The session retains the latest 128 accepted
+poses in delivery order. Poses leave the scene journal and replay hashes
+unchanged. The simulator assumes known motion and performs no SLAM.
+
 ## Not started
 
-M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
+Remaining M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
 recipes: `just demo-lan`, `just test-wasm`, `just bench`.
