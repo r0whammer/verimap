@@ -66,9 +66,10 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.2: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.3: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
+| Ground-plane lines and polygon outlines with vertex selection, append, move, removal, confirm and cancel | implemented | Rust geometry and replay tests, browser scenarios in `session.spec.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
 | Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `445c9821cc99a621` (event 429) |
@@ -121,8 +122,7 @@ off the local server.
   There is no surface picking yet.
 - **No undo.** Removing a track is permanent for that ID, and later
   detections of the object start a new track (tested in
-  `crates/verimap-sim/tests/replay.rs`). Lines, polygons, and surface
-  edits are not implemented (M2).
+  `crates/verimap-sim/tests/replay.rs`). Surface edits remain planned for M2.
 - **Untuned refreshes.** Playback sends one request per tick period and
   slows down instead of queueing when the core lags. The detail panel asks
   for history on every revision of the selected track, about 10 requests/s

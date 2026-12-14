@@ -21,6 +21,8 @@ function marker(id: string, label: string): AnnotationDto {
     id,
     label,
     position: { x_mm: 0, y_mm: 0, z_mm: 0 },
+    vertices: [],
+    closed: false,
     placement: 'ground_plane',
     revision: '2',
   };

@@ -91,6 +91,19 @@ impl Encoder {
 
     fn annotation(&mut self, a: &Annotation) {
         self.str(a.label());
+        // Reserve an impossible x coordinate as a path escape, keeping v1 marker bytes.
+        if !a.is_marker() {
+            self.i64(i64::MIN);
+            self.u8(u8::from(a.closed()));
+            self.len(a.vertices().count());
+            for p in a.vertices() {
+                self.i64(p.x_mm());
+                self.i64(p.y_mm());
+                self.i64(p.z_mm());
+            }
+            self.str(a.placement().as_str());
+            return;
+        }
         self.i64(a.position().x_mm());
         self.i64(a.position().y_mm());
         self.i64(a.position().z_mm());

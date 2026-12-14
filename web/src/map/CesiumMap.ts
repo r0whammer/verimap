@@ -53,6 +53,10 @@ export interface Pick {
 }
 
 /** What a click or tap on the map does. */
+export type Preview =
+  | { x_m: number; y_m: number }
+  | { vertices: { x_m: number; y_m: number }[]; closed: boolean; selected: number | null }
+  | null;
 export type Tool = 'navigate' | 'place';
 
 export interface MapEvents {
@@ -125,6 +129,7 @@ interface EntityGraphics {
 interface MarkerGraphics {
   dto: AnnotationDto;
   readonly pin: Billboard;
+  readonly path: Polyline | null;
   readonly label: Label;
 }
 
@@ -155,6 +160,8 @@ export class CesiumMap {
   readonly #markers = new Map<string, MarkerGraphics>();
   readonly #pinImage = markerPinImage(MARKER_COLOR);
   readonly #previewImage = markerPinImage(PREVIEW_COLOR);
+  readonly #draftPoints = new PointPrimitiveCollection();
+  #draftLine: Polyline | null = null;
   #preview: Billboard | null = null;
 
   constructor(container: HTMLElement, events: MapEvents) {
@@ -197,6 +204,7 @@ export class CesiumMap {
       this.#rings,
       this.#entityPoints,
       this.#entityLabels,
+      this.#draftPoints,
       this.#markerPins,
       this.#markerLabels,
     ]) {
@@ -338,6 +346,7 @@ export class CesiumMap {
     }
     for (const [id, g] of this.#markers) {
       if (!annotations.has(id)) {
+        if (g.path) this.#rings.remove(g.path);
         this.#markerPins.remove(g.pin);
         this.#markerLabels.remove(g.label);
         this.#markers.delete(id);
@@ -367,12 +376,35 @@ export class CesiumMap {
 
   /** Shows an uncommitted placement (scene metres on the ground plane), or
    * hides it. The preview is not pickable. */
-  setPreview(point: { x_m: number; y_m: number } | null): void {
+  setPreview(point: Preview): void {
+    this.#draftPoints.removeAll();
+    if (this.#draftLine) this.#rings.remove(this.#draftLine);
+    this.#draftLine = null;
     if (this.#preview) {
       this.#markerPins.remove(this.#preview);
       this.#preview = null;
     }
-    if (point && this.#frame) {
+    if (point && this.#frame && 'vertices' in point) {
+      const positions = point.vertices.map((v) => this.#fixed(v.x_m * 1000, v.y_m * 1000, 0));
+      const color = Color.fromCssColorString(PREVIEW_COLOR);
+      positions.forEach((position, i) =>
+        this.#draftPoints.add({
+          position,
+          color,
+          pixelSize: i === point.selected ? 18 : 10,
+          outlineWidth: 2,
+          outlineColor: Color.BLACK,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        }),
+      );
+      if (positions.length >= 2)
+        this.#draftLine = this.#rings.add({
+          positions,
+          loop: point.closed && positions.length >= 3,
+          width: 4,
+          material: Material.fromType('Color', { color }),
+        });
+    } else if (point && this.#frame && 'x_m' in point) {
       this.#preview = this.#markerPins.add({
         position: this.#fixed(point.x_m * 1000, point.y_m * 1000, 0),
         image: this.#previewImage,
@@ -531,6 +563,15 @@ export class CesiumMap {
     const position = this.#position(dto.position);
     return {
       dto,
+      path: dto.vertices.length
+        ? this.#rings.add({
+            id,
+            positions: dto.vertices.map((v) => this.#position(v)),
+            loop: dto.closed,
+            width: 4,
+            material: Material.fromType('Color', { color: Color.fromCssColorString(MARKER_COLOR) }),
+          })
+        : null,
       pin: this.#markerPins.add({
         id,
         position,
@@ -557,6 +598,7 @@ export class CesiumMap {
 
   #updateMarker(g: MarkerGraphics, dto: AnnotationDto): void {
     const position = this.#position(dto.position);
+    if (g.path) g.path.positions = dto.vertices.map((v) => this.#position(v));
     g.pin.position = position;
     g.label.position = position;
     g.label.text = dto.label;
@@ -574,6 +616,7 @@ export class CesiumMap {
     }
     for (const [id, g] of this.#markers) {
       const selected = sel?.kind === 'annotation' && sel.id === id;
+      if (g.path) g.path.width = selected ? 6 : 4;
       g.pin.scale = selected ? 1.35 : 1;
     }
   }
@@ -581,6 +624,8 @@ export class CesiumMap {
   #clearContent(): void {
     this.#entityPoints.removeAll();
     this.#entityLabels.removeAll();
+    this.#draftLine = null;
+    this.#draftPoints.removeAll();
     this.#rings.removeAll();
     this.#markerPins.removeAll();
     this.#markerLabels.removeAll();

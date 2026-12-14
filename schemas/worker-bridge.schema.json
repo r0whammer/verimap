@@ -19,13 +19,17 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 2
+    "minor": 3
   },
   "$defs": {
     "AnnotationDto": {
       "description": "An operator annotation.",
       "type": "object",
       "properties": {
+        "closed": {
+          "description": "Whether this path is a polygon.",
+          "type": "boolean"
+        },
         "id": {
           "description": "Stable ID, `namespace:local`.",
           "type": "string"
@@ -39,18 +43,27 @@
           "$ref": "#/$defs/PlacementDto"
         },
         "position": {
-          "description": "Marker position.",
+          "description": "Marker position or first vertex.",
           "$ref": "#/$defs/PointMmDto"
         },
         "revision": {
           "description": "Sequence of the event that last changed it; edits must name it.",
           "$ref": "#/$defs/U64String"
+        },
+        "vertices": {
+          "description": "Ordered vertices for paths, empty for markers.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PointMmDto"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
         "id",
         "label",
+        "vertices",
+        "closed",
         "position",
         "placement",
         "revision"
@@ -526,6 +539,25 @@
         "late"
       ]
     },
+    "PathTargetDto": {
+      "description": "Revision captured when opening the vertex editor.",
+      "type": "object",
+      "properties": {
+        "base_revision": {
+          "description": "Revision the operator saw.",
+          "$ref": "#/$defs/U64String"
+        },
+        "id": {
+          "description": "Existing path.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "base_revision"
+      ]
+    },
     "PlacedPointDto": {
       "description": "A picked position and where its height came from.",
       "type": "object",
@@ -959,6 +991,55 @@
           "required": [
             "type",
             "ticks"
+          ]
+        },
+        {
+          "description": "Draw or edit a ground-plane line or polygon.",
+          "type": "object",
+          "properties": {
+            "closed": {
+              "description": "Closure is implicit for polygons.",
+              "type": "boolean"
+            },
+            "label": {
+              "description": "Display label.",
+              "type": "string"
+            },
+            "placement": {
+              "description": "Selected plane.",
+              "$ref": "#/$defs/PlacementDto"
+            },
+            "target": {
+              "description": "Existing annotation and revision when editing.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PathTargetDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "put_path"
+            },
+            "vertices": {
+              "description": "Ground-plane vertices in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PointMDto"
+              },
+              "maxItems": 256
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "label",
+            "vertices",
+            "closed",
+            "placement"
           ]
         },
         {

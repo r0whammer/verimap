@@ -230,7 +230,11 @@ pub struct AnnotationDto {
     pub id: String,
     /// Label. Untrusted: render as text only.
     pub label: String,
-    /// Marker position.
+    /// Ordered vertices for paths, empty for markers.
+    pub vertices: Vec<PointMmDto>,
+    /// Whether this path is a polygon.
+    pub closed: bool,
+    /// Marker position or first vertex.
     pub position: PointMmDto,
     /// Where its height came from.
     pub placement: PlacementDto,
@@ -244,6 +248,12 @@ impl AnnotationDto {
         Self {
             id: annotation.id().as_str().to_owned(),
             label: annotation.label().to_owned(),
+            vertices: if annotation.is_marker() {
+                vec![]
+            } else {
+                annotation.vertices().map(Into::into).collect()
+            },
+            closed: annotation.closed(),
             position: annotation.position().into(),
             placement: annotation.placement().into(),
             revision: revision.into(),

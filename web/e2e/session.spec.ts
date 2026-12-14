@@ -74,7 +74,7 @@ test('markers are placed, renamed, moved, and deleted with explicit confirmation
   await button(page, 'Confirm').click();
   await expect(placement).toHaveCount(0);
 
-  const markers = page.getByRole('list', { name: 'Markers' });
+  const markers = page.getByRole('list', { name: 'Annotations' });
   await expect(markers.getByRole('button', { name: /Gate A/ })).toBeVisible();
   const title = page.getByTestId('selection-title');
   await expect(title).toHaveText('Marker “Gate A”');
@@ -103,6 +103,55 @@ test('markers are placed, renamed, moved, and deleted with explicit confirmation
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);
 });
+
+for (const kind of ['line', 'polygon']) {
+  test(kind + ' drafts, vertex edits, cancellation and deletion', async ({ page }, info) => {
+    const seen = await watch(page);
+    await openReady(page);
+    const draw = button(page, 'Draw ' + kind);
+    const confirm = button(page, 'Confirm');
+    const cancel = button(page, 'Cancel');
+    const title = page.getByTestId('selection-title');
+    const vertex = page.getByLabel('Vertex', { exact: true });
+    await draw.click();
+    await pressMap(page, info, -40, -25);
+    await expect(confirm).toBeDisabled();
+    await cancel.click();
+    await expect(title).toHaveCount(0);
+    await draw.click();
+    await expect(page.locator('.placement')).toContainText('Ground plane (height 0 m)');
+    await pressMap(page, info, -40, -25);
+    await pressMap(page, info, 40, -25);
+    if (kind === 'polygon') {
+      await expect(confirm).toBeDisabled();
+      await pressMap(page, info, 0, -8);
+    }
+    await page.getByLabel('Path label').fill('West');
+    await confirm.click();
+    await expect(title).toContainText('West');
+    const first = page.getByRole('region', { name: 'Selected' }).getByText(/ E, .* N$/);
+    const before = await first.innerText();
+    await button(page, 'Edit vertices').click();
+    await vertex.selectOption('1');
+    await button(page, 'Remove vertex').click();
+    await expect(confirm).toBeDisabled();
+    await cancel.click();
+    await expect(first).toHaveText(before);
+    await button(page, 'Edit vertices').click();
+    if (kind === 'line') {
+      await page.getByText('Enter ground-plane coordinates').click();
+      await page.getByLabel('East in metres').fill('-8');
+      await page.getByLabel('North in metres').fill('2');
+      await button(page, 'Set vertex').click();
+    } else await pressMap(page, info, -55, -18);
+    await confirm.click();
+    await expect(first).not.toHaveText(before);
+    await button(page, 'Delete').click();
+    await expect(title).toContainText('was removed');
+    await expect(page.getByRole('button', { name: /West/ })).toHaveCount(0);
+    expect(seen.errors).toEqual([]);
+  });
+}
 
 test('review replays the journal read-only and matches the native state hash', async ({ page }) => {
   const seen = await watch(page);

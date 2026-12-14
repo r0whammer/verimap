@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.2**.
+The messages between the UI thread and the core worker. Version **0.3**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.2)
+## Messages (0.3)
 
 Requests (UI → core):
 
@@ -32,6 +32,7 @@ Requests (UI → core):
 | --- | --- | --- | --- |
 | `hello` | `protocol`, `ui_build` | before handshake | Opens the session. Must be first. |
 | `advance` | `ticks` (1–100) | live | Runs the simulation and pipeline one tick at a time. |
+| `put_path` | `target?`, `label`, `vertices`, `closed`, `placement` | live | Creates or replaces a line or polygon. Delete either with `delete_annotation`. |
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
@@ -101,8 +102,17 @@ changed since then, the edit fails with `precondition_failed`, and a
 deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
+For `put_path`, omit `target` or send null to create. To edit, send
+`{id, base_revision}` captured at the start of editing. The kind cannot
+change. The ordered metre coordinates are quantized to millimetres and
+placed on the ground plane. Lines require 2 to 256 distinct vertices.
+Polygons (`closed: true`) require 3 to 256 and a simple boundary. Omit the
+repeated closing vertex. The store checks every point against the site.
+In scene updates `position` is the pin or first vertex, and `vertices`
+contains the entire path in millimetres or an empty list for a marker.
+
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.2 the only placement is
+saying where the height came from. In 0.3 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 

@@ -414,7 +414,9 @@ impl SceneStore {
             (EventPayload::AnnotationPut { annotation }, Provenance::Operator) => {
                 self.check_time(event, self.tick)?;
                 let id = annotation.id();
-                self.check_inside(id, annotation.position())?;
+                for point in annotation.vertices() {
+                    self.check_inside(id, point)?;
+                }
                 let current = self.annotations.get(id);
                 let same_content = current
                     .and_then(Record::live)

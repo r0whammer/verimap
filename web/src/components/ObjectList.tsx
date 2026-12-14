@@ -23,7 +23,7 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
   const tracks = [...entities.values()]
     .filter((e) => !q || `${e.id} ${CLASS_LABEL[e.class]} ${e.freshness}`.toLowerCase().includes(q))
     .sort((a, b) => byId.compare(a.id, b.id));
-  const markers = [...annotations.values()]
+  const rows = [...annotations.values()]
     .filter((a) => !q || `${a.id} ${a.label}`.toLowerCase().includes(q))
     .sort((a, b) => byId.compare(a.id, b.id));
 
@@ -33,13 +33,13 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
   return (
     <>
       <label htmlFor={searchId} className="visually-hidden">
-        Search tracks and markers
+        Search tracks and annotations
       </label>
       <input
         id={searchId}
         type="search"
         className="search"
-        placeholder="Search tracks and markers"
+        placeholder="Search tracks and annotations"
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
@@ -79,17 +79,17 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
         <p className="muted">{tracks.length - MAX_ROWS} more; refine the search.</p>
       )}
       <h3>
-        Markers <span className="muted">({markers.length})</span>
+        Annotations <span className="muted">({rows.length})</span>
       </h3>
-      {markers.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="muted">
           {annotations.size === 0
-            ? 'No markers. Use Add marker to place one.'
-            : 'No matching markers.'}
+            ? 'No markers. Add one or draw a line or polygon.'
+            : 'No matching annotations.'}
         </p>
       ) : (
-        <ul className="object-list" aria-label="Markers">
-          {markers.slice(0, MAX_ROWS).map((a) => (
+        <ul className="object-list" aria-label="Annotations">
+          {rows.slice(0, MAX_ROWS).map((a) => (
             <li key={a.id}>
               <button
                 type="button"
@@ -98,15 +98,18 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
                   onSelect({ kind: 'annotation', id: a.id });
                 }}
               >
-                <span>{a.label}</span>
+                <span>
+                  {a.closed ? 'Polygon - ' : a.vertices.length ? 'Line - ' : ''}
+                  {a.label}
+                </span>
                 <span className="row-status mono">{a.id}</span>
               </button>
             </li>
           ))}
         </ul>
       )}
-      {markers.length > MAX_ROWS && (
-        <p className="muted">{markers.length - MAX_ROWS} more; refine the search.</p>
+      {rows.length > MAX_ROWS && (
+        <p className="muted">{rows.length - MAX_ROWS} more; refine the search.</p>
       )}
     </>
   );
