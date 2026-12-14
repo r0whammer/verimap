@@ -672,3 +672,75 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn checkpoint_prefix_matches_full_replay(
+        steps in prop::collection::vec((1u64..10, -99i64..100), 260..500),
+        target in 0usize..1000,
+    ) {
+        let mut a = authority();
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+        a.submit(Command::RemoveEntity { id: id("trk:1"), base_revision: 1 }).unwrap();
+        let marker = add_marker(&mut a, "deleted");
+        a.submit(Command::DeleteAnnotation { id: marker, base_revision: 3 }).unwrap();
+        a.submit(observe(TrackTarget::New, 0, 1, 1)).unwrap();
+        for (delta, x) in steps {
+            let tick = a.store().tick() + delta;
+            advance(&mut a, tick);
+            a.submit(observe(TrackTarget::Existing(id("trk:2")), tick, x, 1)).unwrap();
+        }
+        let live = a.store().canonical_bytes();
+        for n in [target.min(a.journal().len()), 512, 257, 256, 255, 0, a.journal().len()] {
+            let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            prop_assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+        }
+        prop_assert_eq!(a.store().canonical_bytes(), live);
+    }
+}
+
+#[test]
+#[ignore = "release-mode seek measurement"]
+fn measure_review_seek() {
+    use std::time::Instant;
+    let mut a = Authority::new(site(), 1, Authority::DEFAULT_JOURNAL_LIMIT);
+    for _ in 0..1000 {
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+    }
+    for tick in 1..=6000 {
+        advance(&mut a, tick);
+        for offset in 0..5 {
+            let track = ((tick - 1) * 5 + offset) % 1000 + 1;
+            a.submit(observe(
+                TrackTarget::Existing(id(&format!("trk:{track}"))),
+                tick,
+                i64::try_from(tick % 100).unwrap(),
+                0,
+            ))
+            .unwrap();
+        }
+    }
+    let mut full = Vec::new();
+    let mut cached = Vec::new();
+    for i in 0..100 {
+        let tick = (i * 37 % 100 + 1) * 60;
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+        full.push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+        cached.push(start.elapsed().as_micros());
+        assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+    }
+    for (method, mut samples) in [("full", full), ("checkpoint", cached)] {
+        samples.sort_unstable();
+        println!(
+            r#"{{"method":"{method}","samples":100,"p50_us":{},"p95_us":{}}}"#,
+            samples[49], samples[94]
+        );
+    }
+}

@@ -109,8 +109,9 @@ off the local server.
   the same track, so crossing objects can merge (a test records this). The
   demo has one simulated object. Track IDs are not real-world identities.
 - **Review pauses the live session.** The local core runs one session.
-  Review replays from the start of the journal, with no checkpoints yet;
-  its cost grows with journal length and has not been measured.
+  Review seeks from the nearest compatible in-memory checkpoint and
+  applies the remaining journal prefix. See [seek measurements](review-seek.md)
+  for the retention policy and native reference results.
 - **No persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.

@@ -149,12 +149,27 @@ impl From<DomainError> for CommandError {
     }
 }
 
+// Private, session-local cache. SceneStore owns epoch, sequence, tick,
+// site and every record (including tombstones and observation histories).
+// The event schema also versions reducer semantics.
+const CHECKPOINT_SCHEMA: u16 = 1;
+const MAX_CHECKPOINTS: usize = 16;
+
+#[derive(Debug, Clone)]
+struct Checkpoint {
+    schema: u16,
+    reducer: u16,
+    state: SceneStore,
+}
+
 /// The single writer of a session: the store and its committed journal.
 #[derive(Debug, Clone)]
 pub struct Authority {
     store: SceneStore,
     journal: Vec<CommittedEvent>,
     journal_limit: usize,
+    checkpoints: Vec<Checkpoint>,
+    interval: u64,
 }
 
 /// ID namespace of tracks created by the baseline tracker.
@@ -172,6 +187,8 @@ impl Authority {
             store: SceneStore::new(site, epoch),
             journal: Vec::new(),
             journal_limit,
+            checkpoints: Vec::new(),
+            interval: 256,
         }
     }
 
@@ -295,21 +312,49 @@ impl Authority {
         };
         let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
         self.journal.push(event);
+        if sequence.is_multiple_of(self.interval) {
+            self.checkpoints.push(Checkpoint {
+                schema: CHECKPOINT_SCHEMA,
+                reducer: crate::EVENT_SCHEMA_VERSION,
+                state: self.store.clone(),
+            });
+            // Thin evenly across the whole timeline, keeping the newest
+            // snapshot. At capacity the sequence is 16 * interval.
+            if self.checkpoints.len() == MAX_CHECKPOINTS {
+                self.interval *= 2;
+                self.checkpoints
+                    .retain(|c| c.state.last_sequence().is_multiple_of(self.interval));
+            }
+        }
         Ok(changes)
     }
 
-    /// The state after the first `sequence` events of this journal,
-    /// rebuilt by replaying them into an empty store. Never touches the
-    /// live state.
+    fn checkpoint_at(&self, sequence: u64) -> Option<&SceneStore> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .find(|c| {
+                c.state.last_sequence() <= sequence
+                    && c.schema == CHECKPOINT_SCHEMA
+                    && c.reducer == crate::EVENT_SCHEMA_VERSION
+                    && c.state.epoch() == self.store.epoch()
+            })
+            .map(|c| &c.state)
+    }
+
+    /// Rebuild the requested prefix (clamped to the journal end) from
+    /// the nearest compatible snapshot. Never touches live state.
     pub fn replay_to(&self, sequence: u64) -> Result<SceneStore, ApplyError> {
-        let n = usize::try_from(sequence)
+        let store = self
+            .checkpoint_at(sequence)
+            .cloned()
+            .unwrap_or_else(|| SceneStore::new(self.store.site().clone(), self.store.epoch()));
+        // Snapshot sequences are lengths of prefixes of this very Vec.
+        let start = usize::try_from(store.last_sequence()).unwrap_or(0);
+        let end = usize::try_from(sequence)
             .unwrap_or(usize::MAX)
             .min(self.journal.len());
-        replay(
-            self.store.site().clone(),
-            self.store.epoch(),
-            self.journal.get(..n).unwrap_or(&[]),
-        )
+        apply_tail(store, self.journal.get(start..end).unwrap_or_default())
     }
 }
 
@@ -320,7 +365,10 @@ pub fn replay(
     epoch: u32,
     events: &[CommittedEvent],
 ) -> Result<SceneStore, ApplyError> {
-    let mut store = SceneStore::new(site, epoch);
+    apply_tail(SceneStore::new(site, epoch), events)
+}
+
+fn apply_tail(mut store: SceneStore, events: &[CommittedEvent]) -> Result<SceneStore, ApplyError> {
     for event in events {
         store.apply(event)?;
     }
@@ -377,6 +425,28 @@ mod tests {
             SceneBounds::new((-1_000, 1_000), (-1_000, 1_000), (-1_000, 1_000)).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn nearest_compatible_checkpoint_survives_thinning() {
+        let mut a = Authority::new(site(), 7, 9000);
+        for to_tick in 1..=9000 {
+            a.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        assert_eq!(a.interval, 1024);
+        assert!(a.checkpoint_at(1023).is_none());
+        assert_eq!(a.checkpoint_at(2047).unwrap().last_sequence(), 1024);
+        assert_eq!(a.checkpoint_at(2048).unwrap().last_sequence(), 2048);
+        a.checkpoints.last_mut().unwrap().schema += 1;
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        a.checkpoints.last_mut().unwrap().schema = CHECKPOINT_SCHEMA;
+        a.checkpoints.last_mut().unwrap().state = SceneStore::new(site(), 8);
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        for c in &mut a.checkpoints {
+            c.reducer += 1;
+        }
+        assert!(a.checkpoint_at(9000).is_none());
+        assert_eq!(&a.replay_to(u64::MAX).unwrap(), a.store());
     }
 
     #[test]
