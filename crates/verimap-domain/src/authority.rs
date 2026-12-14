@@ -207,9 +207,6 @@ impl From<DomainError> for CommandError {
 pub struct Authority {
     store: SceneStore,
     journal: Vec<CommittedEvent>,
-    // A restored copy cannot change its source tombstone. Consume each
-    // deletion once, only after the compensating put commits.
-    restored: std::collections::BTreeSet<u64>,
     journal_limit: usize,
 }
 
@@ -227,7 +224,6 @@ impl Authority {
         Self {
             store: SceneStore::new(site, epoch),
             journal: Vec::new(),
-            restored: Default::default(),
             journal_limit,
         }
     }
@@ -259,57 +255,62 @@ impl Authority {
             .map_err(|_| CommandError::SequenceExhausted)?;
         let store = &self.store;
         let tick = store.tick();
-        let mut restored = None;
         let (tick, provenance, payload) = match command {
             Command::UndoAnnotation { id, base_revision } => {
                 let slot = store.annotation_slot(&id);
-                let deleted = match slot {
-                    Slot::Deleted { revision } => {
-                        if revision != base_revision {
-                            return Err(CommandError::PreconditionFailed {
-                                id,
-                                base_revision,
-                                current: revision,
-                            });
-                        }
-                        if self.restored.contains(&revision) {
-                            return Err(CommandError::NothingToChange);
-                        }
-                        true
+                // A deletion is compensated by a copy, because a restored
+                // copy cannot change its source tombstone. The store records
+                // each restored deletion, so this holds after replay too.
+                let deletion = match slot {
+                    Slot::Deleted { revision } if revision != base_revision => {
+                        return Err(CommandError::PreconditionFailed {
+                            id,
+                            base_revision,
+                            current: revision,
+                        });
                     }
+                    Slot::Deleted { .. } if store.is_restored(&id) => {
+                        return Err(CommandError::NothingToChange);
+                    }
+                    Slot::Deleted { revision } => Some(revision),
                     _ => {
                         check_base(&id, slot, base_revision)?;
-                        false
+                        None
                     }
                 };
-                // Every put contains the complete validated annotation. Skip
-                // the target revision and unrelated events, including sensors.
+                // Every put or restore contains the complete validated
+                // annotation. Skip the target revision and unrelated events,
+                // including sensors.
                 let previous = self
                     .journal
                     .iter()
                     .rev()
+                    .filter(|event| event.sequence < base_revision)
                     .find_map(|event| match &event.payload {
                         EventPayload::AnnotationPut { annotation }
-                            if event.sequence < base_revision && annotation.id() == &id =>
+                        | EventPayload::AnnotationRestored { annotation, .. }
+                            if annotation.id() == &id =>
                         {
                             Some(annotation.clone())
                         }
                         _ => None,
                     });
-                let payload = match previous {
-                    Some(mut annotation) => {
-                        if deleted {
-                            let fresh = allocate(
-                                OPERATOR_NAMESPACE,
-                                store.annotation_record_count(),
-                                |id| store.annotation_slot(id),
-                            )?;
-                            annotation = annotation.with_id(fresh);
-                            restored = Some(base_revision);
+                // A deleted annotation always has an earlier put, so a
+                // deletion never reaches the last arm.
+                let payload = match (previous, deletion) {
+                    (Some(annotation), Some(deletion)) => {
+                        let fresh =
+                            allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
+                                store.annotation_slot(id)
+                            })?;
+                        EventPayload::AnnotationRestored {
+                            annotation: annotation.with_id(fresh),
+                            from: id,
+                            deletion,
                         }
-                        EventPayload::AnnotationPut { annotation }
                     }
-                    None => EventPayload::AnnotationDeleted { id },
+                    (Some(annotation), None) => EventPayload::AnnotationPut { annotation },
+                    (None, _) => EventPayload::AnnotationDeleted { id },
                 };
                 (tick, Provenance::Operator, payload)
             }
@@ -422,9 +423,6 @@ impl Authority {
             payload,
         };
         let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
-        if let Some(revision) = restored {
-            self.restored.insert(revision);
-        }
         self.journal.push(event);
         Ok(changes)
     }
@@ -570,6 +568,188 @@ mod tests {
         assert_eq!(a.journal().len(), 2);
         assert_eq!(a.replay_to(1).unwrap().canonical_bytes(), live);
         assert_eq!(a.replay_to(2).unwrap().canonical_bytes(), deleted);
+    }
+
+    fn op(n: u32) -> ObjectId {
+        ObjectId::parse("id", &format!("op:{n}")).unwrap()
+    }
+
+    fn at(x_mm: i64) -> ScenePoint {
+        ScenePoint::new(x_mm, 0, 0).unwrap()
+    }
+
+    fn add(a: &mut Authority, label: &str) {
+        a.submit(Command::AddMarker {
+            label: label.into(),
+            position: at(1_000),
+            placement: Placement::GroundPlane,
+        })
+        .unwrap();
+    }
+
+    fn undo(a: &mut Authority, n: u32, base_revision: u64) -> Result<Changes, CommandError> {
+        a.submit(Command::UndoAnnotation {
+            id: op(n),
+            base_revision,
+        })
+    }
+
+    fn sensor_and_clock(a: &mut Authority) {
+        let tick = a.store().tick() + 1;
+        a.submit(Command::AdvanceClock { to_tick: tick }).unwrap();
+        a.submit(Command::ObserveEntity {
+            target: TrackTarget::New,
+            class: EntityClass::Person,
+            fix: TrackFix {
+                acquired_tick: tick,
+                position: at(500),
+                uncertainty: crate::Uncertainty::new(500).unwrap(),
+                confidence: crate::Confidence::new(9_000).unwrap(),
+            },
+            source: ObservationRef {
+                source: crate::SourceId::new("source", "cam").unwrap(),
+                sequence: tick,
+            },
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn undo_checks_the_base_revision_before_compensating() {
+        let mut a = Authority::new(site(), 1, 64);
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::NotFound { id: op(1) })
+        );
+        add(&mut a, "Gate");
+        a.submit(Command::EditMarker {
+            id: op(1),
+            base_revision: 1,
+            label: Some("Moved".into()),
+            position: None,
+        })
+        .unwrap();
+        // A stale base revision changes nothing.
+        let before = a.store().clone();
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::PreconditionFailed {
+                id: op(1),
+                base_revision: 1,
+                current: 2
+            })
+        );
+        assert_eq!(a.store(), &before);
+        assert_eq!(a.journal().len(), 2);
+
+        // Sensor and clock events between the edit and the undo are skipped
+        // when finding the previous value, and survive the undo.
+        sensor_and_clock(&mut a);
+        let track = a.store().entities().next().map(|(r, e)| (r, e.clone()));
+        undo(&mut a, 1, 2).unwrap();
+        let (revision, restored) = a.store().annotation(&op(1)).unwrap();
+        assert_eq!((revision, restored.label()), (5, "Gate"));
+        assert_eq!(
+            a.store().entities().next().map(|(r, e)| (r, e.clone())),
+            track
+        );
+        // Repeating the same undo is stale: the annotation moved on.
+        assert!(matches!(
+            undo(&mut a, 1, 2),
+            Err(CommandError::PreconditionFailed { current: 5, .. })
+        ));
+        // Undoing the undo re-applies the edit, a new compensating put.
+        undo(&mut a, 1, 5).unwrap();
+        assert_eq!(a.store().annotation(&op(1)).unwrap().1.label(), "Moved");
+        assert_eq!(&a.replay_to(6).unwrap(), a.store());
+    }
+
+    #[test]
+    fn undo_of_creation_deletes_and_undo_of_deletion_restores_a_copy_once() {
+        let mut a = Authority::new(site(), 1, 64);
+        add(&mut a, "Gate");
+        undo(&mut a, 1, 1).unwrap();
+        assert!(matches!(
+            a.store().annotation_slot(&op(1)),
+            Slot::Deleted { revision: 2 }
+        ));
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::PreconditionFailed {
+                id: op(1),
+                base_revision: 1,
+                current: 2
+            })
+        );
+        sensor_and_clock(&mut a);
+        let changes = undo(&mut a, 1, 2).unwrap();
+        assert_eq!(changes.annotations, [op(2)].into());
+        let copy = a.store().annotation(&op(2)).unwrap().1;
+        assert_eq!((copy.label(), copy.position()), ("Gate", &at(1_000)));
+        assert_eq!(
+            a.journal().last().map(|e| &e.payload),
+            Some(&EventPayload::AnnotationRestored {
+                annotation: copy.clone(),
+                from: op(1),
+                deletion: 2,
+            })
+        );
+        assert!(a.store().is_restored(&op(1)));
+        let len = a.journal().len();
+        assert_eq!(undo(&mut a, 1, 2), Err(CommandError::NothingToChange));
+        assert_eq!(a.journal().len(), len);
+
+        // A copy is an annotation like any other: undoing its edit returns
+        // the copied value, and deleting and restoring it copies it again.
+        a.submit(Command::EditMarker {
+            id: op(2),
+            base_revision: 5,
+            label: Some("Copy".into()),
+            position: None,
+        })
+        .unwrap();
+        undo(&mut a, 2, 6).unwrap();
+        assert_eq!(a.store().annotation(&op(2)).unwrap().1.label(), "Gate");
+        a.submit(Command::DeleteAnnotation {
+            id: op(2),
+            base_revision: 7,
+        })
+        .unwrap();
+        undo(&mut a, 2, 8).unwrap();
+        assert_eq!(a.store().annotation(&op(3)).unwrap().1.label(), "Gate");
+        // Undoing the restore itself deletes the copy.
+        undo(&mut a, 3, 9).unwrap();
+        assert!(a.store().annotation(&op(3)).is_none());
+    }
+
+    #[test]
+    fn a_rebuilt_authority_still_refuses_a_second_restore() {
+        let mut a = Authority::new(site(), 1, 64);
+        add(&mut a, "Gate");
+        a.submit(Command::DeleteAnnotation {
+            id: op(1),
+            base_revision: 1,
+        })
+        .unwrap();
+        undo(&mut a, 1, 2).unwrap();
+        // Rebuild from the committed journal alone, as replay, import, or
+        // recovery would.
+        let mut rebuilt = Authority {
+            store: replay(site(), 1, a.journal()).unwrap(),
+            journal: a.journal().to_vec(),
+            journal_limit: 64,
+        };
+        assert_eq!(rebuilt.store(), a.store());
+        assert!(rebuilt.store().is_restored(&op(1)));
+        assert_eq!(undo(&mut rebuilt, 1, 2), Err(CommandError::NothingToChange));
+        assert_eq!(rebuilt.journal().len(), 3);
+        // The reducer refuses a duplicate restore event too.
+        let mut again = a.journal()[2].clone();
+        again.sequence = 4;
+        assert_eq!(
+            rebuilt.store.apply(&again),
+            Err(ApplyError::NotRestorable { id: op(1) })
+        );
     }
 
     #[test]

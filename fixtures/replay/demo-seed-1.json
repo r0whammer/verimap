@@ -2,22 +2,22 @@
   "checkpoints": [
     {
       "last_sequence": 144,
-      "state_hash": "08417174edbe0259",
+      "state_hash": "f04554c162238782",
       "tick": 100
     },
     {
       "last_sequence": 429,
-      "state_hash": "e50a3b2c297ad748",
+      "state_hash": "d8e87ccebb1e48d7",
       "tick": 300
     },
     {
       "last_sequence": 818,
-      "state_hash": "f4884cf650d730fa",
+      "state_hash": "e426e5214fcbda51",
       "tick": 600
     },
     {
       "last_sequence": 2218,
-      "state_hash": "bf32a9c80e7ebb17",
+      "state_hash": "53fba8f7a561b598",
       "tick": 1600
     }
   ],

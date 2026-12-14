@@ -309,7 +309,10 @@ fn undo_creation_tombstones_and_undo_deletion_copies_only_once() {
     assert_eq!(copy.position(), &point(1, 2));
     assert_eq!(a.submit(undo(2)), Err(CommandError::NothingToChange));
     assert_eq!(a.journal().len(), 3);
-    assert_eq!(&a.replay_to(3).unwrap(), a.store());
+    // The restore is journaled, so a replayed store knows it too.
+    let replayed = a.replay_to(3).unwrap();
+    assert!(replayed.is_restored(&marker));
+    assert_eq!(&replayed, a.store());
 }
 
 #[test]
@@ -811,9 +814,9 @@ proptest! {
     }
 }
 
-// Independent v2 layout for a single live marker in an otherwise empty scene.
+// Independent v3 layout for a single live marker in an otherwise empty scene.
 fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
-    let mut bytes = b"verimap-scene-state-v2".to_vec();
+    let mut bytes = b"verimap-scene-state-v3".to_vec();
     let string = |out: &mut Vec<u8>, value: &str| {
         out.extend(u64::try_from(value.len()).unwrap().to_le_bytes());
         out.extend(value.as_bytes());
@@ -833,6 +836,7 @@ fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
     }
     string(&mut bytes, "ground_plane");
     bytes.extend(0u64.to_le_bytes()); // no surface chunks
+    bytes.extend(0u64.to_le_bytes()); // no restored deletions
     bytes
 }
 
