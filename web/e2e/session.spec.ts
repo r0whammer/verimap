@@ -15,17 +15,21 @@ const fixture = JSON.parse(
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-// Plays at 10× to 20 ticks short of `tick`, then at 1× so that polling
-// latency overshoots by a few ticks rather than tens.
+// Plays at 10× to 100 ticks short of `tick`, then at 1×: under software
+// rendering, polling at 10× has overshot by about 90 ticks, at 1× by about
+// ten. Leaves the speed at 10× for later playback.
 async function playUntil(page: Page, tick: number) {
   const speed = page.getByLabel('Playback speed');
-  await speed.selectOption('10');
+  const fast = tick - 100;
+  await speed.selectOption(fast > 0 ? '10' : '1');
   await button(page, 'Play').click();
-  const fast = Math.max(0, tick - 20);
-  await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(fast);
-  await speed.selectOption('1');
+  if (fast > 0) {
+    await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(fast);
+    await speed.selectOption('1');
+  }
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
+  await speed.selectOption('10');
 }
 
 // All four demo paths meet at (0, -40 m) on tick 120, where map picks are
