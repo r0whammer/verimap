@@ -218,7 +218,10 @@ sigma bits, and confidence. The enclosing tick is the delivery time. All
 other source metadata, vehicle class and ground placement are fixed by the
 demo version. Export regenerates deliveries from the deterministic simulator.
 Import checks them against the pinned source while restoring its pending
-deliveries. Event mode applies recorded track assignments and millimetre
+deliveries. Platform poses (simulator version 2) are not archived: they never
+enter the journal, and import regenerates them from the pinned simulator and
+applies them through the live ingest path in both modes, restoring pose counts
+and the bounded pose log. Event mode applies recorded track assignments and millimetre
 fixes without association. Observation mode runs normalization and association
 and requires the resulting journal to match. Both restore operator edits.
 

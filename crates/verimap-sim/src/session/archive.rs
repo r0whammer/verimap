@@ -62,20 +62,25 @@ enum Record {
     Delete(String),
 }
 
-fn delivery(e: &ObservationEnvelope) -> Record {
+/// The archived form of a detection. Poses are not archived: they never
+/// reach the journal and the pinned simulator regenerates them exactly.
+fn delivery(e: &ObservationEnvelope) -> Option<Record> {
     let ObservationPayload::Detection {
         position_m,
         sigma_m,
         confidence_bp,
         ..
-    } = e.payload;
-    Record::Delivery(
+    } = e.payload
+    else {
+        return None;
+    };
+    Some(Record::Delivery(
         e.sequence,
         e.acquired_tick,
         position_m.map(f64::to_bits),
         sigma_m.to_bits(),
         confidence_bp,
-    )
+    ))
 }
 
 fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
@@ -163,8 +168,8 @@ impl LocalSession {
         for event in self.authority.journal() {
             append(&mut body, record(event)?)?;
             if matches!(event.payload, EventPayload::ClockAdvanced { .. }) {
-                for e in sim.step() {
-                    append(&mut body, delivery(&e))?;
+                for r in sim.step().iter().filter_map(delivery) {
+                    append(&mut body, r)?;
                 }
             }
         }
@@ -190,6 +195,7 @@ impl LocalSession {
         // Only this tick's simulator-bounded deliveries can back a committed fix.
         let mut pending = Vec::new().into_iter();
         let mut index = 0;
+        let mut detections: u64 = 0;
         while let Some(line) = lines.next() {
             if index >= limit {
                 return Err(LIMIT);
@@ -206,15 +212,21 @@ impl LocalSession {
                     // Stepping also restores the RNG and in-flight queue for resume.
                     let delivered = stage.sim.step();
                     for e in &delivered {
-                        if parse(lines.next().ok_or(INVALID)?)? != delivery(e) {
+                        let detection = delivery(e);
+                        if let Some(expected) = &detection
+                            && parse(lines.next().ok_or(INVALID)?)? != *expected
+                        {
                             return Err(INVALID);
                         }
-                        if observations {
+                        if observations || detection.is_none() {
+                            // Poses take the live path in both modes; they
+                            // change only counts and the bounded pose log.
                             match stage.ingest_bounded(e, MAX_OBJECTS) {
                                 Ok(_) | Err(CommandError::JournalFull { .. }) => {}
                                 Err(_) => return Err(LIMIT),
                             }
                         } else {
+                            detections += 1;
                             stage.stats.received += 1;
                             stage.normalizer.normalize(e).map_err(|_| INVALID)?;
                         }
@@ -240,9 +252,7 @@ impl LocalSession {
         }
         if !observations {
             // The v1 detector emits only unique, valid detections.
-            stage.stats.late = stage
-                .stats
-                .received
+            stage.stats.late = detections
                 .checked_sub(stage.stats.accepted)
                 .ok_or(INVALID)?;
         }
@@ -367,6 +377,7 @@ mod tests {
         for mode in [true, false] {
             let mut restored = LocalSession::import_demo(&archive, mode).unwrap();
             assert_eq!(restored.stats(), s.stats());
+            assert_eq!(restored.poses(), s.poses());
             assert_eq!(restored.authority.journal(), s.authority.journal());
             let mut expected = s.clone();
             expected.advance(200).ok().unwrap();
