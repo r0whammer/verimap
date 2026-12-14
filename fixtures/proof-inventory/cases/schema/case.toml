@@ -1,0 +1,3 @@
+description = "unknown status values and keys are rejected"
+mode = "check"
+expect = ["inventory-schema"]

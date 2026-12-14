@@ -1,0 +1,84 @@
+{
+  "allowed_axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "theorems": {
+    "Fix.Gauge.impl.value_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "Fix.Gauge",
+        "Fix.Gauge.impl.value"
+      ],
+      "module": "VeriMap.Properties.Fix",
+      "statement": "∀ g, spec (Fix.Gauge.impl.value g) (fun r => r = g.v)"
+    },
+    "Fix.Gauge.new_le": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "Fix.Gauge",
+        "Fix.Gauge.new"
+      ],
+      "module": "VeriMap.Properties.Fix",
+      "statement": "∀ v g, Fix.Gauge.new v = ok g → g.v ≤ 100"
+    },
+    "Fix.Gauge.new_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "Fix.Gauge",
+        "Fix.Gauge.new"
+      ],
+      "module": "VeriMap.Properties.Fix",
+      "statement": "∀ v, spec (Fix.Gauge.new v) (fun r => ok ↔ v ≤ 100)"
+    },
+    "Fix.Gauge.roundtrip": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "Fix.Gauge",
+        "Fix.Gauge.impl.value",
+        "Fix.Gauge.new"
+      ],
+      "module": "VeriMap.Properties.Fix",
+      "statement": "∀ v g, Fix.Gauge.new v = ok g → Fix.Gauge.impl.value g = ok v"
+    },
+    "Fix.helper_val": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [],
+      "module": "VeriMap.Spec.Fix",
+      "statement": "helper = 1"
+    },
+    "Fix.step_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "Fix.step"
+      ],
+      "module": "VeriMap.Properties.Fix",
+      "statement": "∀ last, spec (Fix.step last) (fun r => r = last + 1 ∨ exhausted)"
+    }
+  }
+}

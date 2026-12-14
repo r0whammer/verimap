@@ -1,0 +1,3 @@
+description = "deleting a checked property fails (its symbol stays covered by gauge.roundtrip)"
+mode = "compare"
+expect = ["removed-checked"]

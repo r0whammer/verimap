@@ -103,4 +103,25 @@ theorem AxisBoundsMm.contains_spec (b : AxisBoundsMm) (v : I64) :
   unfold AxisBoundsMm.contains
   split <;> simp only [WP.spec_ok, decide_eq_true_eq] <;> scalar_tac
 
+/-! ## Accessors -/
+
+/-- `Confidence::basis_points` returns the stored value and never panics, so
+the value `Confidence.new_spec` describes is what callers read. -/
+theorem Confidence.impl.basis_points_spec (c : Confidence) :
+    Confidence.impl.basis_points c ⦃ r => r = c.basis_points ⦄ := by
+  unfold Confidence.impl.basis_points
+  simp [WP.spec_ok]
+
+/-- `AxisBoundsMm::min` returns the stored lower end and never panics. -/
+theorem AxisBoundsMm.impl.min_spec (b : AxisBoundsMm) :
+    AxisBoundsMm.impl.min b ⦃ r => r = b.min ⦄ := by
+  unfold AxisBoundsMm.impl.min
+  simp [WP.spec_ok]
+
+/-- `AxisBoundsMm::max` returns the stored upper end and never panics. -/
+theorem AxisBoundsMm.impl.max_spec (b : AxisBoundsMm) :
+    AxisBoundsMm.impl.max b ⦃ r => r = b.max ⦄ := by
+  unfold AxisBoundsMm.impl.max
+  simp [WP.spec_ok]
+
 end VeriMap
