@@ -1,0 +1,440 @@
+//! Demo v1. One exact manifest and a single uncompressed JSONL asset.
+//! Sequence is line order (excluding deliveries), tick is the last clock.
+//! The demo has one detector, one class, and ground-plane markers only.
+use super::*;
+use crate::{DEMO_SEED, SCENE_VERSION, SIMULATOR_VERSION};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use verimap_domain::{
+    Confidence, EVENT_SCHEMA_VERSION, EntityClass, EventPayload, ObjectId, ObservationPayload,
+    ObservationRef, Placement, Provenance, ScenePoint, TrackFix, Uncertainty,
+};
+
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RECORD: usize = 512;
+const MAX_OBJECTS: usize = 4096;
+const INVALID: &str = "Invalid or incomplete demo session";
+const LIMIT: &str = "Session exceeds the file, journal or object limit";
+type ResultOf<T> = Result<T, &'static str>;
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+enum Record {
+    Clock(u64),
+    // Source sequence, acquisition tick, exact IEEE metre and sigma bits, confidence.
+    Delivery(u64, u64, [u64; 3], u64, u16),
+    // Track, source sequence, acquisition tick, millimetres, sigma, confidence.
+    Fix(String, u64, u64, [i64; 3], u32, u16),
+    Remove(String),
+    Marker(String, String, i64, i64),
+    Delete(String),
+}
+
+fn delivery(e: &ObservationEnvelope) -> Record {
+    let ObservationPayload::Detection {
+        position_m,
+        sigma_m,
+        confidence_bp,
+        ..
+    } = e.payload;
+    Record::Delivery(
+        e.sequence,
+        e.acquired_tick,
+        position_m.map(f64::to_bits),
+        sigma_m.to_bits(),
+        confidence_bp,
+    )
+}
+
+fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
+    let id = |i: &ObjectId| i.as_str().to_owned();
+    Ok(match &event.payload {
+        EventPayload::ClockAdvanced { to_tick } => Record::Clock(*to_tick),
+        EventPayload::EntityObserved {
+            id: track,
+            class,
+            fix,
+        } => {
+            let Provenance::Observation(source) = &event.provenance else {
+                return Err(INVALID);
+            };
+            if *class != EntityClass::Vehicle || source.source.as_str() != DETECTOR_SOURCE_ID {
+                return Err(INVALID);
+            }
+            let p = fix.position;
+            Record::Fix(
+                id(track),
+                source.sequence,
+                fix.acquired_tick,
+                [p.x_mm(), p.y_mm(), p.z_mm()],
+                fix.uncertainty.sigma_mm(),
+                fix.confidence.basis_points(),
+            )
+        }
+        EventPayload::EntityRemoved { id: track } => Record::Remove(id(track)),
+        EventPayload::AnnotationPut { annotation: a } => Record::Marker(
+            id(a.id()),
+            a.label().to_owned(),
+            a.position().x_mm(),
+            a.position().y_mm(),
+        ),
+        EventPayload::AnnotationDeleted { id: marker } => Record::Delete(id(marker)),
+    })
+}
+
+fn manifest(body: &str) -> String {
+    format!(
+        "VeriMap/1 scene={SCENE_VERSION} seed={DEMO_SEED} simulator={SIMULATOR_VERSION} estimator=1 reducer=1 schema={EVENT_SCHEMA_VERSION} config=1 asset=session.jsonl bytes={} sha256={:x}",
+        body.len(),
+        Sha256::digest(body)
+    )
+}
+
+fn append(body: &mut String, r: Record) -> ResultOf<()> {
+    let line = serde_json::to_string(&r).map_err(|_| INVALID)?;
+    if body.len() + line.len() + 1 > MAX_BYTES - MAX_RECORD {
+        return Err(LIMIT);
+    }
+    body.push_str(&line);
+    body.push('\n');
+    Ok(())
+}
+
+fn parse(line: &str) -> ResultOf<Record> {
+    if line.len() > MAX_RECORD {
+        return Err(LIMIT);
+    }
+    serde_json::from_str(line).map_err(|_| INVALID)
+}
+
+impl LocalSession {
+    /// Exports the complete live demo. Regenerate even late deliveries
+    /// from the pinned deterministic source, independently of track decisions.
+    pub fn export_demo(&self) -> ResultOf<String> {
+        if self.seed != DEMO_SEED {
+            return Err(INVALID);
+        }
+        let store = self.authority.store();
+        if store.entity_record_count() + store.annotation_record_count() > MAX_OBJECTS {
+            return Err(LIMIT);
+        }
+        let mut sim = Simulator::new(self.seed);
+        let mut body = String::new();
+        for event in self.authority.journal() {
+            append(&mut body, record(event)?)?;
+            if matches!(event.payload, EventPayload::ClockAdvanced { .. }) {
+                for e in sim.step() {
+                    append(&mut body, delivery(&e))?;
+                }
+            }
+        }
+        Ok(format!("{}\n{body}", manifest(&body)))
+    }
+
+    /// Stage the whole file privately. No file-controlled paths, decompressor,
+    /// arrays of records, or queues. Each record is one fixed-size shape.
+    pub fn import_demo(file: &str, observations: bool) -> ResultOf<Self> {
+        if file.len() > MAX_BYTES {
+            return Err(LIMIT);
+        }
+        let (header, body) = file.split_once('\n').ok_or(INVALID)?;
+        if header != manifest(body) || (!body.is_empty() && !body.ends_with('\n')) {
+            return Err("Unsupported session manifest or integrity check failed");
+        }
+        Self::replay_body(body, observations, Authority::DEFAULT_JOURNAL_LIMIT)
+    }
+
+    fn replay_body(body: &str, observations: bool, limit: usize) -> ResultOf<Self> {
+        let mut stage = Self::with_journal_limit(DEMO_SEED, limit).map_err(|_| INVALID)?;
+        let mut lines = body.lines();
+        // Only this tick's simulator-bounded deliveries can back a committed fix.
+        let mut pending = Vec::new().into_iter();
+        let mut index = 0;
+        while let Some(line) = lines.next() {
+            if index >= limit {
+                return Err(LIMIT);
+            }
+            let r = parse(line)?;
+            match &r {
+                Record::Clock(tick) => {
+                    if *tick != stage.sim.tick() + 1 {
+                        return Err(INVALID);
+                    }
+                    let clock = Command::AdvanceClock { to_tick: *tick };
+                    stage.submit(clock).map_err(|_| INVALID)?;
+                    // Check each archived delivery against the pinned source.
+                    // Stepping also restores the RNG and in-flight queue for resume.
+                    let delivered = stage.sim.step();
+                    for e in &delivered {
+                        if parse(lines.next().ok_or(INVALID)?)? != delivery(e) {
+                            return Err(INVALID);
+                        }
+                        if observations {
+                            match stage.ingest_bounded(e, MAX_OBJECTS) {
+                                Ok(_) | Err(CommandError::JournalFull { .. }) => {}
+                                Err(_) => return Err(LIMIT),
+                            }
+                        } else {
+                            stage.stats.received += 1;
+                            stage.normalizer.normalize(e).map_err(|_| INVALID)?;
+                        }
+                    }
+                    pending = delivered.into_iter();
+                }
+                Record::Fix(..) if observations => {} // already committed by ingest
+                Record::Fix(_, seq, tick, ..) => {
+                    pending
+                        .find(|e| (e.sequence, e.acquired_tick) == (*seq, *tick))
+                        .ok_or(INVALID)?;
+                    stage.restore(&r)?;
+                }
+                _ => stage.restore(&r)?,
+            }
+            if record(stage.authority.journal().get(index).ok_or(INVALID)?)? != r {
+                return Err(INVALID);
+            }
+            index += 1;
+        }
+        if stage.authority.journal().len() != index {
+            return Err(INVALID);
+        }
+        if !observations {
+            // The v1 detector emits only unique, valid detections.
+            stage.stats.late = stage
+                .stats
+                .received
+                .checked_sub(stage.stats.accepted)
+                .ok_or(INVALID)?;
+        }
+        Ok(stage)
+    }
+
+    fn restore(&mut self, r: &Record) -> ResultOf<()> {
+        let store = self.authority.store();
+        let id = |s: &str| ObjectId::parse("id", s).map_err(|_| INVALID);
+        let check_capacity = || {
+            if store.entity_record_count() + store.annotation_record_count() >= MAX_OBJECTS {
+                Err(LIMIT)
+            } else {
+                Ok(())
+            }
+        };
+        let placement = Placement::GroundPlane;
+        let command = match r {
+            Record::Fix(track, sequence, acquired_tick, [x, y, z], sigma, confidence) => {
+                let id = id(track)?;
+                let target = if store.entity(&id).is_some() {
+                    TrackTarget::Existing(id)
+                } else {
+                    check_capacity()?;
+                    TrackTarget::New
+                };
+                self.stats.accepted += 1;
+                Command::ObserveEntity {
+                    target,
+                    class: EntityClass::Vehicle,
+                    source: ObservationRef {
+                        source: SourceId::new("source", DETECTOR_SOURCE_ID).map_err(|_| INVALID)?,
+                        sequence: *sequence,
+                    },
+                    fix: TrackFix {
+                        acquired_tick: *acquired_tick,
+                        position: ScenePoint::new(*x, *y, *z).map_err(|_| INVALID)?,
+                        uncertainty: Uncertainty::new(*sigma).map_err(|_| INVALID)?,
+                        confidence: Confidence::new(*confidence).map_err(|_| INVALID)?,
+                    },
+                }
+            }
+            Record::Marker(marker, label, x, y) => {
+                let id = id(marker)?;
+                let position = ScenePoint::new(*x, *y, 0).map_err(|_| INVALID)?;
+                if let Some((base_revision, _)) = store.annotation(&id) {
+                    Command::EditMarker {
+                        id,
+                        base_revision,
+                        label: Some(label.clone()),
+                        position: Some((position, placement)),
+                    }
+                } else {
+                    check_capacity()?;
+                    Command::AddMarker {
+                        label: label.clone(),
+                        position,
+                        placement,
+                    }
+                }
+            }
+            Record::Remove(track) => {
+                let id = id(track)?;
+                let (base_revision, _) = store.entity(&id).ok_or(INVALID)?;
+                Command::RemoveEntity { id, base_revision }
+            }
+            Record::Delete(marker) => {
+                let id = id(marker)?;
+                let (base_revision, _) = store.annotation(&id).ok_or(INVALID)?;
+                Command::DeleteAnnotation { id, base_revision }
+            }
+            _ => return Err(INVALID),
+        };
+        self.submit(command).map_err(|_| INVALID)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn file(body: &str) -> String {
+        format!("{}\n{body}", manifest(body))
+    }
+    fn demo() -> LocalSession {
+        LocalSession::new(DEMO_SEED).unwrap()
+    }
+    fn marker(label: &str) -> Command {
+        Command::AddMarker {
+            label: label.into(),
+            position: ScenePoint::new(1, 2, 0).unwrap(),
+            placement: Placement::GroundPlane,
+        }
+    }
+
+    #[test]
+    fn operator_history_and_resume() {
+        let mut s = demo();
+        s.submit(marker("Gate")).unwrap();
+        let id = ObjectId::parse("id", "op:1").unwrap();
+        s.submit(Command::EditMarker {
+            id: id.clone(),
+            base_revision: 1,
+            label: Some("renamed".into()),
+            position: None,
+        })
+        .unwrap();
+        s.submit(Command::DeleteAnnotation {
+            id,
+            base_revision: 2,
+        })
+        .unwrap();
+        s.advance(50).ok().unwrap();
+        let id = ObjectId::parse("id", "trk:1").unwrap();
+        let base_revision = s.authority.store().entity(&id).unwrap().0;
+        s.submit(Command::RemoveEntity { id, base_revision })
+            .unwrap();
+        s.advance(100).ok().unwrap();
+        let archive = s.export_demo().unwrap();
+        for mode in [true, false] {
+            let mut restored = LocalSession::import_demo(&archive, mode).unwrap();
+            assert_eq!(restored.stats(), s.stats());
+            assert_eq!(restored.authority.journal(), s.authority.journal());
+            let mut expected = s.clone();
+            expected.advance(200).ok().unwrap();
+            restored.advance(200).ok().unwrap();
+            assert_eq!(expected.authority.journal(), restored.authority.journal());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_and_oversized_inputs() {
+        let invalid = |s: &str| assert!(LocalSession::import_demo(s, false).is_err());
+        invalid(&"a".repeat(MAX_BYTES + 1));
+        assert!(LocalSession::import_demo(&file(""), false).is_ok());
+        invalid(&file("").replace("session.jsonl", "../evil"));
+        invalid(&file("").replace("config=1", "config=2"));
+        invalid(&file("bad"));
+        invalid(&file(&format!("{}\n", "x".repeat(MAX_RECORD + 1))));
+        invalid(&file("{\"Clock\":2}\n"));
+        invalid(&file("{\"Delivery\":[1,2,[0,0,0],0,1]}\n"));
+        invalid(&file("{\"Marker\":[\"op:2\",\"X\",1,2]}\n"));
+        invalid(&file(&format!(
+            "{{\"Marker\":[\"op:1\",\"{}\",1,2]}}\n",
+            "x".repeat(129)
+        )));
+        invalid(&file("{\"Fix\":[\"trk:1\",1,0,[0,0,0],10,20]}\n"));
+        let mut s = demo();
+        s.advance(40).ok().unwrap();
+        let export = s.export_demo().unwrap();
+        let (_, body) = export.split_once('\n').unwrap();
+        invalid(&file(&body.replacen("Delivery", "Fix", 1)));
+        let first = body.find("{\"Fix\"").unwrap();
+        let prefix = &body[..first];
+        let limit = prefix.lines().filter(|l| l.contains("Clock")).count();
+        assert!(LocalSession::replay_body(prefix, true, limit).is_ok());
+        invalid(&file(&body.replacen("Delivery\":[1,", "Delivery\":[0,", 1)));
+        let mut event = s
+            .authority
+            .journal()
+            .iter()
+            .find(|e| matches!(e.payload, EventPayload::EntityObserved { .. }))
+            .unwrap()
+            .clone();
+        let Provenance::Observation(source) = &mut event.provenance else {
+            panic!()
+        };
+        source.source = SourceId::new("source", "other").unwrap();
+        assert!(record(&event).is_err());
+        let EventPayload::EntityObserved { class, .. } = &mut event.payload else {
+            panic!()
+        };
+        *class = EntityClass::Animal;
+        assert!(record(&event).is_err());
+        event.provenance = Provenance::Clock;
+        assert!(record(&event).is_err());
+        let altered = body
+            .lines()
+            .filter(|l| !l.contains("Fix"))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>();
+        assert!(LocalSession::import_demo(&file(&altered), true).is_err());
+        let last = body.rfind("{\"Fix\"").unwrap();
+        assert!(LocalSession::import_demo(&file(&body[..last]), true).is_err());
+        assert!(LocalSession::new(9).unwrap().export_demo().is_err());
+    }
+
+    #[test]
+    fn capacity_includes_tombstones_and_new_tracks() {
+        let mut s = demo();
+        for _ in 0..MAX_OBJECTS {
+            s.submit(marker("A")).unwrap();
+        }
+        let export = s.export_demo().unwrap();
+        let (_, body) = export.split_once('\n').unwrap();
+        let too_many = file(&format!("{body}{{\"Marker\":[\"op:4097\",\"X\",0,0]}}\n"));
+        assert_eq!(
+            LocalSession::import_demo(&too_many, false).unwrap_err(),
+            LIMIT
+        );
+        let mut moving = demo();
+        moving.advance(25).ok().unwrap();
+        let source = moving.export_demo().unwrap();
+        let combined = file(&format!("{body}{}", source.split_once('\n').unwrap().1));
+        assert!(LocalSession::import_demo(&combined, true).is_err());
+        s.submit(marker("B")).unwrap();
+        assert_eq!(s.export_demo().unwrap_err(), LIMIT);
+        let mut full = "x".repeat(MAX_BYTES);
+        assert_eq!(append(&mut full, Record::Clock(1)), Err(LIMIT));
+        assert_eq!(
+            LocalSession::replay_body(body, false, 2).unwrap_err(),
+            LIMIT
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        #[test]
+        fn bounded_parser_and_roundtrip(ticks in 0u32..400,label in "[a-zA-Z0-9<>]{1,64}",bytes in prop::collection::vec(any::<u8>(),0..1024),cut in any::<usize>()){
+            let mut s=demo();
+            s.advance(ticks).ok().unwrap();
+            s.submit(marker(&label)).unwrap();
+            let archive=s.export_demo().unwrap();
+            for mode in [true,false] {
+                let imported=LocalSession::import_demo(&archive,mode).unwrap();
+                prop_assert_eq!(imported.authority.store().state_hash(),s.authority.store().state_hash());
+                prop_assert_eq!(imported.export_demo().unwrap(),archive.clone());
+                prop_assert!(LocalSession::import_demo(&archive[..cut%archive.len()],mode).is_err());
+                let fuzz=file(&format!("{}\n",String::from_utf8_lossy(&bytes)));
+                let _=LocalSession::import_demo(&fuzz,mode);
+            }
+        }
+    }
+}

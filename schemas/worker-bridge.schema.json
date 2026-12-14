@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 2
+    "minor": 3
   },
   "$defs": {
     "AnnotationDto": {
@@ -84,6 +84,25 @@
     "CoreEvent": {
       "description": "The core's answer to one request.",
       "oneOf": [
+        {
+          "description": "Portable session file.",
+          "type": "object",
+          "properties": {
+            "archive": {
+              "description": "UTF-8 file contents.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_export"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "archive"
+          ]
+        },
         {
           "description": "Handshake accepted.",
           "type": "object",
@@ -1167,6 +1186,44 @@
           "additionalProperties": false,
           "required": [
             "type"
+          ]
+        },
+        {
+          "description": "Download the entire live journal.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "export_session"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Replace the session after a complete, validated replay.",
+          "type": "object",
+          "properties": {
+            "archive": {
+              "description": "Uncompressed VeriMap file, transported separately from small requests.",
+              "type": "string"
+            },
+            "observations": {
+              "description": "Run the estimator instead of applying committed fixes.",
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "import_session"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "archive",
+            "observations"
           ]
         }
       ]

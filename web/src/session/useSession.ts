@@ -53,6 +53,9 @@ export interface Session {
   readonly removeEntity: (id: string, baseRevision: U64String) => Promise<boolean>;
   /** The entity's detail in the current view; no notice on failure. */
   readonly inspect: (id: string) => Promise<EntityDetailDto | null>;
+  readonly transferring: boolean;
+  readonly exportSession: () => Promise<void>;
+  readonly importSession: (file: File, observations: boolean) => Promise<boolean>;
   readonly computeStateHash: () => void;
   readonly dismissNotice: () => void;
 }
@@ -81,6 +84,8 @@ export function useSession(): Session {
   const [speed, setSpeed] = useState<Speed>(1);
   const [notice, setNotice] = useState<string | null>(null);
   const [stateHash, setStateHash] = useState<StateHash | null>(null);
+  const [transferring, setTransferring] = useState(false);
+  const transfer = useRef(false);
   const bridge = useRef<CoreBridge | null>(null);
   // The timeline of the latest answer, read when sending the next timeline
   // request (React state may not have caught up yet).
@@ -163,6 +168,7 @@ export function useSession(): Session {
 
   const enqueue = useCallback(
     (intent: TimelineIntent) => {
+      if (transfer.current) return;
       // A newer scrub target replaces one not yet sent.
       if (intent.kind === 'review') {
         queue.current = queue.current.filter((i) => i.kind !== 'review');
@@ -264,6 +270,58 @@ export function useSession(): Session {
       },
       [send],
     ),
+    transferring,
+    exportSession: async () => {
+      if (transfer.current) return;
+      transfer.current = true;
+      setTransferring(true);
+      setPlaying(false);
+      try {
+        const result = await send({ type: 'export_session' });
+        if (result.type === 'session_export') {
+          const url = URL.createObjectURL(
+            new Blob([result.archive], { type: 'application/octet-stream' }),
+          );
+          const link = document.createElement('a');
+          link.download = 'session.verimap';
+          link.href = url;
+          link.click();
+          setTimeout(() => {
+            URL.revokeObjectURL(url);
+          }, 1000);
+          setNotice(null);
+        }
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
+    importSession: async (file, observations) => {
+      if (transfer.current) return false;
+      if (file.size > 32 * 1024 * 1024) {
+        setNotice('Session exceeds the 32 MiB limit');
+        return false;
+      }
+      transfer.current = true;
+      setTransferring(true);
+      setPlaying(false);
+      queue.current = [];
+      try {
+        const archive = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+          await file.arrayBuffer(),
+        );
+        const answer = await mutate({ type: 'import_session', archive, observations });
+        if (answer.type !== 'scene') return false;
+        setStateHash(null);
+        return true;
+      } catch {
+        setNotice('Cannot read this session as UTF-8');
+        return false;
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
     computeStateHash: useCallback(() => {
       // Don't show the previous result while a fresh request is pending.
       setStateHash(null);

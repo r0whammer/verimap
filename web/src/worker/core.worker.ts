@@ -28,7 +28,12 @@ self.onmessage = (event: MessageEvent<UiRequest>) => {
       return;
     }
     try {
-      self.postMessage(JSON.parse(c.handle(JSON.stringify(event.data))) as CoreEvent);
+      const request = event.data;
+      const result =
+        request.type === 'import_session'
+          ? c.import_session(request.archive, request.observations)
+          : c.handle(JSON.stringify(request));
+      self.postMessage(JSON.parse(result) as CoreEvent);
     } catch (e) {
       failure = `core trapped: ${String(e)}`;
       self.postMessage(internalError(failure));

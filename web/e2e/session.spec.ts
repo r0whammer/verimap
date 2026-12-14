@@ -202,3 +202,42 @@ test('review replays the journal read-only and matches the native state hash', a
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);
 });
+
+test('session file restores both replay sources and rejects an interrupted transfer', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const seen = await watch(page);
+  await openReady(page);
+  await playUntil(page, 40);
+  const tick = await shownTick(page);
+  const hash = page.getByTestId('state-hash');
+  await button(page, 'Compute state hash').click();
+  const original = await hash.innerText();
+  const download = page.waitForEvent('download');
+  await button(page, 'Export live session').click();
+  const bytes = readFileSync(await (await download).path());
+  await page.reload();
+  await expect(page.getByTestId('core-status')).toHaveText('Ready');
+  const load = async (buffer: Buffer) =>
+    page
+      .getByLabel('Import session')
+      .setInputFiles({ name: 'demo.verimap', mimeType: 'application/octet-stream', buffer });
+  for (const mode of ['events', 'observations']) {
+    await button(page, 'Step').click();
+    await expect.poll(() => shownTick(page)).not.toBe(tick);
+    await page.getByLabel('Replay source').selectOption(mode);
+    await load(bytes);
+    await expect.poll(() => shownTick(page)).toBe(tick);
+    await expect(hash).toHaveCount(0);
+    await button(page, 'Compute state hash').click();
+    await expect(hash).toHaveText(original);
+  }
+  await load(bytes.subarray(0, bytes.length - 1));
+  await expect(page.getByText(/integrity check failed/)).toBeVisible();
+  await expect.poll(() => shownTick(page)).toBe(tick);
+  await button(page, 'Compute state hash').click();
+  await expect(hash).toHaveText(original);
+  expect(seen.errors).toEqual([]);
+  expect(seen.external).toEqual([]);
+});

@@ -42,6 +42,7 @@ export function DetailsPanel({
   onClearSelection,
   onRestartMap,
 }: DetailsPanelProps) {
+  const [observations, setObservations] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const { core, scene } = session;
@@ -142,6 +143,46 @@ export function DetailsPanel({
               The hash covers the canonical scene state in this view; replaying the same journal
               gives the same hash.
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                void session.exportSession();
+              }}
+            >
+              Export live session
+            </button>
+            <p className="muted">
+              Import replaces the entire live session. Export first to keep your work. Maximum 32
+              MiB.
+            </p>
+            <label>
+              Replay source
+              <select
+                value={observations ? 'observations' : 'events'}
+                onChange={(e) => {
+                  setObservations(e.target.value === 'observations');
+                }}
+              >
+                <option value="events">Committed events</option>
+                <option value="observations">Original observations</option>
+              </select>
+            </label>
+            <label>
+              Import session
+              <input
+                style={{ maxWidth: '100%' }}
+                type="file"
+                accept=".verimap"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file)
+                    void session.importSession(file, observations).then((ok) => {
+                      if (ok) onClearSelection();
+                    });
+                }}
+              />
+            </label>
           </section>
         )}
 

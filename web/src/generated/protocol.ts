@@ -10,6 +10,13 @@
 export type CoreEvent =
   | {
       /**
+       * UTF-8 file contents.
+       */
+      archive: string;
+      type: 'session_export';
+    }
+  | {
+      /**
        * Core (WASM) build identifier, for diagnostics only.
        */
       core_build: string;
@@ -188,6 +195,20 @@ export type UiRequest =
     }
   | {
       type: 'state_hash';
+    }
+  | {
+      type: 'export_session';
+    }
+  | {
+      /**
+       * Uncompressed VeriMap file, transported separately from small requests.
+       */
+      archive: string;
+      /**
+       * Run the estimator instead of applying committed fixes.
+       */
+      observations: boolean;
+      type: 'import_session';
     };
 
 /**
@@ -537,4 +558,4 @@ export interface PointMDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 2 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 3 };

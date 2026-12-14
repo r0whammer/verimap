@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.2**.
+The messages between the UI thread and the core worker. Version **0.3**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -9,7 +9,7 @@ files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 ## Transport
 
 The UI starts a dedicated module worker (`web/src/worker/core.worker.ts`).
-The worker loads the WASM core and passes each message to `Core.handle` as a
+The worker loads the WASM core and passes each small message to `Core.handle` as a
 JSON string. Each request produces exactly one event, and events come back
 in request order. The worker posts the parsed event back to the UI.
 Messages are JSON objects tagged by `type`.
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.2)
+## Messages (0.3)
 
 Requests (UI → core):
 
@@ -40,6 +40,8 @@ Requests (UI → core):
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
 | `review_step` | `ticks` (1–100) | review | Moves the review forward through the journal. |
 | `go_live` | — | either | Leaves review. |
+| `export_session` | none | either | Download the full live journal, including events beyond the review cursor. |
+| `import_session` | `archive`, `observations` | either | Stage and validate a session, then replace the live view and leave review. |
 | `state_hash` | — | either | Canonical state hash of the current view. |
 
 Events (core → UI):
@@ -48,6 +50,7 @@ Events (core → UI):
 | --- | --- | --- |
 | `ready` | `protocol`, `core_build`, `site`, `session`, `scene` | `hello` accepted. `scene` is a complete (replacing) view. |
 | `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. The UI terminates the worker. |
+| `session_export` | `archive` | Successful export as UTF-8 text. |
 | `scene` | `update` | Every request that changes or switches the view. |
 | `entity_detail` | `detail` | `inspect_entity`. |
 | `state_hash` | `tick`, `sequence`, `hash` | `state_hash`. |
@@ -102,7 +105,7 @@ deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.2 the only placement is
+saying where the height came from. In 0.3 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 
@@ -189,3 +192,33 @@ records the protocol version. `web/scripts/gen-types.mjs` converts it with
 that sit beside a `$ref`, so each shared definition becomes one TypeScript
 type rather than numbered copies. It also appends the `PROTOCOL_VERSION`
 constant.
+
+## Portable demo sessions
+
+The worker passes bulk `import_session` data directly to `Core.import_session`.
+The 64 KiB limit still applies to normal JSON requests. The UI admits one file
+transfer at a time and checks the 32 MiB file limit before reading. The core
+checks it again before parsing. Compression and external assets are unsupported.
+
+A v1 `.verimap` file starts with a single UTF-8 manifest line followed by LF
+and the exact bytes of the sole asset, `session.jsonl`. The importer reconstructs
+the manifest and requires byte equality. This pins every version, demo seed,
+asset name, length and SHA-256 digest. The digest detects corruption. It
+cannot establish authorship. No path is opened or content evaluated.
+
+Each JSON line has at most 512 bytes and one fixed-shape record. Clock,
+Fix, Remove, Marker and Delete records are committed in order from sequence
+1 in epoch 1. Each Clock advances one tick. Following Delivery lines encode
+the detector's source sequence, acquisition tick, raw IEEE 754 metre and
+sigma bits, and confidence. The enclosing tick is the delivery time. All
+other source metadata, vehicle class and ground placement are fixed by the
+demo version. Export regenerates deliveries from the deterministic simulator.
+Import checks them against the pinned source while restoring its pending
+deliveries. Event mode applies recorded track assignments and millimetre
+fixes without association. Observation mode runs normalization and association
+and requires the resulting journal to match. Both restore operator edits.
+
+The limit is 200,000 events and 4,096 total track and marker records including
+tombstones. Markers have one point and at most 128 UTF-8 label bytes. No
+variable geometry or file-specified queue sizes are supported. Failures
+discard staging and preserve the current session and review cursor.

@@ -111,7 +111,11 @@ off the local server.
 - **Review pauses the live session.** The local core runs one session.
   Review replays from the start of the journal, with no checkpoints yet;
   its cost grows with journal length and has not been measured.
-- **No persistence.** The journal lives in memory, and a reload starts a
+- **Portable sessions (M3, #16).** Export the live demo and import it in
+  either replay mode from the Session panel. See docs/protocol.md for file
+  limits and versioning. Tests cover archive parsing, continued simulation,
+  interrupted import and state hashes across a browser reload.
+- **No automatic persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
 - **Marker height is assumed.** Markers sit on the ground plane at z = 0.
