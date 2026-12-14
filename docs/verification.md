@@ -83,11 +83,22 @@ event before mutating (`SceneStore::plan`, then commit). That is tested,
 not modeled.
 
 **Last checked:** rows 1a–1d were introduced and checked in commit
-`896e1c5`. Row 1e was introduced with the inventory (issue #41); LASTCHECKED_1E Rows 2–5, 7, and 8 were introduced in the M1 checkpoint commit
+`896e1c5`. Row 1e was introduced with the inventory (issue #41). On
+2026-12-13, on that change's tree (commit `4edde69`), `just check-generated`
+and `just audit` checked rows 1a–8: the regenerated model was unchanged,
+`lake build` passed, and the audit covered 98 theorems (30 declared ones
+are in `proofs/theorems.json`). Rows 2–5, 7, and 8 were introduced in the M1 checkpoint commit
 that follows `fc7a3a1`. On 2026-10-25, `just verify` checked rows 1a–8 on
 that commit's tree. It regenerated the model from the current kernel,
 built it with `lake build`, and audited 92 theorems, auxiliary lemmas
 included.
+
+Gate check (2026-12-13, against base `b416e2f`): weakening
+`base_revision_matches_spec` from `↔` to `→` still built, but `just audit`
+failed with `lock-stale`; after `just proof-inventory`, `just proof-diff`
+failed with `statement-changed`. Deleting the `slot.revision-monotone`
+property from the inventory failed with `removed-checked`. Both were
+reverted.
 
 Mutation check (2026-10-25): a planted resurrection bug in `slot_upsert`
 applied a newer upsert over a tombstone. After regeneration, `lake build`
