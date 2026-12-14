@@ -31,7 +31,7 @@ lint: wasm
     cd web && pnpm run typecheck && pnpm run lint
 
 # Deterministic Rust and web unit/integration tests
-test: web-install
+test: web-install chunk-replay
     cargo test --workspace --all-features
     cd web && pnpm run test
 
@@ -142,3 +142,15 @@ _nix:
 [private]
 _proofs-ready: _nix
     @test -f proofs/lakefile.toml || { echo "proofs/ not set up; run: just init-proofs"; exit 1; }
+
+# Compare hashes after creation, replacement, and deletion of a surface chunk.
+chunk-replay:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cargo run -q -p verimap-wasm --example chunk_replay > "$tmp/native"
+    cargo build -p verimap-wasm --target wasm32-unknown-unknown --example chunk_replay
+    wasm-bindgen --target nodejs --out-dir "$tmp" target/wasm32-unknown-unknown/debug/examples/chunk_replay.wasm
+    node -e 'console.log(require(process.argv[1]).chunk_hashes())' "$tmp/chunk_replay.js" > "$tmp/wasm"
+    diff -u "$tmp/native" "$tmp/wasm"

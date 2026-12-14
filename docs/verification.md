@@ -16,7 +16,7 @@ committed snapshot of the compiled theorems (see
 [Inventory and regression gate](#inventory-and-regression-gate)). Every
 public function in `crates/verimap-kernel`, by its fully qualified path,
 is a production symbol of a property; `just audit` fails if one is not.
-The current kernel has 11 public functions, and each has a checked
+The current kernel has 15 public functions, and each has a checked
 property. Nothing outside this crate is extracted, so proof coverage of
 the rest of the program is zero by the boundary in the next section, not
 by a missing theorem.
@@ -57,6 +57,9 @@ accuracy, geodesy, rendering, persistence, or the application as a whole.
 | 6 | `store.invalid-update-no-effect` | Invalid update has no effect (whole command or event) | — | — | — | — | none | not modeled (#20) | — |
 | 7 | `sequence.next` | The authority sequence step is `last + 1` below `u64::MAX` and reports `SequenceExhausted` at the maximum; it never wraps | `verimap_kernel::next_sequence` | `VeriMap.next_sequence` | none | `Revisions.lean`: `next_sequence_spec` | none | proof checked | see below |
 | 8 | `slot.base-revision` | An edit's base revision matches exactly when the object is live at that revision | `verimap_kernel::base_revision_matches` | `VeriMap.base_revision_matches` | none | `Revisions.lean`: `base_revision_matches_spec` | none | proof checked | see below |
+| 9a | `cell.index` | Floor division by 1000 within ±100 km, rejecting coordinates outside the range without panic | `verimap_kernel::cell_index` | `VeriMap.cell_index` | none (all i64) | `Cells.lean`: `cell_index_spec`, `cell_index_in_range` | none | proof checked | fd23c93 |
+| 9b | `cell.split` | Split a cell into chunk * 32 + local with local in 0..32, rejecting out-of-range cells without panic | `verimap_kernel::chunk_cell` | `VeriMap.chunk_cell` | none (all i64) | `Cells.lean`: `chunk_cell_spec` | none | proof checked | fd23c93 |
+| 9c | `cell.accessors` | ChunkCell accessors return the stored chunk and local indices | `verimap_kernel::ChunkCell::chunk`, `verimap_kernel::ChunkCell::local` | `VeriMap.ChunkCell.impl.chunk`, `VeriMap.ChunkCell.impl.local` | none | `Cells.lean`: `ChunkCell.chunk_spec`, `ChunkCell.local_spec` | none | proof checked | fd23c93 |
 
 <!-- proof-inventory:end -->
 
