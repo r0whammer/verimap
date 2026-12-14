@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use verimap_kernel::{Decision, Slot, next_sequence, slot_delete, slot_upsert};
+use verimap_kernel::{
+    ClockUpdate, Decision, Slot, advance_clock, next_sequence, slot_delete, slot_upsert,
+};
 
 use crate::{
     Annotation, CommittedEvent, Entity, EventPayload, ObjectId, Provenance, ScenePoint, SiteFrame,
@@ -349,19 +351,24 @@ impl SceneStore {
         let seq = event.sequence;
         match (&event.payload, &event.provenance) {
             (EventPayload::ClockAdvanced { to_tick }, Provenance::Clock) => {
-                if *to_tick <= self.tick {
-                    return Err(ApplyError::ClockNotAdvanced { tick: self.tick });
-                }
-                self.check_time(event, *to_tick)?;
+                let to_tick = match advance_clock(self.tick, *to_tick, event.tick) {
+                    ClockUpdate::Advanced(tick) => tick,
+                    ClockUpdate::NotAdvanced(tick) => {
+                        return Err(ApplyError::ClockNotAdvanced { tick });
+                    }
+                    ClockUpdate::WrongTime(_) => {
+                        return Err(ApplyError::WrongTime {
+                            expected: *to_tick,
+                            found: event.tick,
+                        });
+                    }
+                };
                 let changed = self
                     .entities()
-                    .filter(|(_, e)| e.freshness(self.tick) != e.freshness(*to_tick))
+                    .filter(|(_, e)| e.freshness(self.tick) != e.freshness(to_tick))
                     .map(|(_, e)| e.id().clone())
                     .collect();
-                Ok(Plan::Clock {
-                    to_tick: *to_tick,
-                    changed,
-                })
+                Ok(Plan::Clock { to_tick, changed })
             }
             (EventPayload::EntityObserved { id, class, fix }, Provenance::Observation(source)) => {
                 self.check_time(event, self.tick)?;
