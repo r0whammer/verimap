@@ -47,9 +47,12 @@ test('controls meet the 44 px touch target', async ({ page }) => {
   for (const button of await page.getByRole('button').all()) {
     if (!(await button.isVisible())) continue;
     const box = await button.boundingBox();
-    expect(box, await button.innerText()).not.toBeNull();
-    expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    const label = await button.innerText();
+    expect(box, label).not.toBeNull();
+    // Firefox can report 44 CSS pixels as 43.999999046325684 in Playwright.
+    const epsilon = 0.00001;
+    expect(box?.width ?? 0, label).toBeGreaterThanOrEqual(44 - epsilon);
+    expect(box?.height ?? 0, label).toBeGreaterThanOrEqual(44 - epsilon);
   }
 });
 
