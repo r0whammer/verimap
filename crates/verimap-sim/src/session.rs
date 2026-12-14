@@ -95,7 +95,12 @@ impl LocalSession {
             seed,
             sim: Simulator::new(seed),
             normalizer,
-            tracker: TrackerConfig::default(),
+            // Two opposite noise samples can differ by up to
+            // 2 * sqrt(2) * 2598 mm before accounting for motion.
+            tracker: TrackerConfig {
+                gate_base_mm: 7_500,
+                ..TrackerConfig::default()
+            },
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
             poses: Vec::new(),
@@ -272,6 +277,24 @@ mod tests {
         assert!(s.ingest(&future).unwrap().is_empty());
         assert_eq!(s.stats().rejected, 2);
         assert_eq!(s.authority().store().entity_record_count(), 1);
+    }
+
+    #[test]
+    fn full_journal_propagates_during_same_frame_ingest() {
+        let mut session = LocalSession::with_journal_limit(1, 1).unwrap();
+        session
+            .ingest(&envelope(1, 0, EntityClass::Vehicle))
+            .unwrap();
+
+        let second = envelope(2, 0, EntityClass::Vehicle);
+        assert_eq!(
+            session.ingest(&second),
+            Err(CommandError::JournalFull { limit: 1 })
+        );
+        assert_eq!(session.authority().journal().len(), 1);
+        assert_eq!(session.authority().store().entity_record_count(), 1);
+        assert_eq!(session.stats().accepted, 1);
+        assert_eq!(session.stats().rejected, 0);
     }
 
     #[test]

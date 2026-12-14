@@ -104,7 +104,7 @@ pub enum ApplyError {
         /// Track ID.
         id: ObjectId,
     },
-    /// An observation older than the track's latest; it must not
+    /// A distinct observation no newer than the track's latest; it must not
     /// overwrite newer state.
     LateObservation {
         /// Track ID.
@@ -169,7 +169,7 @@ impl core::fmt::Display for ApplyError {
                 write!(f, "{id}: observation acquired after the current scene time")
             }
             Self::LateObservation { id } => {
-                write!(f, "{id}: observation is older than the track's latest")
+                write!(f, "{id}: observation is no newer than the track's latest")
             }
             Self::ClassChanged { id } => {
                 write!(f, "{id}: observation class differs from the track")
@@ -441,15 +441,18 @@ impl SceneStore {
                     if existing.class() != *class {
                         return Err(ApplyError::ClassChanged { id: id.clone() });
                     }
+                    same_content = existing.latest() == fix && existing.source() == source;
                     if fix.acquired_tick < existing.last_observed_tick() {
                         return Err(ApplyError::LateObservation { id: id.clone() });
                     }
-                    same_content = existing.latest() == fix && existing.source() == source;
                 }
                 let t = slot_upsert(Record::slot(current), seq, same_content);
                 let revision = applied(id, t.decision, t.slot)?;
                 let value = match current.and_then(Record::live) {
                     Some((_, existing)) => {
+                        if fix.acquired_tick == existing.last_observed_tick() {
+                            return Err(ApplyError::LateObservation { id: id.clone() });
+                        }
                         let mut e = existing.clone();
                         e.observe(*fix, source.clone(), revision);
                         e
@@ -676,6 +679,29 @@ pub(crate) mod tests {
                 fix: at,
             },
         }
+    }
+
+    #[test]
+    fn same_frame_fix_is_rejected_and_expired_track_is_not_reused() {
+        use crate::{Association, Detection, TrackerConfig, associate};
+
+        let mut store = SceneStore::new(site(), 1);
+        store
+            .apply(&observe(1, 0, "trk:1", fix(0, 0), source(1)))
+            .unwrap();
+        let second = observe(2, 0, "trk:1", fix(0, 1), source(2));
+        assert_eq!(
+            store.apply(&second),
+            Err(ApplyError::LateObservation { id: id("trk:1") })
+        );
+
+        let config = TrackerConfig::default();
+        let detection = Detection {
+            source: source(3),
+            class: EntityClass::Vehicle,
+            fix: fix(config.max_coast_ticks + 1, 0),
+        };
+        assert_eq!(associate(&config, &store, &detection), Association::New);
     }
 
     #[test]
