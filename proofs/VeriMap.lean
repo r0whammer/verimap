@@ -7,5 +7,6 @@ module
 public import VeriMap.Code.Funs
 public import VeriMap.Spec.Bounds
 public import VeriMap.Properties.Guards
+public import VeriMap.Properties.Clock
 public import VeriMap.Spec.Slots
 public import VeriMap.Properties.Revisions

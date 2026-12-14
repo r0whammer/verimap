@@ -30,9 +30,21 @@ lint: wasm
     cargo clippy -p verimap-wasm --target wasm32-unknown-unknown -- -D warnings
     cd web && pnpm run typecheck && pnpm run lint
 
+# Print the seed before running bounded properties and example tests
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PROPTEST_RNG_SEED="${PROPTEST_RNG_SEED:-$(date +%s)}"
+    echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+    cargo test --locked --workspace --all-features
+
+# Require every kernel comparison mutant to be caught
+mutations:
+    python3 scripts/mutations.py
+
 # Deterministic Rust and web unit/integration tests
 test: web-install
-    cargo test --workspace --all-features
+    just rust-test
     cd web && pnpm run test
 
 # Compare live and replayed WASM state with native fixtures in headless Chromium
@@ -140,7 +152,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test test-wasm coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

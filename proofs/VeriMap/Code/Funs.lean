@@ -179,70 +179,105 @@ def next_sequence
        ok (core.result.Result.Ok i)
   else ok (core.result.Result.Err KernelError.SequenceExhausted)
 
+/-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ClockUpdate}::clone]:
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:9-142:14
+    Visibility: public -/
+def ClockUpdate.Insts.CoreCloneClone.clone
+  (self : ClockUpdate) : Result ClockUpdate := do
+  ok self
+
+/-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ClockUpdate}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:9-142:14 -/
+@[reducible]
+def ClockUpdate.Insts.CoreCloneClone : core.clone.Clone ClockUpdate := {
+  clone := ClockUpdate.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::ClockUpdate}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:16-142:20 -/
+@[reducible]
+def ClockUpdate.Insts.CoreMarkerCopy : core.marker.Copy ClockUpdate := {
+  cloneInst := ClockUpdate.Insts.CoreCloneClone
+}
+
+/-- [verimap_kernel::advance_clock]:
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 153:0-161:1
+    Visibility: public -/
+def advance_clock
+  (current : Std.U64) (requested : Std.U64) (timestamp : Std.U64) :
+  Result ClockUpdate
+  := do
+  if requested <= current
+  then ok (ClockUpdate.NotAdvanced current)
+  else
+    if timestamp != requested
+    then ok (ClockUpdate.WrongTime current)
+    else ok (ClockUpdate.Advanced requested)
+
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Slot}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 146:9-146:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:9-168:14
     Visibility: public -/
 def Slot.Insts.CoreCloneClone.clone (self : Slot) : Result Slot := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Slot}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 146:9-146:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:9-168:14 -/
 @[reducible]
 def Slot.Insts.CoreCloneClone : core.clone.Clone Slot := {
   clone := Slot.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Slot}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 146:16-146:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:16-168:20 -/
 @[reducible]
 def Slot.Insts.CoreMarkerCopy : core.marker.Copy Slot := {
   cloneInst := Slot.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Decision}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 164:9-164:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:9-186:14
     Visibility: public -/
 def Decision.Insts.CoreCloneClone.clone
   (self : Decision) : Result Decision := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Decision}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 164:9-164:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:9-186:14 -/
 @[reducible]
 def Decision.Insts.CoreCloneClone : core.clone.Clone Decision := {
   clone := Decision.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Decision}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 164:16-164:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:16-186:20 -/
 @[reducible]
 def Decision.Insts.CoreMarkerCopy : core.marker.Copy Decision := {
   cloneInst := Decision.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Transition}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 181:9-181:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:9-203:14
     Visibility: public -/
 def Transition.Insts.CoreCloneClone.clone
   (self : Transition) : Result Transition := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Transition}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 181:9-181:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:9-203:14 -/
 @[reducible]
 def Transition.Insts.CoreCloneClone : core.clone.Clone Transition := {
   clone := Transition.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Transition}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 181:16-181:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:16-203:20 -/
 @[reducible]
 def Transition.Insts.CoreMarkerCopy : core.marker.Copy Transition := {
   cloneInst := Transition.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::slot_upsert]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 193:0-241:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 215:0-263:1
     Visibility: public -/
 def slot_upsert
   (slot : Slot) (revision : Std.U64) (same_content : Bool) :
@@ -270,7 +305,7 @@ def slot_upsert
       else ok { decision := Decision.Tombstoned, slot }
 
 /-- [verimap_kernel::slot_delete]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 244:0-287:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 266:0-309:1
     Visibility: public -/
 def slot_delete (slot : Slot) (revision : Std.U64) : Result Transition := do
   match slot with
@@ -291,7 +326,7 @@ def slot_delete (slot : Slot) (revision : Std.U64) : Result Transition := do
       else ok { decision := Decision.Tombstoned, slot }
 
 /-- [verimap_kernel::base_revision_matches]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 292:0-297:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 314:0-319:1
     Visibility: public -/
 def base_revision_matches
   (slot : Slot) (base_revision : Std.U64) : Result Bool := do
