@@ -2,7 +2,7 @@
 //! noise, dropouts, and delivery delay. Its output enters the same
 //! normalization path a physical source would.
 
-use verimap_domain::{EntityClass, ObservationEnvelope, ObservationPayload, SCENE_FRAME_ID};
+use verimap_domain::{ObservationEnvelope, ObservationPayload, SCENE_FRAME_ID};
 
 use crate::rng::SplitMix64;
 use crate::truth::Truth;
@@ -12,7 +12,7 @@ pub const DETECTOR_SOURCE_ID: &str = "sim-detector-1";
 /// Clock domain of simulated acquisition times: the scene clock itself.
 pub const SCENE_CLOCK_DOMAIN: &str = "scene";
 
-/// A synthetic "camera with depth" detector: it reports the vehicle's
+/// A synthetic "camera with depth" detector: it reports each visible object's
 /// position in the scene frame (known platform pose is an explicit
 /// assumption of this milestone). This is synthetic detection output, not a
 /// vision model.
@@ -53,43 +53,47 @@ impl Detector {
         truth: &Truth,
         tick: u64,
         rng: &mut SplitMix64,
-    ) -> Option<(u64, ObservationEnvelope)> {
+    ) -> Vec<(u64, ObservationEnvelope)> {
         if !tick.is_multiple_of(self.period_ticks) {
-            return None;
+            return Vec::new();
         }
-        let (x, y) = truth.vehicle.position(tick);
-        let missed = rng.below(100) < self.dropout_percent;
-        let dx = rng.symmetric(self.horizontal_half_width_mm);
-        let dy = rng.symmetric(self.horizontal_half_width_mm);
-        let dz = rng.symmetric(self.vertical_half_width_mm);
-        let confidence = 7_000 + rng.below(2_501);
-        let delay = rng.below(self.max_delay_ticks + 1);
-        if missed || truth.occluder.hides((x, y)) {
-            return None;
-        }
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
-        let deliver = tick + delay;
-        // Sensors report metres; the normalizer quantizes back to mm.
-        let m = |mm: i64| mm as f64 / 1000.0;
-        Some((
-            deliver,
-            ObservationEnvelope {
-                source_id: DETECTOR_SOURCE_ID.into(),
-                source_session: 1,
-                sequence,
-                acquired_tick: tick,
-                clock_domain: SCENE_CLOCK_DOMAIN.into(),
-                received_tick: deliver,
-                frame_id: SCENE_FRAME_ID.into(),
-                transform_version: 1,
-                payload: ObservationPayload::Detection {
-                    class: EntityClass::Vehicle,
-                    position_m: [m(x + dx), m(y + dy), m(dz)],
-                    sigma_m: self.reported_sigma_m,
-                    confidence_bp: u16::try_from(confidence).unwrap_or(u16::MAX),
-                },
-            },
-        ))
+        truth
+            .positions(tick)
+            .filter_map(|(class, (x, y))| {
+                let missed = rng.below(100) < self.dropout_percent;
+                let dx = rng.symmetric(self.horizontal_half_width_mm);
+                let dy = rng.symmetric(self.horizontal_half_width_mm);
+                let dz = rng.symmetric(self.vertical_half_width_mm);
+                let confidence = 7_000 + rng.below(2_501);
+                let delay = rng.below(self.max_delay_ticks + 1);
+                if missed || truth.occluder.hides((x, y)) {
+                    return None;
+                }
+                let sequence = self.next_sequence;
+                self.next_sequence += 1;
+                let deliver = tick + delay;
+                // Sensors report metres; the normalizer quantizes back to mm.
+                let m = |mm: i64| mm as f64 / 1000.0;
+                Some((
+                    deliver,
+                    ObservationEnvelope {
+                        source_id: DETECTOR_SOURCE_ID.into(),
+                        source_session: 1,
+                        sequence,
+                        acquired_tick: tick,
+                        clock_domain: SCENE_CLOCK_DOMAIN.into(),
+                        received_tick: deliver,
+                        frame_id: SCENE_FRAME_ID.into(),
+                        transform_version: 1,
+                        payload: ObservationPayload::Detection {
+                            class,
+                            position_m: [m(x + dx), m(y + dy), m(dz)],
+                            sigma_m: self.reported_sigma_m,
+                            confidence_bp: u16::try_from(confidence).unwrap_or(u16::MAX),
+                        },
+                    },
+                ))
+            })
+            .collect()
     }
 }

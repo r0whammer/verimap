@@ -101,7 +101,7 @@ pub enum ApplyError {
         /// Track ID.
         id: ObjectId,
     },
-    /// An observation older than the track's latest; it must not
+    /// A distinct observation no newer than the track's latest; it must not
     /// overwrite newer state.
     LateObservation {
         /// Track ID.
@@ -154,7 +154,7 @@ impl core::fmt::Display for ApplyError {
                 write!(f, "{id}: observation acquired after the current scene time")
             }
             Self::LateObservation { id } => {
-                write!(f, "{id}: observation is older than the track's latest")
+                write!(f, "{id}: observation is no newer than the track's latest")
             }
             Self::ClassChanged { id } => {
                 write!(f, "{id}: observation class differs from the track")
@@ -375,15 +375,18 @@ impl SceneStore {
                     if existing.class() != *class {
                         return Err(ApplyError::ClassChanged { id: id.clone() });
                     }
+                    same_content = existing.latest() == fix && existing.source() == source;
                     if fix.acquired_tick < existing.last_observed_tick() {
                         return Err(ApplyError::LateObservation { id: id.clone() });
                     }
-                    same_content = existing.latest() == fix && existing.source() == source;
                 }
                 let t = slot_upsert(Record::slot(current), seq, same_content);
                 let revision = applied(id, t.decision, t.slot)?;
                 let value = match current.and_then(Record::live) {
                     Some((_, existing)) => {
+                        if fix.acquired_tick == existing.last_observed_tick() {
+                            return Err(ApplyError::LateObservation { id: id.clone() });
+                        }
                         let mut e = existing.clone();
                         e.observe(*fix, source.clone(), revision);
                         e

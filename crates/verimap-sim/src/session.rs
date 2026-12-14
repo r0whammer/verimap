@@ -81,7 +81,12 @@ impl LocalSession {
             seed,
             sim: Simulator::new(seed),
             normalizer,
-            tracker: TrackerConfig::default(),
+            // Two opposite noise samples can differ by up to
+            // 2 * sqrt(2) * 2598 mm before accounting for motion.
+            tracker: TrackerConfig {
+                gate_base_mm: 7_500,
+                ..TrackerConfig::default()
+            },
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
         })

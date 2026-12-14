@@ -53,7 +53,7 @@ console errors or warnings.
 
 ## M1 — Vertical slice (done; CI passing)
 
-One simulated vehicle goes through the whole path: synthetic observation →
+Two vehicles, a person, and an animal go through the whole path: synthetic observation →
 normalization and tracking → command → journal → Rust scene state → Cesium.
 
 | Item | Status | Evidence |
@@ -103,10 +103,20 @@ off the local server.
 
 ### Known limitations (M1)
 
-- **Baseline tracker only.** It uses nearest-neighbour gating by distance,
-  class, and time. Nothing stops two detections in one frame from matching
-  the same track, so crossing objects can merge (a test records this). The
-  demo has one simulated object. Track IDs are not real-world identities.
+- **Baseline tracker only.** The four demo paths meet at (0, -40 m) on
+  tick 120. Noise, missed detections and delivery delays still apply.
+  Process detections greedily in delivery tick then source sequence order.
+  A frame is an acquisition tick. Skip tracks already updated in that frame,
+  even when delivery is split across ticks. Among live same-class tracks
+  within the coast limit, choose the nearest horizontal fix within
+  7.5 m (demo noise allowance) + 1 m per tick of absolute age. Equal distances go to the smallest
+  track ID. A newer winning fix makes the detection late. If no candidate
+  qualifies, start a new track.
+  In the exact two-vehicle crossing test, the first detection at the
+  origin gets `trk:1`, the second gets `trk:2`, and the same tie-break
+  applies as they separate. With one candidate, a second ambiguous
+  detection starts a new track. Reversing delivery order can swap IDs.
+  This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
   Review replays from the start of the journal, with no checkpoints yet;
   its cost grows with journal length and has not been measured.

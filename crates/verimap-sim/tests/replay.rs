@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use verimap_domain::{Freshness, replay};
+use verimap_domain::{EntityClass, Freshness, replay};
 use verimap_sim::{DEMO_SEED, LocalSession, SCENE_VERSION, SIMULATOR_VERSION};
 
 const CHECKPOINT_TICKS: [u64; 4] = [100, 300, 600, 1600];
@@ -97,17 +97,20 @@ fn replay_matches_live_and_the_committed_fixture() {
 }
 
 #[test]
-fn demo_vehicle_goes_stale_behind_the_building_and_keeps_its_track() {
+fn one_vehicle_goes_stale_behind_the_building_each_lap() {
     let mut session = LocalSession::new(DEMO_SEED).unwrap();
     let mut seen = Vec::new();
     for _ in 0..1600 {
         session.advance(1).ok().unwrap();
         let store = session.authority().store();
-        for (_, e) in store.entities() {
-            let f = e.freshness(store.tick());
-            if seen.last() != Some(&f) {
-                seen.push(f);
-            }
+        let vehicles = store
+            .entities()
+            .filter(|(_, e)| e.class() == EntityClass::Vehicle);
+        let stale = vehicles
+            .filter(|(_, e)| e.freshness(store.tick()) == Freshness::Stale)
+            .count();
+        if seen.last() != Some(&stale) {
+            seen.push(stale);
         }
     }
     let store = session.authority().store();
@@ -115,15 +118,20 @@ fn demo_vehicle_goes_stale_behind_the_building_and_keeps_its_track() {
         .entities()
         .map(|(_, e)| e.id().as_str().to_owned())
         .collect();
-    assert_eq!(ids, ["trk:1"], "one vehicle, one track across two laps");
     assert_eq!(
-        seen,
+        ids,
+        ["trk:1", "trk:2", "trk:3", "trk:4"],
+        "four tracks across two laps"
+    );
+    assert_eq!(seen, [0, 1, 0, 1, 0]);
+    let classes: Vec<_> = store.entities().map(|(_, e)| e.class()).collect();
+    assert_eq!(
+        classes,
         [
-            Freshness::Active,
-            Freshness::Stale,
-            Freshness::Active,
-            Freshness::Stale,
-            Freshness::Active
+            EntityClass::Animal,
+            EntityClass::Vehicle,
+            EntityClass::Vehicle,
+            EntityClass::Person
         ]
     );
     let stats = session.stats();
@@ -177,7 +185,7 @@ fn a_removed_track_stays_deleted_and_later_detections_start_a_new_one() {
         .collect();
     assert_eq!(
         ids,
-        ["trk:2"],
-        "the vehicle is tracked again under a new ID"
+        ["trk:2", "trk:3", "trk:4", "trk:5"],
+        "the animal is tracked again under a new ID"
     );
 }

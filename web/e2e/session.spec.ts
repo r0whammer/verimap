@@ -31,11 +31,11 @@ test('the simulated detector reveals a track that can be selected from the list 
 
   await playUntil(page, 40);
   const tracks = page.getByRole('list', { name: 'Tracks' });
-  const track = tracks.getByRole('button', { name: /Vehicle trk:1/ });
+  const track = tracks.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
 
   await track.click();
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
   await expect(track).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('table', { name: /Observation history/ })).toBeVisible();
   await expect(
@@ -47,12 +47,12 @@ test('the simulated detector reveals a track that can be selected from the list 
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('selection-title')).toHaveCount(0);
   await pressMap(page, info);
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
 
   // The selection survives a 2D/3D switch.
   await button(page, '2D').click();
   await expect(page.getByTestId('view-mode')).toHaveText('2D');
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
 
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);

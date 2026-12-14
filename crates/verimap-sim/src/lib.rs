@@ -24,11 +24,11 @@ use verimap_domain::{
 
 /// Version of the bundled synthetic scene definitions. Bump it whenever a
 /// scene changes, so recorded sessions can tell which scene they used.
-pub const SCENE_VERSION: u32 = 2;
+pub const SCENE_VERSION: u32 = 3;
 
 /// Version of the simulator's behavior (sensors, noise, delivery). Bump it
 /// whenever the same seed would produce different observations.
-pub const SIMULATOR_VERSION: u32 = 1;
+pub const SIMULATOR_VERSION: u32 = 2;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;
@@ -82,9 +82,8 @@ impl Simulator {
     /// differ from acquisition order.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
         self.tick += 1;
-        if let Some(taken) = self.detector.sense(&self.truth, self.tick, &mut self.rng) {
-            self.in_flight.push(taken);
-        }
+        self.in_flight
+            .extend(self.detector.sense(&self.truth, self.tick, &mut self.rng));
         let now = self.tick;
         let (mut due, waiting): (Vec<_>, Vec<_>) = self
             .in_flight
