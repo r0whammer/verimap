@@ -28,7 +28,9 @@ coverage message is not the measured production-Rust line percentage, and
 kernel's N public functions have a checked property in
 [`proofs/inventory.toml`](proofs/inventory.toml), or if the Lean message is not the pin in
 [`proofs/lean-toolchain`](proofs/lean-toolchain). No external coverage
-service is configured.
+service is configured; each CI run writes a coverage summary (unit and
+combined coverage, uncovered locations, scope changes, and exceptions) to
+its job summary. See [`docs/coverage.md`](docs/coverage.md).
 
 This is early work. [`docs/status.md`](docs/status.md) is the only place that
 records what works. [`CLAUDE.md`](CLAUDE.md) is the specification, not a list
@@ -109,7 +111,8 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just fmt` / `just fmt-check` | Rust, Nix, and web formatting | yes |
 | `just lint` | Clippy (native and wasm32), `tsc -b`, ESLint | yes |
 | `just test` | Rust tests (including property tests) and Vitest | yes |
-| `just coverage` | Production Rust line coverage, and 100% line/branch coverage of the pure web modules | yes |
+| `just coverage` | Rust and pure-web coverage, unit tests vs combined; new code must be unit-tested, pure web code stays at 100% lines/branches ([docs/coverage.md](docs/coverage.md)) | yes |
+| `just coverage-scope` | Compare coverage exclusions, filters, and allowlist with the base; expansions need review | yes |
 | `just test-wasm` | Shared-core fixtures in a real browser WASM runtime | **not yet** |
 | `just e2e` | Playwright against a production build (desktop Chromium, Firefox and WebKit plus Pixel 7 emulation in Chromium) | yes |
 | `just gen` | Regenerate `schemas/` and `web/src/generated/` from `verimap-protocol` | yes |

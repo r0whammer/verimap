@@ -1,0 +1,21 @@
+{
+  "description": "Reasons are required and stale entries fail, with or without approval: a short reason, an exclusion of a missing file, a unit module that does not exist, an allowlist entry inside the test module, and an allowlisted line that tests now cover.",
+  "runs": [
+    {
+      "args": ["scope", "--approve"],
+      "exit": 1,
+      "contains": [
+        "unexplained web exclusion web/src/Gone.tsx",
+        "stale web exclusion web/src/Gone.tsx: file does not exist",
+        "stale web unit module web/src/missing.ts: file does not exist",
+        "stale rust allowlist crates/demo/src/lib.rs:11: inside the test module"
+      ]
+    },
+    {
+      "args": ["gate"],
+      "exit": 1,
+      "contains": ["stale rust allowlist crates/demo/src/lib.rs:4: covered; remove the entry"],
+      "excludes": ["lib.rs:11: not an instrumented line"]
+    }
+  ]
+}
