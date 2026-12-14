@@ -407,7 +407,18 @@ def gate_file_changes(head: Tree, base: Tree) -> list[str]:
     it needs the same review.
     """
     paths = {f for f in head.files() + base.files() if matches_any(f, GATE_FILES)}
-    return sorted(p for p in paths if head.read(p) != base.read(p))
+    changed = sorted(p for p in paths if head.read(p) != base.read(p))
+    # One row per fixture case rather than one per file in its trees.
+    grouped: Counter[str] = Counter()
+    out: list[str] = []
+    for p in changed:
+        parts = p.split("/")
+        if p.startswith("fixtures/coverage/") and len(parts) > 3:
+            grouped["/".join(parts[:3]) + "/"] += 1
+        else:
+            out.append(p)
+    out += [f"{d} ({n} file{'s' if n > 1 else ''})" for d, n in sorted(grouped.items())]
+    return out
 
 
 def diff_scope(scope: Scope, base_scope: Scope | None, head: Tree, base: Tree, rep: Report) -> list[tuple[str, str, str, str]]:
