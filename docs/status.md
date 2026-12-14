@@ -111,9 +111,23 @@ off the local server.
 - **Review pauses the live session.** The local core runs one session.
   Review replays from the start of the journal, with no checkpoints yet;
   its cost grows with journal length and has not been measured.
-- **No persistence.** The journal lives in memory, and a reload starts a
-  new session (M3). When the journal reaches its bound, ingestion stops
-  with a message.
+- **Local persistence (M3, #14).** One demo session per browser origin
+  lives in IndexedDB (`verimap` v1, `journal` store). Reload or a new
+  worker opens the paused live view. Review position and selection are
+  temporary. Each request's committed events, replay input and head
+  (sequence, byte count, format and scenario) commit together before the
+  worker replies. A stale tab must reload before writing again.
+  Recovery regenerates simulator and ingestion state from the inputs and
+  checks every event against the stored batch before returning Ready.
+  Incompatible versions or divergent replay stop startup without resetting data.
+- **History budget.** Stop at 200,000 events or 32 MiB of UTF-8 event and
+  request JSON, whichever comes first. IndexedDB keys, metadata and engine
+  overhead are extra. Quota can run out earlier. Free browser storage and
+  reload after a quota error. At the history limit use a separate browser
+  profile for a new session, or clear this site's data only if willing to
+  lose the entire existing session. Browser eviction can also erase it.
+  Full recovery is linear in history and subject to the worker handshake
+  timeout. No checkpoint acceleration or external backup is included here.
 - **Marker height is assumed.** Markers sit on the ground plane at z = 0.
   A tap is picked on the WGS84 ellipsoid (the anchor is at 0 m ellipsoidal
   height), then projected to the scene frame. The z = 0 plane is tangent at

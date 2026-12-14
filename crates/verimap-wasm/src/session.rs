@@ -390,6 +390,15 @@ fn delta_update(live: &LocalSession, review: Option<&Review>, changes: &Changes)
     update
 }
 
+impl CoreSession {
+    pub(crate) fn journal_since(&self, offset: usize) -> &[verimap_domain::CommittedEvent] {
+        self.live
+            .as_ref()
+            .and_then(|live| live.authority().journal().get(offset..))
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

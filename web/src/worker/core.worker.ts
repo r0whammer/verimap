@@ -1,37 +1,205 @@
-// Dedicated worker hosting the Rust core (WebAssembly). It holds no logic of
-// its own: each request goes to the core as JSON and the core's single JSON
-// event is posted back, in order. If the core fails to load, or traps (which
-// leaves the WASM instance unusable), every later request is answered with an
-// `internal` error rather than left hanging.
+// The worker owns both the speculative Rust session and its durable prefix.
+// Never publish a speculative update or reuse the core after a failed write.
 import type { CoreEvent, UiRequest } from '../generated/protocol.ts';
 import init, { Core } from '../wasm/verimap_core.js';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-let failure: string | null = null;
+const STORE = 'journal';
+const BUDGET = 32 * 1024 * 1024;
+const encoder = new TextEncoder();
 
-const core: Promise<Core | null> = init()
-  .then(() => new Core())
-  .catch((e: unknown) => {
-    failure = `core failed to load: ${String(e)}`;
-    return null;
-  });
-
-function internalError(message: string): CoreEvent {
-  return { type: 'error', code: 'internal', message };
+interface Head {
+  format: string;
+  sequence: number;
+  bytes: number;
 }
 
+interface Batch {
+  request: string;
+  events: string;
+}
+
+function openJournal(initial: Head): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('verimap', 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore(STORE).add(initial, 0);
+    };
+    open.onblocked = () => {
+      reject(new Error('Close other VeriMap tabs and reload.'));
+    };
+    open.onerror = () => {
+      reject(open.error ?? new Error('Journal open failed'));
+    };
+    open.onsuccess = () => {
+      const db = open.result;
+      db.onversionchange = () => {
+        db.close();
+      };
+      resolve(db);
+    };
+  });
+}
+
+// Run all writes synchronously in the get callback. A synchronous exception
+// after add() must abort too, otherwise a batch could outlive its metadata.
+function append(db: IDBDatabase, before: Head, after: Head, batch: Batch): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' });
+    const store = tx.objectStore(STORE);
+    const read = store.get(0);
+    tx.oncomplete = () => {
+      resolve();
+    };
+    tx.onabort = () => {
+      reject(tx.error ?? new Error('Journal transaction aborted'));
+    };
+    read.onsuccess = () => {
+      try {
+        const head = read.result as Head;
+        if (
+          head.format !== before.format ||
+          head.sequence !== before.sequence ||
+          head.bytes !== before.bytes
+        ) {
+          throw new Error('Session changed in another tab. Reload to continue.');
+        }
+        store.add(batch, after.sequence);
+        store.put(after, 0);
+      } catch (error) {
+        tx.abort();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+  });
+}
+
+function readPage<T>(db: IDBDatabase, range: IDBKeyRange, limit: number): Promise<T[]> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE);
+    const read = tx.objectStore(STORE).getAll(range, limit);
+    tx.oncomplete = () => {
+      resolve(read.result as T[]);
+    };
+    tx.onabort = () => {
+      reject(tx.error ?? new Error('Journal read failed'));
+    };
+  });
+}
+
+function handle(core: Core, request: string): CoreEvent {
+  return JSON.parse(core.handle(request)) as CoreEvent;
+}
+
+function size(batch: Batch): number {
+  return encoder.encode(batch.events).length + encoder.encode(batch.request).length;
+}
+
+class Journal {
+  readonly db: IDBDatabase;
+  head: Head;
+
+  constructor(db: IDBDatabase, head: Head) {
+    this.db = db;
+    this.head = head;
+  }
+
+  // Re-executing deterministic inputs also restores the simulator, source
+  // deduplication, counters and ID allocators. Require exact event equality.
+  static async recover(core: Core, ready: Extract<CoreEvent, { type: 'ready' }>): Promise<Journal> {
+    const format = JSON.stringify([1, ready.session, ready.site]);
+    const db = await openJournal({ format, sequence: 0, bytes: 0 });
+    const [head] = await readPage<Head>(db, IDBKeyRange.only(0), 1);
+    if (head?.format !== format) throw new Error('Unsupported session schema or scenario.');
+    if (
+      !Number.isSafeInteger(head.sequence) ||
+      head.sequence < 0 ||
+      head.sequence > Number(ready.scene.timeline.journal_limit) ||
+      !Number.isSafeInteger(head.bytes) ||
+      head.bytes < 0 ||
+      head.bytes > BUDGET
+    ) {
+      throw new Error('Invalid journal metadata.');
+    }
+    let sequence = 0;
+    let bytes = 0;
+    while (sequence < head.sequence) {
+      const page = await readPage<Batch>(db, IDBKeyRange.bound(sequence, head.sequence, true), 128);
+      if (!page.length) throw new Error('Missing journal batch.');
+      for (const batch of page) {
+        if (
+          typeof batch.request !== 'string' ||
+          typeof batch.events !== 'string' ||
+          (bytes += size(batch)) > head.bytes
+        )
+          throw new Error('Invalid journal batch.');
+        const answer = handle(core, batch.request);
+        const next = answer.type === 'scene' ? Number(answer.update.timeline.live_sequence) : 0;
+        if (
+          next <= sequence ||
+          next > head.sequence ||
+          core.journal_since(sequence) !== batch.events
+        ) {
+          throw new Error('Journal replay mismatch.');
+        }
+        sequence = next;
+      }
+    }
+    if (bytes !== head.bytes) throw new Error('Journal size mismatch.');
+    return new Journal(db, head);
+  }
+
+  async commit(core: Core, request: string, sequence: number): Promise<void> {
+    if (sequence === this.head.sequence) return;
+    const batch = { request, events: core.journal_since(this.head.sequence) };
+    const bytes = this.head.bytes + size(batch);
+    if (bytes > BUDGET)
+      throw new Error(
+        '32 MiB history limit reached. Start a new session in a separate browser profile.',
+      );
+    const after = { ...this.head, sequence, bytes };
+    await append(this.db, this.head, after, batch);
+    this.head = after;
+  }
+}
+
+let core: Core;
+let journal: Journal | undefined;
+let failure: string | undefined;
+
+async function answer(request: UiRequest): Promise<CoreEvent> {
+  const json = JSON.stringify(request);
+  const event = handle(core, json);
+  if (event.type === 'ready' && !journal) {
+    journal = await Journal.recover(core, event);
+    return handle(core, json); // Complete live view after replay.
+  }
+  if (event.type === 'scene' && journal) {
+    await journal.commit(core, json, Number(event.update.timeline.live_sequence));
+  }
+  return event;
+}
+
+let pending = init()
+  .then(() => {
+    core = new Core();
+  })
+  .catch((error: unknown) => {
+    failure = `Core failed to load: ${String(error)}`;
+  });
+
 self.onmessage = (event: MessageEvent<UiRequest>) => {
-  void core.then((c) => {
-    if (c === null || failure !== null) {
-      self.postMessage(internalError(failure ?? 'core unavailable'));
-      return;
+  pending = pending.then(async () => {
+    if (!failure) {
+      try {
+        self.postMessage(await answer(event.data));
+        return;
+      } catch (error) {
+        journal?.db.close();
+        failure = `Session stopped. No new changes acknowledged. ${String(error)} Check browser storage and reload.`;
+      }
     }
-    try {
-      self.postMessage(JSON.parse(c.handle(JSON.stringify(event.data))) as CoreEvent);
-    } catch (e) {
-      failure = `core trapped: ${String(e)}`;
-      self.postMessage(internalError(failure));
-    }
+    self.postMessage({ type: 'error', code: 'internal', message: failure } satisfies CoreEvent);
   });
 };
