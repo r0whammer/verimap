@@ -59,6 +59,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Kernel revision rules: single-slot upsert/delete decisions, base-revision precondition, checked sequence step | done, proof checked | `crates/verimap-kernel`, `tests/slots.rs`; docs/verification.md rows 2–5, 7, 8 |
+| Clock update validation and tick preservation on rejection | proof checked for the clock tick only | `advance_clock`, `Properties/Clock.lean`, docs/verification.md row 6a |
 | Committed events, scene store (validate the whole event, then apply; every object write through the kernel rules), tombstones, scene clock and freshness | done, tested | `crates/verimap-domain` (`store.rs`, `event.rs`, `entity.rs`) |
 | Authority: command validation, strictly increasing sequences, bounded journal (200,000 events), operator markers with revision preconditions | done, tested | `authority.rs`; `tests/scene.rs` |
 | Full replay and canonical state hash (fixed-order encoding, FNV-1a) | done, tested | `canonical.rs`; property test: random journals replay to the same state |
@@ -185,7 +186,7 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2107/2113 lines
+sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
 (99.72%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
@@ -205,7 +206,7 @@ components stay with the Playwright suite.
 | Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
 | Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
 | Accessor theorems (row 1e) | done, proof checked | `Properties/Guards.lean` |
-| Row 6, invalid update has no effect | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+| Row 6b, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
 
 Limits: the gate checks that a changed statement was declared and that a
 theorem mentions the generated symbol, not that the new statement is as

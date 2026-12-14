@@ -177,12 +177,23 @@ status = "proof checked"
 last_checked = "see below"
 
 [[property]]
+id = "clock.advance"
+row = "6a"
+property = "A rejected clock update returns the current tick. An accepted update advances to the requested tick with a matching timestamp"
+production = ["verimap_kernel::advance_clock"]
+lean = ["VeriMap.advance_clock"]
+preconditions = "none (all `u64` triples)"
+theorems = ["VeriMap.advance_clock_spec"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
 id = "store.invalid-update-no-effect"
-row = "6"
+row = "6b"
 property = "Invalid update has no effect (whole command or event)"
 preconditions = "—"
 status = "not modeled"
-rationale = "The store's plan-then-apply (`SceneStore::plan`) is in verimap-domain, outside the extracted kernel; it is tested, not modeled. A validate-then-apply transition must move into the kernel first."
+rationale = "The clock transition is proved separately. Composition with sequence checks and scene mutations in verimap-domain remains outside the extracted kernel."
 follow_up = "#20"
 last_checked = "—"
 

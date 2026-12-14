@@ -84,30 +84,18 @@ theorem cell_index_spec (coord : I64) :
       have : CoordInRange coord.val := hiff.mp hin
       simpa [CoordInRange, coordMinMm, coordMaxMm] using this)
     have hadj := ediv_eq_tdiv_adjust coord.val 1000 (by decide)
-    simp [WP.spec_ok, CELL_SIZE_MM_val, cellSizeMm, CoordInRange, I64.min_eq, I64.max_eq] at *
-    -- The remainder is zero, or it is negative and the quotient steps down by one.
+    simp [CELL_SIZE_MM_val, cellSizeMm, CoordInRange, I64.min_eq] at *
     split
-    · simp_all [hadj, hfit]
-    · split
-      · step with I64.sub_spec (x := q) (y := 1#i64)
-          (by simp [I64.min_eq]; omega) (by simp [I64.max_eq]; omega) as ⟨ s ⟩
-        have hlt : coord.val.tmod 1000 < 0 := by
-          have heq : (-coord.val).tmod 1000 = -(coord.val.tmod 1000) := by
-            rw [Int.neg_tmod]
-          have hnn : 0 ≤ (-coord.val).tmod 1000 :=
-            @Int.tmod_nonneg (-coord.val) 1000 (by omega)
-          have hne : coord.val.tmod 1000 ≠ 0 := by simp_all
-          omega
-        rw [ite_eq_left hlt] at hadj
-        have hrng := hiff.mp hin
-        have hs : s.val = coord.val.tdiv 1000 - 1 := by omega
-        refine ⟨hrng.1, hrng.2, ?_⟩
-        rw [hs, hadj]
-        ring
-      · simp
-        have hnn : 0 ≤ coord.val.tmod 1000 :=
-          @Int.tmod_nonneg coord.val 1000 (by omega)
-        simp_all [hnn, hadj]
+    · step with I64.sub_spec (x := q) (y := 1#i64)
+        (by simp [I64.min_eq]; omega) (by simp [I64.max_eq]; omega) as ⟨ s ⟩
+      have hlt : coord.val.tmod 1000 < 0 := by omega
+      rw [ite_eq_left hlt] at hadj
+      have hrng := hiff.mp hin
+      have hs : s.val = coord.val.tdiv 1000 - 1 := by omega
+      refine ⟨hrng.1, hrng.2, ?_⟩
+      rw [hs, hadj]
+      ring
+    · simp_all
   · simp only [WP.spec_ok]
     simp_all [CoordInRange]
 

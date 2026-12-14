@@ -43,8 +43,17 @@ structure AxisBoundsMm where
   min : Std.I64
   max : Std.I64
 
+/-- [verimap_kernel::ClockUpdate]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 143:0-150:1
+    Visibility: public -/
+@[discriminant isize]
+inductive ClockUpdate where
+| Advanced : Std.U64 → ClockUpdate
+| NotAdvanced : Std.U64 → ClockUpdate
+| WrongTime : Std.U64 → ClockUpdate
+
 /-- [verimap_kernel::Slot]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 147:0-160:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 169:0-182:1
     Visibility: public -/
 @[discriminant isize]
 inductive Slot where
@@ -53,7 +62,7 @@ inductive Slot where
 | Deleted : Std.U64 → Slot
 
 /-- [verimap_kernel::Decision]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 165:0-178:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 187:0-200:1
     Visibility: public -/
 @[discriminant isize]
 inductive Decision where
@@ -65,14 +74,14 @@ inductive Decision where
 | Missing : Decision
 
 /-- [verimap_kernel::Transition]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 182:0-188:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 204:0-210:1
     Visibility: public -/
 structure Transition where
   decision : Decision
   slot : Slot
 
 /-- [verimap_kernel::ChunkCell]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 310:0-313:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 332:0-335:1
     Visibility: public -/
 structure ChunkCell where
   chunk : Std.I64

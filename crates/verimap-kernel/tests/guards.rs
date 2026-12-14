@@ -6,9 +6,20 @@
 
 use proptest::prelude::*;
 use verimap_kernel::{
-    AxisBoundsMm, CONFIDENCE_MAX, COORD_MAX_MM, COORD_MIN_MM, Confidence, KernelError,
-    coord_in_range,
+    AxisBoundsMm, CONFIDENCE_MAX, COORD_MAX_MM, COORD_MIN_MM, ClockUpdate, Confidence, KernelError,
+    advance_clock, coord_in_range,
 };
+
+#[test]
+fn clock_validates_before_advancing() {
+    use ClockUpdate::{Advanced, NotAdvanced, WrongTime};
+    let max = u64::MAX;
+    assert!(matches!(advance_clock(0, max, max), Advanced(t) if t == max));
+    assert!(matches!(advance_clock(max, max, max), NotAdvanced(t) if t == max));
+    // A backwards request takes precedence over a mismatched timestamp.
+    assert!(matches!(advance_clock(5, 4, 3), NotAdvanced(5)));
+    assert!(matches!(advance_clock(5, 6, 7), WrongTime(5)));
+}
 
 fn accepted_confidence(raw: u16) -> Option<u16> {
     match Confidence::new(raw) {
