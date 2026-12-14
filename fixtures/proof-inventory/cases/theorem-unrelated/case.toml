@@ -1,0 +1,3 @@
+description = "a theorem that does not mention the generated symbol does not count"
+mode = "check"
+expect = ["theorem-unrelated", "symbol-unproved"]

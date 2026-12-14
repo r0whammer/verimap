@@ -1,0 +1,3 @@
+description = "a checked property downgraded without review fails; the old base review does not count"
+mode = "compare"
+expect = ["downgraded-checked"]

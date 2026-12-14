@@ -1,0 +1,3 @@
+description = "head equal to base passes"
+mode = "compare"
+expect = []
