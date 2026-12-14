@@ -52,7 +52,7 @@ test('a replacement worker recovers without navigating and a stale writer cannot
         };
         worker.onmessage = (e: MessageEvent<CoreEvent>) => {
           events.push(e.data);
-          if (events.length === 2) {
+          if (events.filter((event) => event.type !== 'recovering').length === 2) {
             worker.terminate();
             resolve(events);
           }
@@ -63,7 +63,11 @@ test('a replacement worker recovers without navigating and a stale writer cannot
     },
     { url, protocol: PROTOCOL_VERSION },
   );
+  // Recovery reports progress before the handshake answer.
+  const sequence = answers[1]?.type === 'ready' ? answers[1].scene.timeline.live_sequence : '';
+  expect(Number(sequence)).toBeGreaterThan(0);
   expect(answers).toMatchObject([
+    { type: 'recovering', done: '0', total: sequence },
     { type: 'ready', scene: { timeline: { tick: '1' } } },
     { type: 'scene', update: { timeline: { tick: '51' } } },
   ]);

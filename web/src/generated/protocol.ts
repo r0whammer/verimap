@@ -20,6 +20,11 @@ export type CoreEvent =
       type: 'ready';
     }
   | {
+      done: U64String;
+      total: U64String;
+      type: 'recovering';
+    }
+  | {
       type: 'scene';
       update: SceneUpdateDto;
     }
@@ -591,4 +596,4 @@ export interface PointMDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 3 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 4 };

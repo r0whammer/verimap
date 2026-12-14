@@ -24,6 +24,7 @@ const version = (v: ProtocolVersion) => `${v.major}.${v.minor}`;
 
 const CORE_LABEL: Record<CoreStatus['state'], string> = {
   starting: 'Starting…',
+  recovering: 'Recovering…',
   ready: 'Ready',
   incompatible: 'Incompatible — reload needed',
   failed: 'Failed',
@@ -166,6 +167,11 @@ export function DetailsPanel({
               {core.state === 'ready' && ` · core ${core.coreBuild}`}
             </dd>
           </dl>
+          {core.state === 'recovering' && (
+            <p className="muted" data-testid="recovery-progress">
+              Replaying and checking the saved session: {core.done} of {core.total} events.
+            </p>
+          )}
           {core.state === 'failed' && (
             <p className="problem" role="alert">
               {core.reason}

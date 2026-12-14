@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 3
+    "minor": 4
   },
   "$defs": {
     "AnnotationDto": {
@@ -190,6 +190,30 @@
             "site",
             "session",
             "scene"
+          ]
+        },
+        {
+          "description": "Startup progress before `ready`: the worker is replaying and checking\nthe saved session. The worker sends it, not `Core::handle`, and it\nanswers no request. Each one restarts the UI's handshake deadline.",
+          "type": "object",
+          "properties": {
+            "done": {
+              "description": "Committed events replayed and checked so far.",
+              "$ref": "#/$defs/U64String"
+            },
+            "total": {
+              "description": "Committed events in the saved session.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "recovering"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "done",
+            "total"
           ]
         },
         {

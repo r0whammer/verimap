@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.3**.
+The messages between the UI thread and the core worker. Version **0.4**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -14,6 +14,15 @@ JSON string. Each request produces exactly one event, and events come back
 in request order. The worker posts the parsed event back to the UI.
 Messages are JSON objects tagged by `type`.
 
+The one exception is `recovering`. Before it answers `hello`, the worker
+replays and checks the session saved in IndexedDB (docs/status.md), and it
+posts `recovering` progress at the start and then at least once a second
+while that runs. These events answer no request. The UI fails startup if
+the core gives no sign of life for 15 s (`HANDSHAKE_TIMEOUT_MS`): to load
+and first answer, and then between two progress events. A long recovery
+can therefore take longer than 15 s in total, but a stalled one cannot
+hang startup. `recovering` after the handshake fails the session.
+
 The UI (`web/src/worker/bridge.ts`) matches answers to requests by that
 order: it keeps a FIFO of pending requests, and an event with no pending
 request fails the session. Requests sent before the handshake completes, or
@@ -24,7 +33,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.3)
+## Messages (0.4)
 
 Requests (UI → core):
 
@@ -46,6 +55,7 @@ Events (core → UI):
 
 | `type` | Fields | Answers |
 | --- | --- | --- |
+| `recovering` | `done`, `total` | Nothing; progress before `ready` (above). Committed events checked so far, of those saved. |
 | `ready` | `protocol`, `core_build`, `site`, `session`, `scene` | `hello` accepted. `scene` is a complete (replacing) view. |
 | `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. The UI terminates the worker. |
 | `scene` | `update` | Every request that changes or switches the view. |

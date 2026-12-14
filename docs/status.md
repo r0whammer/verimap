@@ -116,7 +116,9 @@ off the local server.
   worker opens the paused live view. Review position and selection are
   temporary. Each request's committed events, replay input and head
   (sequence, byte count, format and scenario) commit together before the
-  worker replies. A stale tab must reload before writing again.
+  worker replies. That holds for every request that commits events,
+  whatever its answer, including surface-chunk events (stored as full
+  32 × 32 chunks). A stale tab must reload before writing again.
   Recovery regenerates simulator and ingestion state from the inputs and
   checks every event against the stored batch before returning Ready.
   Incompatible versions or divergent replay stop startup without resetting data.
@@ -126,8 +128,10 @@ off the local server.
   reload after a quota error. At the history limit use a separate browser
   profile for a new session, or clear this site's data only if willing to
   lose the entire existing session. Browser eviction can also erase it.
-  Full recovery is linear in history and subject to the worker handshake
-  timeout. No checkpoint acceleration or external backup is included here.
+  Full recovery is linear in history and has not been measured on a
+  phone. The worker reports progress at least once a second, and the UI
+  shows it; startup fails only if recovery makes no progress for 15 s.
+  No checkpoint acceleration or external backup is included here.
 - **Marker height is assumed.** Markers sit on the ground plane at z = 0.
   A tap is picked on the WGS84 ellipsoid (the anchor is at 0 m ellipsoidal
   height), then projected to the scene frame. The z = 0 plane is tangent at

@@ -3,7 +3,9 @@
 use crate::Core;
 use serde_json::{Value, json};
 use verimap_domain::{CommittedEvent, EventPayload, Provenance};
-use verimap_protocol::scene::{AnnotationDto, EntityClassDto, PointMmDto, SourceRefDto};
+use verimap_protocol::scene::{
+    AnnotationDto, ChunkDto, EntityClassDto, PointMmDto, SourceRefDto, chunk_key,
+};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen]
@@ -18,6 +20,11 @@ impl Core {
                 .collect(),
         )
         .to_string()
+    }
+
+    /// Committed events in the live journal: the next durable sequence.
+    pub fn journal_len(&self) -> usize {
+        self.session.journal_since(0).len()
     }
 }
 
@@ -43,6 +50,10 @@ fn record(event: &CommittedEvent) -> Value {
             json!(["put", AnnotationDto::new(annotation, event.sequence)])
         }
         EventPayload::AnnotationDeleted { id } => json!(["delete", id.as_str()]),
+        EventPayload::ChunkReplaced { chunk } => {
+            json!(["chunk", ChunkDto::new(chunk, event.sequence)])
+        }
+        EventPayload::ChunkDeleted { id } => json!(["unchunk", chunk_key(*id)]),
     };
     json!([event.epoch, event.sequence, event.tick, source, payload])
 }
@@ -69,9 +80,36 @@ mod tests {
         );
         core.handle(r#"{"type":"add_marker","label":"Gate","at":{"position":{"x_m":1,"y_m":2,"z_m":0},"placement":"ground_plane"}}"#);
         core.handle(&json!({"type":"delete_annotation","id":"op:1","base_revision":(batch.len()+2).to_string()}).to_string());
+        assert_eq!(core.journal_len(), batch.len() + 3);
         let tail: Vec<Value> = serde_json::from_str(&core.journal_since(batch.len())).unwrap();
         assert_eq!(tail[0][4], json!(["remove", "trk:1"]));
         assert_eq!(tail[1][4][1]["label"], "Gate");
         assert_eq!(tail[2][4], json!(["delete", "op:1"]));
+    }
+
+    #[test]
+    fn surface_chunk_replacement_and_deletion_are_recorded() {
+        use verimap_domain::{CELL_COUNT, Cell, ChunkId, Command, SCENE_FRAME, SurfaceChunk};
+        let mut session = verimap_sim::LocalSession::new(1).unwrap();
+        let mut cells = vec![Cell::unknown(); CELL_COUNT];
+        cells[0] = Cell::observed(-250, 10_000).unwrap();
+        let id = ChunkId::new(-1, 2).unwrap();
+        let chunk = SurfaceChunk::from_cells(id, SCENE_FRAME, &cells).unwrap();
+        let authority = session.authority_mut();
+        authority.submit(Command::ReplaceChunk { chunk }).unwrap();
+        authority
+            .submit(Command::DeleteChunk {
+                id,
+                base_revision: 1,
+            })
+            .unwrap();
+        let journal = session.authority().journal();
+        let put = record(&journal[0]);
+        assert_eq!(put[4][0], "chunk");
+        assert_eq!(put[4][1]["id"], "-1,2");
+        assert_eq!(put[4][1]["revision"], "1");
+        assert_eq!(put[4][1]["cells"][0]["height_mm"], -250);
+        assert_eq!(put[4][1]["cells"][1]["known"], false);
+        assert_eq!(record(&journal[1])[4], json!(["unchunk", "-1,2"]));
     }
 }

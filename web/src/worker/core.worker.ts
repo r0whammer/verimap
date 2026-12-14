@@ -8,6 +8,9 @@ declare const self: DedicatedWorkerGlobalScope;
 const STORE = 'journal';
 const BUDGET = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
+// The bridge fails startup after 15 s without a sign of life, so report
+// recovery progress well within that, however long the whole replay takes.
+const PROGRESS_MS = 1_000;
 
 interface Head {
   format: string;
@@ -107,7 +110,11 @@ class Journal {
 
   // Re-executing deterministic inputs also restores the simulator, source
   // deduplication, counters and ID allocators. Require exact event equality.
-  static async recover(core: Core, ready: Extract<CoreEvent, { type: 'ready' }>): Promise<Journal> {
+  static async recover(
+    core: Core,
+    ready: Extract<CoreEvent, { type: 'ready' }>,
+    progress: (done: number, total: number) => void,
+  ): Promise<Journal> {
     const format = JSON.stringify([1, ready.session, ready.site]);
     const db = await openJournal({ format, sequence: 0, bytes: 0 });
     const [head] = await readPage<Head>(db, IDBKeyRange.only(0), 1);
@@ -124,6 +131,8 @@ class Journal {
     }
     let sequence = 0;
     let bytes = 0;
+    let reported = Date.now();
+    if (head.sequence > 0) progress(0, head.sequence);
     while (sequence < head.sequence) {
       const page = await readPage<Batch>(db, IDBKeyRange.bound(sequence, head.sequence, true), 128);
       if (!page.length) throw new Error('Missing journal batch.');
@@ -134,8 +143,8 @@ class Journal {
           (bytes += size(batch)) > head.bytes
         )
           throw new Error('Invalid journal batch.');
-        const answer = handle(core, batch.request);
-        const next = answer.type === 'scene' ? Number(answer.update.timeline.live_sequence) : 0;
+        handle(core, batch.request);
+        const next = core.journal_len();
         if (
           next <= sequence ||
           next > head.sequence ||
@@ -144,13 +153,20 @@ class Journal {
           throw new Error('Journal replay mismatch.');
         }
         sequence = next;
+        if (Date.now() - reported >= PROGRESS_MS) {
+          reported = Date.now();
+          progress(sequence, head.sequence);
+        }
       }
     }
     if (bytes !== head.bytes) throw new Error('Journal size mismatch.');
     return new Journal(db, head);
   }
 
-  async commit(core: Core, request: string, sequence: number): Promise<void> {
+  // Any request that committed events (simulation, operator edits, surface
+  // chunks) is saved before its answer is posted, whatever the answer type.
+  async commit(core: Core, request: string): Promise<void> {
+    const sequence = core.journal_len();
     if (sequence === this.head.sequence) return;
     const batch = { request, events: core.journal_since(this.head.sequence) };
     const bytes = this.head.bytes + size(batch);
@@ -172,12 +188,16 @@ async function answer(request: UiRequest): Promise<CoreEvent> {
   const json = JSON.stringify(request);
   const event = handle(core, json);
   if (event.type === 'ready' && !journal) {
-    journal = await Journal.recover(core, event);
+    journal = await Journal.recover(core, event, (done, total) => {
+      self.postMessage({
+        type: 'recovering',
+        done: String(done),
+        total: String(total),
+      } satisfies CoreEvent);
+    });
     return handle(core, json); // Complete live view after replay.
   }
-  if (event.type === 'scene' && journal) {
-    await journal.commit(core, json, Number(event.update.timeline.live_sequence));
-  }
+  if (journal) await journal.commit(core, json);
   return event;
 }
 
