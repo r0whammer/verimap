@@ -59,6 +59,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Kernel revision rules: single-slot upsert/delete decisions, base-revision precondition, checked sequence step | done, proof checked | `crates/verimap-kernel`, `tests/slots.rs`; docs/verification.md rows 2–5, 7, 8 |
+| Clock update validation and tick preservation on rejection | proof checked for the clock tick only | `advance_clock`, `Properties/Clock.lean`, docs/verification.md row 6a |
 | Committed events, scene store (validate the whole event, then apply; every object write through the kernel rules), tombstones, scene clock and freshness | done, tested | `crates/verimap-domain` (`store.rs`, `event.rs`, `entity.rs`) |
 | Authority: command validation, strictly increasing sequences, bounded journal (200,000 events), operator markers with revision preconditions | done, tested | `authority.rs`; `tests/scene.rs` |
 | Full replay and canonical state hash (fixed-order encoding, FNV-1a) | done, tested | `canonical.rs`; property test: random journals replay to the same state |

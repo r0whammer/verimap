@@ -13,7 +13,7 @@ Every public function in `crates/verimap-kernel` is named in the table
 below, and `scripts/proof-inventory.sh` (run by `just audit`) fails if a
 new one is not. Accessors (`basis_points`, `min`, `max`) have no theorem
 of their own: the constructor and `contains` specs state the values they
-return. The current kernel has 11 public functions and 10 distinct names
+return. The current kernel has 12 public functions and 11 distinct names
 (`new` is shared by `Confidence` and `AxisBoundsMm`); every name is in the
 table. Nothing
 outside this crate is extracted, so proof coverage of the rest of the
@@ -50,7 +50,8 @@ accuracy, geodesy, rendering, persistence, or the application as a whole.
 | 3 | At the live revision, equal content is `Duplicate` and different content is `Conflict`; repeating an applied upsert is a no-op `Duplicate`; repeating a delete at its revision is `Duplicate` | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_upsert`, `VeriMap.slot_delete` | none | `Revisions.lean`: `slot_upsert_same_revision`, `slot_upsert_idempotent`, `slot_delete_repeat_is_duplicate` | `same_content` is computed by the domain store (equal fix and source for tracks, equal annotation for markers); that comparison is tested, not proved | proof checked | see below |
 | 4 | A tombstone is never overwritten or re-deleted: no upsert applies to a deleted slot, and a delete leaves it unchanged. Upsert applies exactly when the slot is vacant or live at a lower revision; delete exactly when live at a lower revision | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_upsert`, `VeriMap.slot_delete` | one scene epoch (the slot type has no epoch) | `Revisions.lean`: `slot_upsert_keeps_tombstone`, `slot_delete_keeps_tombstone`, `slot_upsert_apply_iff`, `slot_delete_apply_iff` | the store keeps every tombstone for the session (tested) | proof checked | see below |
 | 5 | The revision a slot records never decreases | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_upsert`, `VeriMap.slot_delete` | none (`Vacant` counts as revision 0, `Spec/Slots.lean`) | `Revisions.lean`: `slot_upsert_revision_monotone`, `slot_delete_revision_monotone` | none | proof checked | see below |
-| 6 | Invalid update has no effect (whole command or event) | — (the store's plan-then-apply is not in the kernel) | — | — | — | — | not modeled | — |
+| 6a | A rejected clock update returns the current tick. An accepted update advances to the requested tick with a matching timestamp | `verimap_kernel::advance_clock` | `VeriMap.advance_clock` | none (all `u64` triples) | `Clock.lean`: `advance_clock_spec` | none for the transition | proof checked | see below |
+| 6b | Invalid update has no effect on the whole scene | `SceneStore::plan`, `SceneStore::apply` | — | — | — | — | not modeled | — |
 | 7 | The authority sequence step is `last + 1` below `u64::MAX` and reports `SequenceExhausted` at the maximum; it never wraps | `verimap_kernel::next_sequence` | `VeriMap.next_sequence` | none | `Revisions.lean`: `next_sequence_spec` | none | proof checked | see below |
 | 8 | An edit's base revision matches exactly when the object is live at that revision | `verimap_kernel::base_revision_matches` | `VeriMap.base_revision_matches` | none | `Revisions.lean`: `base_revision_matches_spec` | none | proof checked | see below |
 
@@ -69,13 +70,19 @@ property test that random journals replay to the same state), not by a
 proof. No theorem here yet says that a whole scene, a batch, or a replay
 has these properties.
 
-Row 6 at the slot level is part of row 2: a refused decision returns the
-input slot. The store-level claim needs more. A rejected event or command
-must leave the entire scene unchanged, so the store validates the whole
-event before mutating (`SceneStore::plan`, then commit). That is tested,
-not modeled.
+Row 6a covers the clock tick alone. The store supplies its current tick,
+the requested tick and the event timestamp. It uses the accepted tick to
+plan freshness changes and returns an error on either rejection. Row 2
+covers refused slot writes. Neither proof covers how the store composes
+these transitions with sequence checks, change tracking or map mutations.
+That integration is tested. Chunk revision and bounds checks are candidates
+for the next transitions.
 
-**Last checked:** rows 1a–1d were introduced and checked in commit
+**Last checked:** On 2026-12-13, `just check-generated` and `just audit`
+checked the kernel and proofs at `db196de`, including row 6a. The audit
+covered 98 theorems including auxiliary lemmas.
+
+Rows 1a–1d were introduced and checked in commit
 `896e1c5`. Rows 2–5, 7, and 8 were introduced in the M1 checkpoint commit
 that follows `fc7a3a1`. On 2026-10-25, `just verify` checked rows 1a–8 on
 that commit's tree. It regenerated the model from the current kernel,
