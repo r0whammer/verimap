@@ -1,0 +1,4 @@
+description = "the rendered ledger is current"
+mode = "check"
+expect = []
+ledger = true

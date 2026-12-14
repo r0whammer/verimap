@@ -7,8 +7,14 @@
 #   3. any theorem in those modules depends on an axiom other than propext,
 #      Classical.choice, Quot.sound (VeriMap/Audit.lean, which inspects the
 #      compiled theorems; the source scan alone is not sufficient).
+# Check 3 also writes each declared theorem's module, statement, axioms, and
+# generated symbols to target/proof-audit.json, which
+# scripts/proof_inventory.py compares with proofs/theorems.json.
 set -euo pipefail
 cd "$(dirname "$0")/../proofs"
+mkdir -p ../target
+export VERIMAP_AUDIT_OUT="$PWD/../target/proof-audit.json"
+rm -f "$VERIMAP_AUDIT_OUT"
 status=0
 
 while IFS= read -r f; do

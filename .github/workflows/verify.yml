@@ -1,6 +1,7 @@
 # The same checks as `just verify`, in the pinned Nix dev shell: toolchain
 # pairs, formatting, lint (native and wasm32), Rust and web tests, fresh
-# generated Lean model/schemas/types, Lean proofs and the axiom audit, and
+# generated Lean model/schemas/types, Lean proofs and the axiom audit, the
+# proof inventory and its regression gate against the base revision, and
 # browser end-to-end tests. Adapted from VeriPacket's workflow (baseline
 # f549faa3), with its action pins.
 name: verify
@@ -42,7 +43,8 @@ jobs:
           df -h /
 
       # Full history: the coverage gate diffs against the PR base (or the
-      # previous main commit) to find new lines and scope changes.
+      # previous main commit) to find new lines and scope changes, and the
+      # proof-regression gate reads the base revision.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -113,6 +115,17 @@ jobs:
       - name: Exact-match tool pairs
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just toolchain-check
 
+      # Reads only committed files (proofs/theorems.json stands in for the
+      # compiled proofs; the audit step below checks it is current), so it
+      # runs before the long builds. Its report, counts and changes by
+      # status, goes to the job summary.
+      - name: Proof inventory fixtures and regression gate vs base
+        env:
+          VERIMAP_PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          nix develop --accept-flake-config --fallback --no-update-lock-file --command just proof-gate-test
+          nix develop --accept-flake-config --fallback --no-update-lock-file --command just proof-diff
+
       - name: Formatting
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just fmt-check
 
@@ -152,7 +165,7 @@ jobs:
           path: proofs/.lake/packages/aeneas/backends/lean/.lake/build
           key: aeneas-lean-${{ runner.os }}-${{ hashFiles('proofs/lean-toolchain', 'proofs/lake-manifest.json') }}
 
-      - name: Check proofs and audit axioms and placeholders
+      - name: Check proofs, audit axioms and placeholders, and the proof inventory
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just audit
 
       - name: Browser end-to-end tests

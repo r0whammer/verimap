@@ -107,18 +107,36 @@ proofs-cache: _proofs-ready
 
 # Lake build, then fail on unimported proof modules, placeholders, or
 # theorems that depend on axioms beyond propext/Classical.choice/Quot.sound.
-# Also fails if a public kernel function is absent from docs/verification.md.
+# Then check proofs/inventory.toml: every public kernel function covered,
+# theorems present in the fresh audit and about the generated symbols,
+# proofs/theorems.json current, and the docs/verification.md table current.
 audit: proofs
     scripts/audit.sh
-    scripts/proof-inventory.sh
+    python3 scripts/proof_inventory.py check --audit target/proof-audit.json
     scripts/check-badges.sh proofs lean
+
+# Refresh proofs/theorems.json and the docs/verification.md table after a
+# proof or inventory change; review the statement diff before committing
+proof-inventory: proofs
+    scripts/audit.sh
+    python3 scripts/proof_inventory.py write --audit target/proof-audit.json
+
+# Fail on unreviewed proof regressions against BASE (default: merge base with
+# origin/main): deleted or downgraded checked properties, dropped theorems,
+# changed statements, new assumptions, axioms, or exemptions
+proof-diff base="":
+    scripts/proof-diff.sh {{ base }}
+
+# Negative and positive fixtures for the proof inventory and regression gate
+proof-gate-test:
+    python3 scripts/proof_inventory_test.py
 
 # Fail if committed generated output is stale, modified, missing, or untracked
 check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test coverage coverage-scope check-generated audit e2e
+verify: toolchain-check fmt-check lint test coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

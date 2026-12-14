@@ -1,0 +1,3 @@
+description = "a checked property must list theorems"
+mode = "check"
+expect = ["checked-without-theorems", "symbol-unproved"]

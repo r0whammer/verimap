@@ -1,0 +1,3 @@
+description = "narrowing a checked property's production symbols fails"
+mode = "compare"
+expect = ["symbol-removed"]

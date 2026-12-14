@@ -24,9 +24,9 @@ replay in the browser, on desktops and touchscreen phones.
 The CI badge is the verify workflow. The coverage, kernel-proof, and Lean
 badges read [`docs/badges/`](docs/badges/). `just coverage` fails if the
 coverage message is not the measured production-Rust line percentage, and
-`just audit` fails if the proof message is not `N/N` for the kernel's N
-public functions, if any ledger row is still `proof pending` or
-`model generated`, or if the Lean message is not the pin in
+`just audit` fails if the proof message is not `M/N`, where M of the
+kernel's N public functions have a checked property in
+[`proofs/inventory.toml`](proofs/inventory.toml), or if the Lean message is not the pin in
 [`proofs/lean-toolchain`](proofs/lean-toolchain). No external coverage
 service is configured; each CI run writes a coverage summary (unit and
 combined coverage, uncovered locations, scope changes, and exceptions) to
@@ -117,7 +117,10 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just e2e` | Playwright against a production build (desktop and emulated mobile Chromium) | yes |
 | `just gen` | Regenerate `schemas/` and `web/src/generated/` from `verimap-protocol` | yes |
 | `just extract` / `just translate` | Charon LLBC, then the Aeneas Lean model, for the kernel only | yes |
-| `just proofs` / `just audit` | `lake build`, then the theorem-axiom and placeholder audit | yes |
+| `just proofs` / `just audit` | `lake build`, then the theorem-axiom and placeholder audit and the proof-inventory check | yes |
+| `just proof-inventory` | Refresh `proofs/theorems.json` and the verification-ledger table after a proof change | yes |
+| `just proof-diff [base]` | Fail on unreviewed proof regressions against a base revision (default: merge base with `origin/main`) | yes |
+| `just proof-gate-test` | Negative and positive fixtures for the proof inventory and regression gate | yes |
 | `just check-generated` | Fail on stale, edited, missing, extra, or untracked generated files | yes |
 | `just toolchain-check` | Exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas) | yes |
 | `just bench` | Reference scenario with machine-readable measurements | **not yet** |

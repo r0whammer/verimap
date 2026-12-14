@@ -1,0 +1,3 @@
+description = "a hand-edited ledger row is detected"
+mode = "check"
+expect = ["ledger-stale"]
