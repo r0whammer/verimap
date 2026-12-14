@@ -1,0 +1,15 @@
+{
+  "rust": {
+    "production": ["crates/*/src/**/*.rs"],
+    "production_exclude": [],
+    "test_module_marker": "#[cfg(test)]",
+    "exclude": [],
+    "allow": []
+  },
+  "web": {
+    "production": ["web/src/**/*.ts", "web/src/**/*.tsx"],
+    "production_exclude": ["web/src/**/*.test.ts"],
+    "unit": ["web/src/pure.ts"],
+    "exclude": [{ "path": "web/src/View.tsx", "reason": "presentation component exercised end to end" }]
+  }
+}

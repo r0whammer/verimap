@@ -1,0 +1,19 @@
+{
+  "description": "New lines need unit-test coverage: a line reached only by integration tests, a line nothing reaches, an untaken branch outcome, and an uncovered web branch all fail.",
+  "runs": [
+    {
+      "args": ["gate"],
+      "exit": 1,
+      "contains": [
+        "new Rust code not covered by unit tests: crates/demo/src/lib.rs:7 (covered only by integration tests)",
+        "new Rust code not covered by unit tests: crates/demo/src/lib.rs:9 (not covered)",
+        "new Rust code not covered by unit tests: crates/demo/src/lib.rs:8 branch 0/0 (never taken)",
+        "new Rust code not covered by unit tests: crates/demo/src/lib.rs:8 branch 0/1 (covered only by integration tests)",
+        "uncovered production Rust line crates/demo/src/lib.rs:9",
+        "uncovered pure web code web/src/pure.ts:6 branch 0/1",
+        "new Rust lines covered by unit tests 1/5"
+      ],
+      "excludes": ["lib.rs:4 ", "lib.rs:3 "]
+    }
+  ]
+}

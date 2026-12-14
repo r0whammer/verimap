@@ -97,3 +97,26 @@ impl Detector {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_dropout_only_visible_objects_are_reported() {
+        let truth = Truth::demo();
+        let mut detector = Detector::demo();
+        detector.dropout_percent = 0;
+        let mut rng = SplitMix64::new(1);
+        let mut saw_occlusion = false;
+        for tick in (0..800).step_by(2) {
+            let visible = truth
+                .positions(tick)
+                .filter(|(_, p)| !truth.occluder.hides(*p))
+                .count();
+            saw_occlusion |= visible < 4;
+            assert_eq!(detector.sense(&truth, tick, &mut rng).len(), visible);
+        }
+        assert!(saw_occlusion);
+    }
+}

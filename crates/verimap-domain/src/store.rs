@@ -558,6 +558,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn same_frame_fix_is_rejected_and_expired_track_is_not_reused() {
+        use crate::{Association, Detection, TrackerConfig, associate};
+
+        let mut store = SceneStore::new(site(), 1);
+        store
+            .apply(&observe(1, 0, "trk:1", fix(0, 0), source(1)))
+            .unwrap();
+        let second = observe(2, 0, "trk:1", fix(0, 1), source(2));
+        assert_eq!(
+            store.apply(&second),
+            Err(ApplyError::LateObservation { id: id("trk:1") })
+        );
+
+        let config = TrackerConfig::default();
+        let detection = Detection {
+            source: source(3),
+            class: EntityClass::Vehicle,
+            fix: fix(config.max_coast_ticks + 1, 0),
+        };
+        assert_eq!(associate(&config, &store, &detection), Association::New);
+    }
+
+    #[test]
     fn wrong_time_and_exhausted_sequence_change_nothing() {
         let mut store = SceneStore::new(site(), 1);
         let before = store.clone();
@@ -707,6 +730,28 @@ pub(crate) mod tests {
     fn changes_merge_and_errors_explain_themselves() {
         let mut c = Changes::default();
         assert!(c.is_empty());
+        // Each part on its own makes the changes non-empty.
+        assert!(
+            !Changes {
+                clock: true,
+                ..Changes::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                entities: BTreeSet::from([id("trk:1")]),
+                ..Changes::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                annotations: BTreeSet::from([id("op:1")]),
+                ..Changes::default()
+            }
+            .is_empty()
+        );
         c.merge(Changes {
             clock: true,
             entities: BTreeSet::from([id("trk:1")]),
