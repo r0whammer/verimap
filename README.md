@@ -82,7 +82,7 @@ The first run downloads, at the pinned versions:
 
 | Tool | Fetches | Pinned by |
 | --- | --- | --- |
-| Nix | nixpkgs, Aeneas/Charon sources, the Rust nightly, Node, pnpm, Playwright's Chromium | `flake.lock` |
+| Nix | nixpkgs, Aeneas/Charon sources, the Rust nightly, Node, pnpm, Playwright's Chromium, Firefox and WebKit | `flake.lock` |
 | Cargo | crates from crates.io | `Cargo.lock` |
 | pnpm | packages from the npm registry | `web/pnpm-lock.yaml` |
 | elan | the Lean toolchain from GitHub releases | `proofs/lean-toolchain` |
@@ -111,7 +111,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just test` | Rust tests (including property tests) and Vitest | yes |
 | `just coverage` | Production Rust line coverage, and 100% line/branch coverage of the pure web modules | yes |
 | `just test-wasm` | Shared-core fixtures in a real browser WASM runtime | **not yet** |
-| `just e2e` | Playwright against a production build (desktop and emulated mobile Chromium) | yes |
+| `just e2e` | Playwright against a production build (desktop Chromium, Firefox and WebKit plus Pixel 7 emulation in Chromium) | yes |
 | `just gen` | Regenerate `schemas/` and `web/src/generated/` from `verimap-protocol` | yes |
 | `just extract` / `just translate` | Charon LLBC, then the Aeneas Lean model, for the kernel only | yes |
 | `just proofs` / `just audit` | `lake build`, then the theorem-axiom and placeholder audit and the proof-inventory check | yes |
@@ -125,6 +125,21 @@ Run inside `nix develop`. Run `just` to list recipes.
 
 `just verify` does not include `demo-lan`, `test-wasm`, or `bench` until
 those recipes exist.
+
+### Browser rendering
+
+`just e2e` runs all four projects against one production build. Nix supplies
+the browsers matched to Playwright and a virtual X display (Xvfb). Chromium
+uses headless SwiftShader for both desktop and Pixel 7 emulation. Firefox
+runs with a window inside Xvfb and WebGL explicitly enabled. Firefox and
+headless WebKit use Mesa software rendering via EGL. The Nix wrapper sets
+the graphics library paths only for this command.
+
+To isolate one engine after `just build`, run
+`cd web && verimap-xvfb pnpm exec playwright test --project=desktop-firefox`
+or substitute `desktop-webkit`. These tests exercise Cesium and input handling
+on Linux. Hardware GPU behavior and Safari on Apple devices still need
+separate device checks.
 
 ## Layout
 

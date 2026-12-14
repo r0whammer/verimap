@@ -29,7 +29,7 @@ offers wasm-bindgen-cli up to 0.2.104 and Playwright 1.54.
   changes and vice versa. It was locked at bootstrap to `643809054d65`
   (2026-08-02), the same nixpkgs commit Charon pins, so no extra nixpkgs
   generation was introduced. Versions it provides: Node 24.18.1, pnpm
-  10.34.5, Playwright driver 1.61.1 (Chromium only), wasm-bindgen-cli 0.2.126,
+  10.34.5, Playwright driver 1.61.1 (Chromium, Firefox and WebKit), wasm-bindgen-cli 0.2.126,
   elan 4.2.3, just 1.57.0, nixfmt 1.4.0.
 - Exact-match pairs, checked by `just toolchain-check` once the web client
   exists: `wasm-bindgen` crate ⇔ `wasm-bindgen-cli_0_2_126`;
