@@ -15,11 +15,23 @@ const fixture = JSON.parse(
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
+// Plays at 10× to 20 ticks short of `tick`, then at 1× so that polling
+// latency overshoots by a few ticks rather than tens.
 async function playUntil(page: Page, tick: number) {
-  await page.getByLabel('Playback speed').selectOption('10');
+  const speed = page.getByLabel('Playback speed');
+  await speed.selectOption('10');
   await button(page, 'Play').click();
+  const fast = Math.max(0, tick - 20);
+  await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(fast);
+  await speed.selectOption('1');
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
+}
+
+// All four demo paths meet at (0, -40 m) on tick 120, where map picks are
+// ambiguous. Tests that pick a track stop well before then.
+async function expectSeparated(page: Page) {
+  expect(await shownTick(page), 'demo paths converge at tick 120').toBeLessThan(90);
 }
 
 test('the simulated detector reveals a track that can be selected from the list or the map', async ({
@@ -30,6 +42,7 @@ test('the simulated detector reveals a track that can be selected from the list 
   await expect(page.getByRole('list', { name: 'Tracks' })).toHaveCount(0);
 
   await playUntil(page, 40);
+  await expectSeparated(page);
   const tracks = page.getByRole('list', { name: 'Tracks' });
   const track = tracks.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
@@ -119,7 +132,8 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   const seen = await watch(page);
   await openReady(page);
   await playUntil(page, 40);
-  const track = page.getByRole('button', { name: /Vehicle trk:1/ });
+  await expectSeparated(page);
+  const track = page.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
   await button(page, 'Add marker').click();
   await pressMap(page, info, 30, 20);
@@ -148,7 +162,7 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
 
   // Lists alone would still work even if the new renderer started empty.
   for (const [item, expected] of [
-    [track, 'Vehicle trk:1'],
+    [track, 'Vehicle trk:2'],
     [page.getByRole('button', { name: /Gate A/ }), 'Marker “Gate A”'],
   ] as const) {
     await item.click();
