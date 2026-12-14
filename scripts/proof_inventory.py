@@ -24,7 +24,8 @@ Subcommands:
 ``compare --base REF [--summary FILE]``
     Fail on regressions relative to a git revision (the PR base): a deleted or
     downgraded checked property, a dropped theorem or production symbol, a
-    changed theorem statement, a new assumption or axiom, or a new exemption,
+    changed theorem statement or specification definition, a new assumption or
+    axiom, or a new exemption,
     unless the working tree adds a matching ``[[review]]`` record. Writes a
     Markdown report (counts and changes by status) to ``--summary`` or
     ``$GITHUB_STEP_SUMMARY``.
@@ -56,6 +57,7 @@ LEDGER = "docs/verification.md"
 AUDIT_LEAN = "proofs/VeriMap/Audit.lean"
 FUNS = "proofs/VeriMap/Code/Funs.lean"
 KERNEL_SRC = "crates/verimap-kernel/src"
+SPEC_DIR = "proofs/VeriMap/Spec"
 CRATE = "verimap_kernel"
 
 STATUSES = ("not modeled", "model generated", "proof pending", "proof checked")
@@ -93,6 +95,7 @@ REVIEW_KINDS = {
     "assumption-changed": ("assumption",),
     "axiom-added": ("axiom",),
     "exempted": ("symbol",),
+    "spec-changed": ("file",),
 }
 REVIEW_KEYS = {
     "change",
@@ -104,6 +107,7 @@ REVIEW_KEYS = {
     "axiom",
     "follow_up",
     "replaced_by",
+    "file",
 }
 ISSUE_REF = re.compile(r"^#[0-9]+$")
 PROPERTY_ID = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
@@ -127,6 +131,7 @@ class Snapshot:
     funs: str
     audit_lean: str
     ledger: str | None  # None: skip the ledger check
+    spec: dict[str, str]  # repo-relative path under SPEC_DIR -> text
 
 
 def _toml(text: str, where: str) -> dict:
@@ -156,7 +161,12 @@ def load_dir(root: Path, with_ledger: bool = True) -> Snapshot:
         for p in sorted(src.rglob("*.rs"))
     }
     ledger_path = root / LEDGER
+    spec = {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted((root / SPEC_DIR).rglob("*.lean"))
+    }
     return Snapshot(
+        spec=spec,
         inventory=_toml(read(INVENTORY), INVENTORY),
         lock=_json(read(LOCK), LOCK),
         kernel=kernel,
@@ -191,7 +201,10 @@ def load_git(root: Path, ref: str) -> Snapshot | None:
     for path in sorted(listing.stdout.split()):
         if path.endswith(".rs"):
             kernel[path[len(KERNEL_SRC) + 1 :]] = show(path) or ""
+    listing = _git(root, "ls-tree", "-r", "--name-only", ref, "--", SPEC_DIR)
+    spec = {p: show(p) or "" for p in sorted(listing.stdout.split()) if p.endswith(".lean")}
     return Snapshot(
+        spec=spec,
         inventory=_toml(inv, f"{ref}:{INVENTORY}"),
         lock=_json(show(LOCK) or "{}", f"{ref}:{LOCK}"),
         kernel=kernel,
@@ -648,6 +661,14 @@ def compare(base: Snapshot, head: Snapshot) -> tuple[list[str], list[str]]:
             changes.append(f"axiom `{ax}` allowed")
             if not reviewed("axiom-added", axiom=ax):
                 errs.append(f"[axiom-added] Audit.lean now accepts axiom {ax} without review")
+
+    for path, text in base.spec.items():
+        if head.spec.get(path) != text:
+            what = "deleted" if path not in head.spec else "changed"
+            changes.append(f"specification `{path}` {what}")
+            if not reviewed("spec-changed", file=path):
+                errs.append(f"[spec-changed] {path} was {what}; its definitions give meaning to "
+                            "theorem statements, so add a `spec-changed` review record")
 
     b_ex = {e.get("symbol") for e in base.inventory.get("exempt", [])}
     for e in head.inventory.get("exempt", []):

@@ -219,12 +219,13 @@ last_checked = "see below"
 #   [[review]]
 #   change = "removed" | "downgraded" | "theorem-removed" | "symbol-removed"
 #          | "statement-changed" | "assumption-added" | "assumption-changed"
-#          | "axiom-added" | "exempted"
+#          | "axiom-added" | "exempted" | "spec-changed"
 #   property = "<id>"          # the affected property, where applicable
 #   theorem = "VeriMap...."    # for theorem-removed / statement-changed
 #   symbol = "verimap_kernel::..."  # for symbol-removed / exempted
 #   assumption = "<id>"        # for assumption-added / assumption-changed
 #   axiom = "<Lean name>"      # for axiom-added
+#   file = "proofs/VeriMap/Spec/X.lean"  # for spec-changed
 #   replaced_by = ["<id>"]     # optional: properties that take over
 #   follow_up = "#N"           # required for downgraded
 #   rationale = "what changed, why, and how the reviewer checked strength"

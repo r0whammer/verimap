@@ -142,6 +142,7 @@ the base do not count, and none may be deleted or edited):
 | A registered assumption is reworded | `assumption-changed` |
 | `Audit.lean` accepts a new axiom | `axiom-added` |
 | A public kernel function is newly exempted | `exempted` |
+| A file under `proofs/VeriMap/Spec/` is changed or deleted | `spec-changed`, with `file` |
 
 A new public kernel function needs a property in the same change: proof
 checked, or *not modeled*/*model generated*/*proof pending* with a rationale
@@ -183,8 +184,9 @@ checks:
    mentioned; it cannot check that the mention matters.
 3. **Specification definitions.** A change in `Spec/` (for example a bound
    constant or a predicate) changes the meaning of every theorem that uses it
-   while leaving their statement text unchanged. Review `Spec/` diffs as
-   statement changes of every dependent property.
+   while leaving their statement text unchanged, which is why it needs a
+   `spec-changed` record. Review it as a statement change of every
+   dependent property.
 4. **Assumptions and axioms.** A new assumption needs an approval note that
    says why it holds and where it is tested. A new axiom is a change to
    the trust boundary above and needs the same scrutiny as new
