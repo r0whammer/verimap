@@ -4,6 +4,8 @@
 
 mod archive;
 
+pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
+
 use verimap_domain::{
     Association, Authority, Changes, Command, CommandError, DomainError, Normalizer,
     ObservationEnvelope, ObservationError, SCENE_FRAME_ID, SourceId, SourceRegistration,

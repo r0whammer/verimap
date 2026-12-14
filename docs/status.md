@@ -114,7 +114,11 @@ off the local server.
 - **Portable sessions (M3, #16).** Export the live demo and import it in
   either replay mode from the Session panel. See docs/protocol.md for file
   limits and versioning. Tests cover archive parsing, continued simulation,
-  interrupted import and state hashes across a browser reload.
+  interrupted import and state hashes across a browser reload. The
+  4,096 track and marker limit applies only to files: a live session can
+  exceed it, and the Session panel shows the count and warns before export
+  stops working. Journals with surface chunk events cannot be exported yet
+  (typed refusal, no partial file).
 - **No automatic persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
@@ -222,7 +226,7 @@ the CI job summary, not a PR comment.
 ## M2 surface chunks
 
 Issue #1 adds chunk replacement and deletion, canonical encoding v2, and
-protocol 0.3. `just chunk-replay` compares native and WASM hashes after
+protocol 0.3 (now 0.4 with session files). `just chunk-replay` compares native and WASM hashes after
 creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c.
 
 ## Not started

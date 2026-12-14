@@ -59,6 +59,8 @@ const emptyScene: SceneUpdateDto = {
     live_sequence: '0',
     journal_events: '0',
     journal_limit: '200000',
+    archive_objects: '0',
+    archive_object_limit: '4096',
   },
   stats: { received: '0', accepted: '0', rejected: '0', duplicates: '0', late: '0' },
   entities: [],

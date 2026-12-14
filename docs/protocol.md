@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.3**.
+The messages between the UI thread and the core worker. Version **0.4**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.3)
+## Messages (0.4)
 
 Requests (UI → core):
 
@@ -75,7 +75,9 @@ it.
   text `ix,iy`. Unknown cells (`known: false`, height 0, occupancy 0) are
   not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
-  sequence, and the journal's size and bound.
+  sequence, the journal's size and bound, and the live session's track and
+  marker records (tombstones included) against the session file limit
+  (`archive_objects`, `archive_object_limit`).
 - `stats`: the live session's observation counts.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
@@ -107,7 +109,7 @@ deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.3 the only placement is
+saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 
@@ -224,3 +226,16 @@ The limit is 200,000 events and 4,096 total track and marker records including
 tombstones. Markers have one point and at most 128 UTF-8 label bytes. No
 variable geometry or file-specified queue sizes are supported. Failures
 discard staging and preserve the current session and review cursor.
+
+The live session does not enforce the 4,096-record limit: tracks and markers
+keep committing past it, and export then fails. Every scene update reports the
+count and the limit, and the Session panel shows them, warning once fewer than
+10 % remain and again when export is no longer possible.
+
+Demo v1 files do not hold surface chunks. A chunk is 1,024 cells and does not
+fit the 512-byte record bound, so supporting it needs a new record layout and
+format version. Export of a journal with a `ChunkReplaced` or `ChunkDeleted`
+event fails with `rejected` ("Demo v1 session files cannot hold surface chunk
+edits") before any file is produced, and the importer has no chunk record, so a
+file cannot introduce one. The UI has no chunk command yet, so a live demo
+session never contains such events today.

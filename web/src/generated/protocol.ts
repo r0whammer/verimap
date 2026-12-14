@@ -438,6 +438,8 @@ export interface IngestStatsDto {
  * via the `definition` "TimelineDto".
  */
 export interface TimelineDto {
+  archive_object_limit: U64String;
+  archive_objects: U64String;
   journal_events: U64String;
   journal_limit: U64String;
   live_sequence: U64String;
@@ -612,4 +614,4 @@ export interface PointMDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 3 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 4 };

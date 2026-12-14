@@ -214,6 +214,9 @@ test('session file restores both replay sources and rejects an interrupted trans
   const hash = page.getByTestId('state-hash');
   await button(page, 'Compute state hash').click();
   const original = await hash.innerText();
+  await expect(page.getByTestId('export-capacity')).toContainText(
+    'of 4096 tracks and markers, including deleted',
+  );
   const download = page.waitForEvent('download');
   await button(page, 'Export live session').click();
   const bytes = readFileSync(await (await download).path());

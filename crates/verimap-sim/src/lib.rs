@@ -17,7 +17,7 @@ mod session;
 mod truth;
 
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
-pub use session::{Advanced, IngestStats, LocalSession};
+pub use session::{ARCHIVE_OBJECT_LIMIT, Advanced, ArchiveError, IngestStats, LocalSession};
 use verimap_domain::{
     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SiteFrame, SiteId,
 };

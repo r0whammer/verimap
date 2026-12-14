@@ -244,14 +244,14 @@ fn handle_negotiated(
         UiRequest::ExportSession {} => Ok(CoreEvent::SessionExport {
             archive: live
                 .export_demo()
-                .map_err(|e| RequestError::new(ErrorCode::Rejected, e))?,
+                .map_err(|e| RequestError::new(ErrorCode::Rejected, e.to_string()))?,
         }),
         UiRequest::ImportSession {
             archive,
             observations,
         } => {
             let staged = LocalSession::import_demo(&archive, observations)
-                .map_err(|e| RequestError::new(ErrorCode::Rejected, e))?;
+                .map_err(|e| RequestError::new(ErrorCode::Rejected, e.to_string()))?;
             let update = full_update(&staged, None);
             *live = staged;
             *review = None;
@@ -346,6 +346,8 @@ fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
         live_sequence: authority.store().last_sequence().into(),
         journal_events: n(authority.journal().len()),
         journal_limit: n(authority.journal_limit()),
+        archive_objects: n(live.archive_objects()),
+        archive_object_limit: n(verimap_sim::ARCHIVE_OBJECT_LIMIT),
     }
 }
 
@@ -750,6 +752,12 @@ mod tests {
         }));
         assert!(u.replace);
         assert_eq!(u.timeline.mode, ViewModeDto::Live);
+        assert_eq!(u.timeline.archive_object_limit.0, 4096);
+        let objects = s.live.as_ref().unwrap().archive_objects();
+        assert_eq!(
+            u.timeline.archive_objects.0,
+            u64::try_from(objects).unwrap()
+        );
         assert_eq!(state_hash(&mut s), live);
     }
 

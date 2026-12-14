@@ -12,10 +12,43 @@ use verimap_domain::{
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RECORD: usize = 512;
-const MAX_OBJECTS: usize = 4096;
-const INVALID: &str = "Invalid or incomplete demo session";
-const LIMIT: &str = "Session exceeds the file, journal or object limit";
-type ResultOf<T> = Result<T, &'static str>;
+/// Track and marker records, including tombstones, that a demo session file
+/// can hold. A live session may grow past it; it then cannot be exported.
+pub const ARCHIVE_OBJECT_LIMIT: usize = 4096;
+const MAX_OBJECTS: usize = ARCHIVE_OBJECT_LIMIT;
+const INVALID: ArchiveError = ArchiveError::Invalid;
+const LIMIT: ArchiveError = ArchiveError::Limit;
+type ResultOf<T> = Result<T, ArchiveError>;
+
+/// Why a demo session was not exported or imported. Nothing changes on failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveError {
+    /// Malformed, inconsistent, or not the pinned demo.
+    Invalid,
+    /// Over the file, record, journal, or object bound.
+    Limit,
+    /// The manifest is unsupported or the integrity digest does not match.
+    Manifest,
+    /// The journal holds surface chunk events, which demo v1 files cannot hold.
+    SurfaceChunks,
+}
+
+impl core::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "Invalid or incomplete demo session",
+            Self::Limit => "Session exceeds the file, journal or object limit",
+            Self::Manifest => "Unsupported session manifest or integrity check failed",
+            Self::SurfaceChunks => "Demo v1 session files cannot hold surface chunk edits",
+        })
+    }
+}
+
+impl std::error::Error for ArchiveError {}
+
+fn object_records(store: &verimap_domain::SceneStore) -> usize {
+    store.entity_record_count() + store.annotation_record_count()
+}
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 enum Record {
@@ -78,6 +111,9 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
             a.position().y_mm(),
         ),
         EventPayload::AnnotationDeleted { id: marker } => Record::Delete(id(marker)),
+        EventPayload::ChunkReplaced { .. } | EventPayload::ChunkDeleted { .. } => {
+            return Err(ArchiveError::SurfaceChunks);
+        }
     })
 }
 
@@ -107,14 +143,19 @@ fn parse(line: &str) -> ResultOf<Record> {
 }
 
 impl LocalSession {
+    /// Track and marker records, including tombstones, counted against
+    /// [`ARCHIVE_OBJECT_LIMIT`].
+    pub fn archive_objects(&self) -> usize {
+        object_records(self.authority.store())
+    }
+
     /// Exports the complete live demo. Regenerate even late deliveries
     /// from the pinned deterministic source, independently of track decisions.
     pub fn export_demo(&self) -> ResultOf<String> {
         if self.seed != DEMO_SEED {
             return Err(INVALID);
         }
-        let store = self.authority.store();
-        if store.entity_record_count() + store.annotation_record_count() > MAX_OBJECTS {
+        if self.archive_objects() > MAX_OBJECTS {
             return Err(LIMIT);
         }
         let mut sim = Simulator::new(self.seed);
@@ -138,7 +179,7 @@ impl LocalSession {
         }
         let (header, body) = file.split_once('\n').ok_or(INVALID)?;
         if header != manifest(body) || (!body.is_empty() && !body.ends_with('\n')) {
-            return Err("Unsupported session manifest or integrity check failed");
+            return Err(ArchiveError::Manifest);
         }
         Self::replay_body(body, observations, Authority::DEFAULT_JOURNAL_LIMIT)
     }
@@ -212,7 +253,7 @@ impl LocalSession {
         let store = self.authority.store();
         let id = |s: &str| ObjectId::parse("id", s).map_err(|_| INVALID);
         let check_capacity = || {
-            if store.entity_record_count() + store.annotation_record_count() >= MAX_OBJECTS {
+            if object_records(store) >= MAX_OBJECTS {
                 Err(LIMIT)
             } else {
                 Ok(())
@@ -392,6 +433,37 @@ mod tests {
     }
 
     #[test]
+    fn surface_chunks_are_refused_without_a_partial_file() {
+        use verimap_domain::{CELL_COUNT, Cell, ChunkId, SCENE_FRAME, SurfaceChunk};
+        let mut s = demo();
+        s.advance(5).ok().unwrap();
+        let id = ChunkId::new(0, 0).unwrap();
+        let chunk = SurfaceChunk::from_cells(id, SCENE_FRAME, &[Cell::unknown(); CELL_COUNT]);
+        s.submit(Command::ReplaceChunk {
+            chunk: chunk.unwrap(),
+        })
+        .unwrap();
+        assert_eq!(s.export_demo(), Err(ArchiveError::SurfaceChunks));
+        let deleted = Command::DeleteChunk {
+            id,
+            base_revision: s.authority.store().last_sequence(),
+        };
+        s.submit(deleted).unwrap();
+        let last = s.authority.journal().last().unwrap();
+        assert_eq!(record(last), Err(ArchiveError::SurfaceChunks));
+        for e in [
+            INVALID,
+            LIMIT,
+            ArchiveError::Manifest,
+            ArchiveError::SurfaceChunks,
+        ] {
+            assert!(!e.to_string().is_empty());
+        }
+        let message = ArchiveError::SurfaceChunks.to_string();
+        assert!(message.contains("surface chunk"), "{message}");
+    }
+
+    #[test]
     fn capacity_includes_tombstones_and_new_tracks() {
         let mut s = demo();
         for _ in 0..MAX_OBJECTS {
@@ -410,6 +482,7 @@ mod tests {
         let combined = file(&format!("{body}{}", source.split_once('\n').unwrap().1));
         assert!(LocalSession::import_demo(&combined, true).is_err());
         s.submit(marker("B")).unwrap();
+        assert_eq!(s.archive_objects(), ARCHIVE_OBJECT_LIMIT + 1);
         assert_eq!(s.export_demo().unwrap_err(), LIMIT);
         let mut full = "x".repeat(MAX_BYTES);
         assert_eq!(append(&mut full, Record::Clock(1)), Err(LIMIT));

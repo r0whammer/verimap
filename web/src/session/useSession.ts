@@ -13,6 +13,7 @@ import type {
 } from '../generated/protocol.ts';
 import { applyUpdate, type SceneSnapshot } from '../scene/model.ts';
 import { CoreBridge, type CoreAnswer, type CoreStatus } from '../worker/bridge.ts';
+import { readSessionFile } from './transfer.ts';
 
 export const SPEEDS = [1, 2, 5, 10] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -298,25 +299,26 @@ export function useSession(): Session {
     },
     importSession: async (file, observations) => {
       if (transfer.current) return false;
-      if (file.size > 32 * 1024 * 1024) {
-        setNotice('Session exceeds the 32 MiB limit');
-        return false;
-      }
       transfer.current = true;
       setTransferring(true);
       setPlaying(false);
       queue.current = [];
       try {
-        const archive = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-          await file.arrayBuffer(),
-        );
-        const answer = await mutate({ type: 'import_session', archive, observations });
+        const read = await readSessionFile(file);
+        if (!read.ok) {
+          setNotice(read.message);
+          return false;
+        }
+        // The bridge never rejects: a refused or failed import arrives as an
+        // error answer, which `send` reports with its own code and message.
+        const answer = await mutate({
+          type: 'import_session',
+          archive: read.archive,
+          observations,
+        });
         if (answer.type !== 'scene') return false;
         setStateHash(null);
         return true;
-      } catch {
-        setNotice('Cannot read this session as UTF-8');
-        return false;
       } finally {
         transfer.current = false;
         setTransferring(false);

@@ -280,6 +280,12 @@ pub struct TimelineDto {
     pub journal_events: U64String,
     /// Configured journal bound, in events.
     pub journal_limit: U64String,
+    /// Live track and marker records, including tombstones, that an
+    /// exported session file must hold.
+    pub archive_objects: U64String,
+    /// Most such records a session file can hold. A live session may grow
+    /// past it, and can then no longer be exported.
+    pub archive_object_limit: U64String,
 }
 
 /// Observation counts since the session started.
