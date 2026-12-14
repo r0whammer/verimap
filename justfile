@@ -95,7 +95,7 @@ build: web-install wasm
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build
-    cd web && pnpm run e2e
+    cd web && verimap-xvfb pnpm run e2e
 
 # Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)
 toolchain-check: _nix
