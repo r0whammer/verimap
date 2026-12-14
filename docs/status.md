@@ -186,8 +186,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
-(99.72%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2296/2302 lines
+(99.74%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
