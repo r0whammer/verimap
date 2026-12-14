@@ -231,3 +231,42 @@ On 2026-10-25 the audit was shown to reject a planted `sorry`
 (`sorryAx`) and a planted `native_decide` (its auxiliary axiom) through
 check 3 alone. Note that `lake build` accepts a `sorry` with only a warning,
 so the audit is a required step.
+
+## Property and mutation checks
+
+Run `just rust-test` in the development shell. Copy the printed seed into
+`PROPTEST_RNG_SEED=42 just rust-test` to reproduce a run (replace 42).
+The PR job uses the GitHub run ID. Proptest shrinks failures and records
+the failing seed with the minimized input in a comment. Download the
+`proptest-regressions` artifact on failure, restore the files under
+`crates/` at their original paths, and commit them with the fix. Keep
+the strategy stable or promote the minimized example to a named test
+when changing generators. Proptest replays saved cases before fresh ones.
+
+The marker model runs 64 histories of up to 39 attempted events. It checks
+each prefix against an independent revision counter and v1 byte layout,
+including rejected epochs, stale sequences, gaps, invalid positions and
+wrong ticks. The protocol test checks 128 canonical decimal JSON round
+trips and rejects noncanonical alternatives. These are sampled checks.
+
+Run `just mutations` for the PR gate. Both the Rust tests and this gate
+run in `just verify`. Budget five minutes for the bounded checks after
+dependency download. The dedicated CI job has a 15-minute limit and the
+runner limits each Cargo invocation to three minutes. Every Monday at
+04:17 UTC and on manual dispatch, CI runs the broader suite, also
+available with `python3 scripts/mutations.py --broad`.
+
+At c489732 the kernel tests caught **16/16** boundary and equality
+mutants and **29/29** including reversed inequalities. Zero survived.
+For example, changing the confidence upper bound from `<=` to `<`
+incorrectly rejects 10,000 basis points and fails the guard tests.
+No equivalent mutants are excluded. Any future exclusion needs a
+reviewed argument showing identical behavior for every reachable input.
+
+The threshold is 100% on every PR across all space-delimited comparisons
+in the kernel's single Rust source file, including changed comparisons.
+The runner requires at least 16 cases and reports each location and
+survivor. Review the inventory when splitting the file or changing guard
+syntax. This score covers those operators only. Each run starts with
+passing tests in a temporary workspace and changes one operator at a
+time. Build failures and timeouts fail the job without earning credit.
