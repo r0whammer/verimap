@@ -1,0 +1,3 @@
+description = "lean symbols must be the generated definitions of the production symbols"
+mode = "check"
+expect = ["lean-mismatch", "symbol-unproved", "theorem-unrelated"]

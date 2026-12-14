@@ -152,11 +152,26 @@ in the session handshake; they are listed with reasons in
 production line is uncovered or if an allowlisted line becomes covered.
 The pure web modules (`format`, scene `model`, worker `bridge`, freshness
 labels) are at **100% line and branch** coverage (V8). React and Cesium
-components stay with the Playwright suite. `just audit` also checks that
-every public kernel function is named in
-[verification.md](verification.md): 11 functions, 10 distinct names, all
-named. The kernel source did not change, so the previously checked proofs
-still apply.
+components stay with the Playwright suite.
+
+## Proof inventory and regression gate (issue #41)
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Machine-readable inventory: stable property IDs, production and generated symbols, theorems, assumptions, status, review log | done | `proofs/inventory.toml`; the [verification.md](verification.md) table is rendered from it |
+| Theorem snapshot from the compiled proofs (statement, axioms, generated constants) | done | `proofs/VeriMap/Audit.lean` → `proofs/theorems.json`; `just audit` fails if stale |
+| Consistency check: every public kernel function covered, symbols match `Code/Funs.lean`, theorems audited and about the generated symbols | done | `just audit` (`scripts/proof_inventory.py check`) |
+| Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
+| Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
+| Accessor theorems (row 1e), so all 11 public kernel functions have a checked property | done, proof checked | `Properties/Guards.lean` |
+| Row 6, invalid update has no effect | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+
+Limits: the gate checks that a changed statement was declared and that a
+theorem mentions the generated symbol, not that the new statement is as
+strong; that is a reviewer step
+([Reviewing a proof change](verification.md#reviewing-a-proof-change)).
+`Spec/` changes are flagged per file, not per definition. The report is in
+the CI job summary, not a PR comment.
 
 ## Not started
 

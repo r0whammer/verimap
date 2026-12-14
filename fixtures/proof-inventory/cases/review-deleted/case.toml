@@ -1,0 +1,3 @@
+description = "the review log is append-only"
+mode = "compare"
+expect = ["review-deleted"]

@@ -1,0 +1,3 @@
+description = "a downgrade with a new review and follow-up passes"
+mode = "compare"
+expect = []
