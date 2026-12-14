@@ -68,10 +68,12 @@ it.
 
 - `replace: true`: the lists are the complete view, and the UI discards
   everything else (`ready`, `review`, `go_live`).
-- `replace: false`: upserts (`entities`, `annotations`) and removals
-  (`removed_entities`, `removed_annotations`) by ID. They cover every object
-  the request created, changed, or deleted, and every track whose freshness
-  changed because the clock moved.
+- `replace: false`: upserts (`entities`, `annotations`, `chunks`) and removals
+  (`removed_entities`, `removed_annotations`, `removed_chunks`) by ID. They
+  cover every object the request created, changed, or deleted, and every
+  track whose freshness changed because the clock moved. A chunk id is the
+  text `ix,iy`. Unknown cells (`known: false`, height 0, occupancy 0) are
+  not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
   sequence, and the journal's size and bound.
 - `stats`: the live session's observation counts.
