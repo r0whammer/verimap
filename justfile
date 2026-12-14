@@ -47,11 +47,19 @@ test: web-install
     just rust-test
     cd web && pnpm run test
 
-# Line coverage of production Rust, and line/branch coverage of the pure web
-# modules. Fails if a production line is uncovered and not listed in
-# scripts/coverage-allowlist.txt, or if web coverage drops below 100%.
+# Rust and pure-web coverage, unit tests and combined (docs/coverage.md).
+# Fails on an uncovered production line that is not allowlisted, new code
+# not covered by unit tests, an omitted file, a stale or unexplained entry in
+# scripts/coverage-scope.json, or pure web code below 100% lines/branches.
+# COVERAGE_BASE=<rev> sets the comparison base (default: origin/main).
 coverage: web-install
-    scripts/coverage.sh
+    bash scripts/coverage.sh
+
+# Compare scripts/coverage-scope.json with the base revision. Expanded
+# exclusions fail unless VERIMAP_COVERAGE_SCOPE_APPROVED=1 (in CI: the
+# coverage-scope-approved PR label).
+coverage-scope:
+    python3 scripts/coverage_gate.py scope
 
 # Install web dependencies exactly as locked (pnpm-lock.yaml)
 web-install:
@@ -140,7 +148,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test mutations coverage proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check fmt-check lint test mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

@@ -4,6 +4,8 @@
 /proofs/.lake/
 /proofs/build/
 node_modules/
+__pycache__/
+*.profraw
 /web/dist/
 /web/public/cesium/
 /web/src/wasm/

@@ -1,0 +1,7 @@
+{
+  "description": "Unchanged scope, every production line and branch covered: the gate and the scope check pass.",
+  "runs": [
+    { "args": ["gate"], "exit": 0, "contains": ["coverage: gate passed", "production Rust 3/3 lines"] },
+    { "args": ["scope"], "exit": 0, "contains": ["coverage: scope passed"] }
+  ]
+}
