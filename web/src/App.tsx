@@ -218,6 +218,19 @@ export function App() {
             disabled={controlsDisabled}
             editable={editable}
             placing={placing !== null}
+            undoLabel={
+              !busy && session.undoTarget
+                ? session.undoTarget.deleted
+                  ? 'Undo delete as copy'
+                  : 'Undo'
+                : null
+            }
+            onUndo={() => {
+              void run(async () => {
+                const id = await session.undo();
+                if (id !== null) setSelection({ kind: 'annotation', id });
+              });
+            }}
             onMode={requestMode}
             onHome={() => map?.fitSite()}
             onNorthUp={() => map?.northUp()}

@@ -45,6 +45,13 @@ pub enum Command {
         /// Revision the operator saw.
         base_revision: u64,
     },
+    /// Compensate one annotation revision, leaving all other objects intact.
+    UndoAnnotation {
+        /// Original annotation ID.
+        id: ObjectId,
+        /// Sequence of the edit to compensate.
+        base_revision: u64,
+    },
     /// Place a new marker; the authority allocates its ID.
     AddMarker {
         /// Display label.
@@ -154,6 +161,9 @@ impl From<DomainError> for CommandError {
 pub struct Authority {
     store: SceneStore,
     journal: Vec<CommittedEvent>,
+    // A restored copy cannot change its source tombstone. Consume each
+    // deletion once, only after the compensating put commits.
+    restored: std::collections::BTreeSet<u64>,
     journal_limit: usize,
 }
 
@@ -171,6 +181,7 @@ impl Authority {
         Self {
             store: SceneStore::new(site, epoch),
             journal: Vec::new(),
+            restored: Default::default(),
             journal_limit,
         }
     }
@@ -202,7 +213,60 @@ impl Authority {
             .map_err(|_| CommandError::SequenceExhausted)?;
         let store = &self.store;
         let tick = store.tick();
+        let mut restored = None;
         let (tick, provenance, payload) = match command {
+            Command::UndoAnnotation { id, base_revision } => {
+                let slot = store.annotation_slot(&id);
+                let deleted = match slot {
+                    Slot::Deleted { revision } => {
+                        if revision != base_revision {
+                            return Err(CommandError::PreconditionFailed {
+                                id,
+                                base_revision,
+                                current: revision,
+                            });
+                        }
+                        if self.restored.contains(&revision) {
+                            return Err(CommandError::NothingToChange);
+                        }
+                        true
+                    }
+                    _ => {
+                        check_base(&id, slot, base_revision)?;
+                        false
+                    }
+                };
+                // Every put contains the complete validated annotation. Skip
+                // the target revision and unrelated events, including sensors.
+                let previous = self
+                    .journal
+                    .iter()
+                    .rev()
+                    .find_map(|event| match &event.payload {
+                        EventPayload::AnnotationPut { annotation }
+                            if event.sequence < base_revision && annotation.id() == &id =>
+                        {
+                            Some(annotation.clone())
+                        }
+                        _ => None,
+                    });
+                let payload = match previous {
+                    Some(mut annotation) => {
+                        if deleted {
+                            let fresh = allocate(
+                                OPERATOR_NAMESPACE,
+                                store.annotation_record_count(),
+                                |id| store.annotation_slot(id),
+                            )?;
+                            annotation = annotation.with_id(fresh);
+                            restored = Some(base_revision);
+                        }
+                        EventPayload::AnnotationPut { annotation }
+                    }
+                    None => EventPayload::AnnotationDeleted { id },
+                };
+                (tick, Provenance::Operator, payload)
+            }
             Command::AdvanceClock { to_tick } => (
                 to_tick,
                 Provenance::Clock,
@@ -294,6 +358,9 @@ impl Authority {
             payload,
         };
         let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
+        if let Some(revision) = restored {
+            self.restored.insert(revision);
+        }
         self.journal.push(event);
         Ok(changes)
     }

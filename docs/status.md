@@ -119,7 +119,11 @@ off the local server.
   height), then projected to the scene frame. The z = 0 plane is tangent at
   the anchor, so the two differ by up to about 2 mm at the site corners.
   There is no surface picking yet.
-- **No undo.** Removing a track is permanent for that ID, and later
+- **Single-level annotation undo.** In live mode, Undo compensates the last
+  successful annotation change. It appends a revision-checked put or deletion.
+  Undo delete as copy allocates a fresh ID and preserves the original tombstone.
+  Sensor and clock events leave the undo target intact. See the domain scene,
+  WASM session and browser marker tests. Removing a track is permanent for that ID, and later
   detections of the object start a new track (tested in
   `crates/verimap-sim/tests/replay.rs`). Lines, polygons, and surface
   edits are not implemented (M2).
