@@ -113,7 +113,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just test` | Rust tests (including property tests) and Vitest | yes |
 | `just coverage` | Rust and pure-web coverage, unit tests vs combined; new code must be unit-tested, pure web code stays at 100% lines/branches ([docs/coverage.md](docs/coverage.md)) | yes |
 | `just coverage-scope` | Compare coverage exclusions, filters, and allowlist with the base; expansions need review | yes |
-| `just test-wasm` | Shared-core fixtures in a real browser WASM runtime | **not yet** |
+| `just test-wasm` | Check live and replayed WASM state against every native fixture checkpoint in headless Chromium | yes |
 | `just e2e` | Playwright against a production build (desktop Chromium, Firefox and WebKit plus Pixel 7 emulation in Chromium) | yes |
 | `just gen` | Regenerate `schemas/` and `web/src/generated/` from `verimap-protocol` | yes |
 | `just extract` / `just translate` | Charon LLBC, then the Aeneas Lean model, for the kernel only | yes |
@@ -126,7 +126,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just bench` | Reference scenario with machine-readable measurements | **not yet** |
 | `just verify` | Every available check above, including coverage, plus `e2e` | yes |
 
-`just verify` does not include `demo-lan`, `test-wasm`, or `bench` until
+`just verify` does not include `demo-lan` or `bench` until
 those recipes exist.
 
 ### Browser rendering

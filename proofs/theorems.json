@@ -197,6 +197,19 @@
       "module": "VeriMap.Properties.Revisions",
       "statement": "↑VeriMap.SEQUENCE_MAX = Aeneas.Std.U64.max"
     },
+    "VeriMap.advance_clock_spec": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ClockUpdate",
+        "VeriMap.advance_clock"
+      ],
+      "module": "VeriMap.Properties.Clock",
+      "statement": "∀ (current requested timestamp : Aeneas.Std.U64),\n  Aeneas.Std.WP.spec (VeriMap.advance_clock current requested timestamp) fun r =>\n    match r with\n    | VeriMap.ClockUpdate.NotAdvanced tick => tick = current ∧ requested ≤ current\n    | VeriMap.ClockUpdate.WrongTime tick => tick = current ∧ current < requested ∧ timestamp ≠ requested\n    | VeriMap.ClockUpdate.Advanced tick => tick = requested ∧ current < requested ∧ timestamp = requested"
+    },
     "VeriMap.base_revision_matches_spec": {
       "axioms": [
         "Classical.choice",

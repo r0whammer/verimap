@@ -138,6 +138,28 @@ pub fn next_sequence(last: u64) -> Result<u64, KernelError> {
     }
 }
 
+/// Clock update outcome. Each variant carries the resulting clock tick.
+#[derive(Clone, Copy)]
+pub enum ClockUpdate {
+    /// The clock moved to the requested tick.
+    Advanced(u64),
+    /// The requested tick was not later than the current tick.
+    NotAdvanced(u64),
+    /// The event timestamp disagreed with the requested tick.
+    WrongTime(u64),
+}
+
+/// Validate before advancing, preserving the current tick on either rejection.
+pub fn advance_clock(current: u64, requested: u64, timestamp: u64) -> ClockUpdate {
+    if requested <= current {
+        ClockUpdate::NotAdvanced(current)
+    } else if timestamp != requested {
+        ClockUpdate::WrongTime(current)
+    } else {
+        ClockUpdate::Advanced(requested)
+    }
+}
+
 /// What the reducer knows about one object ID within a scene epoch.
 ///
 /// A revision is the authority sequence of the committed event that last
