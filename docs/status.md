@@ -186,7 +186,7 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2279/2285 lines
+sources, not `#[cfg(test)]` modules or `tests/`) is **2296/2302 lines
 (99.74%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
@@ -215,21 +215,18 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
-## M2 surface chunks
+## M2 — Actual map changes (in progress)
 
-Issue #1 adds chunk replacement and deletion, canonical encoding v2, and
-protocol 0.3. `just chunk-replay` compares native and WASM hashes after
-creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c.
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
+| Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
+| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
 
-## M2 pose source
-
-Simulator version 2 reports the known platform path with noise, gaps and
-delivery delay. The pose adapter and detector share a lifecycle interface
-and observation normalizer. The session retains the latest 128 accepted
-poses in delivery order. Poses leave the scene journal and replay hashes
-unchanged. The simulator assumes known motion and performs no SLAM.
+Camera/LiDAR sources, surface rendering, and the rest of M2 are not
+started. Issues #4–#13.
 
 ## Not started
 
-Remaining M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
-recipes: `just demo-lan`, `just test-wasm`, `just bench`.
+M3 resilient demo, M4 gateway, M5 real data. Unavailable
+recipes: `just demo-lan`, `just bench`.
