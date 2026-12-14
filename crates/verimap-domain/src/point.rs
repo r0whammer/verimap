@@ -120,6 +120,11 @@ mod tests {
             metres_to_mm("v", 1e300),
             Err(DomainError::CoordinateOutOfRange { field: "v" })
         );
+        // Below the range: the lower-bound comparison is the one that fails.
+        assert_eq!(
+            metres_to_mm("v", -100_000.000_6),
+            Err(DomainError::CoordinateOutOfRange { field: "v" })
+        );
         for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 metres_to_mm("v", v),

@@ -84,6 +84,8 @@
               pkgs.just
               pkgs.watchexec
               pkgs.jq
+              # scripts/coverage_gate.py (standard library only).
+              pkgs.python3
               pkgs.nixfmt
               pkgs.pkg-config
             ];
