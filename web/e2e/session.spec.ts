@@ -15,18 +15,13 @@ const fixture = JSON.parse(
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-// Plays at 10× to 100 ticks short of `tick`, then at 1×: under software
-// rendering, polling at 10× has overshot by about 90 ticks, at 1× by about
-// ten. Leaves the speed at 10× for later playback.
-async function playUntil(page: Page, tick: number) {
+// Plays until `tick`, then pauses and leaves the speed at 10×. Under
+// software rendering, polling latency at 10× has overshot by about 90 ticks;
+// tests that need to stop near `tick` pass `precise` to play at 1×.
+async function playUntil(page: Page, tick: number, precise = false) {
   const speed = page.getByLabel('Playback speed');
-  const fast = tick - 100;
-  await speed.selectOption(fast > 0 ? '10' : '1');
+  await speed.selectOption(precise ? '1' : '10');
   await button(page, 'Play').click();
-  if (fast > 0) {
-    await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(fast);
-    await speed.selectOption('1');
-  }
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
   await speed.selectOption('10');
@@ -45,7 +40,7 @@ test('the simulated detector reveals a track that can be selected from the list 
   await openReady(page);
   await expect(page.getByRole('list', { name: 'Tracks' })).toHaveCount(0);
 
-  await playUntil(page, 40);
+  await playUntil(page, 40, true);
   await expectSeparated(page);
   const tracks = page.getByRole('list', { name: 'Tracks' });
   const track = tracks.getByRole('button', { name: /Vehicle trk:2/ });
@@ -135,7 +130,7 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   test.slow(); // Two Cesium startups with software rendering.
   const seen = await watch(page);
   await openReady(page);
-  await playUntil(page, 40);
+  await playUntil(page, 40, true);
   await expectSeparated(page);
   const track = page.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
