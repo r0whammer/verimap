@@ -66,7 +66,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.3: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.4: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
@@ -228,7 +228,9 @@ a 320 px focal length and centred principal point. The single vehicle
 detector reports a 16 by 8 px box and optional axial depth. The resolver
 also accepts a known horizontal surface. The demo supplies no surface,
 so depth dropouts stay unresolved. Only resolved reports enter the scene
-normalizer and tracker. The ingest counters count those proposals.
+normalizer and tracker. The ingest counters count every delivered
+report: `received` is the sum of accepted, duplicate, late, rejected and
+`unresolved` (image-only reports with no 3D fix).
 
 The session retains image-only reports separately from the event journal,
 bounded by the clock event limit. A matching camera, session and local

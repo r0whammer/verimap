@@ -45,7 +45,8 @@
       "web/src/format.ts",
       "web/src/scene/model.ts",
       "web/src/worker/bridge.ts",
-      "web/src/components/labels.ts"
+      "web/src/components/labels.ts",
+    "web/src/session/entityDetail.ts"
     ],
     "exclude": [
       {

@@ -169,6 +169,60 @@ mod tests {
     }
 
     #[test]
+    fn reject_inverted_box_infinite_focus_and_excess_confidence() {
+        let mut image = sample();
+        image.bounds = [0., 2., 1., 1.];
+        assert_eq!(image.resolve(None, None), Err(CameraError::InvalidImage));
+        let mut image = sample();
+        image.calibration.focal_px = f64::INFINITY;
+        assert_eq!(image.resolve(None, None), Err(CameraError::InvalidImage));
+        let mut image = sample();
+        image.confidence_bp = 10_001;
+        assert_eq!(image.resolve(None, None), Err(CameraError::InvalidImage));
+        image.confidence_bp = 10_000;
+        assert_eq!(image.resolve(None, None), Ok(None));
+    }
+
+    #[test]
+    fn surface_intersection_rejects_bad_planes_and_overflowing_rays() {
+        let pose = Some(RigidTransform::identity());
+        let mut image = sample();
+        image.depth_m = None;
+        for z in [f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                image.resolve(pose, Some(z)),
+                Err(CameraError::InvalidGeometry)
+            );
+        }
+        // A positive subnormal focal length is accepted, but the ray it
+        // gives is not finite.
+        image.calibration.focal_px = 1e-320;
+        assert_eq!(
+            image.resolve(pose, Some(10.)),
+            Err(CameraError::InvalidGeometry)
+        );
+    }
+
+    #[test]
+    fn a_ray_parallel_to_the_surface_has_no_fix() {
+        let mut image = sample();
+        image.depth_m = None;
+        // Centred box, so the ray is the optical axis.
+        image.bounds = [45., 35., 55., 45.];
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let level = verimap_geometry::Quaternion::from_xyzw(half, 0., 0., half)
+            .and_then(|q| RigidTransform::from_parts(q, [0., 0., 5.]))
+            .ok();
+        assert!(level.is_some());
+        assert_eq!(image.resolve(level, Some(0.)), Ok(None));
+        // Looking straight down from 5 m meets z = 0 at the nadir.
+        let down = verimap_geometry::Quaternion::from_xyzw(1., 0., 0., 0.)
+            .and_then(|q| RigidTransform::from_parts(q, [0., 0., 5.]))
+            .ok();
+        assert_eq!(image.resolve(down, Some(0.)), Ok(Some([0., 0., 0.])));
+    }
+
+    #[test]
     fn local_numbers_are_scoped_to_camera_and_session() {
         let a = sample().track;
         assert_ne!(

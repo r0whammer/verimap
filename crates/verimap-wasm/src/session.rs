@@ -354,6 +354,7 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
     IngestStatsDto {
         received: s.received.into(),
+        unresolved: s.unresolved.into(),
         accepted: s.accepted.into(),
         rejected: s.rejected.into(),
         duplicates: s.duplicates.into(),
@@ -664,7 +665,17 @@ mod tests {
     #[test]
     fn unresolved_history_respects_delivery_without_changing_the_fix() {
         let mut s = ready();
-        update(send(&mut s, r#"{"type":"advance","ticks":40}"#));
+        let stats = update(send(&mut s, r#"{"type":"advance","ticks":40}"#)).stats;
+        // Image-only reports are counted as received, not dropped.
+        assert!(stats.unresolved.0 > 0);
+        assert_eq!(
+            stats.received.0,
+            stats.accepted.0
+                + stats.duplicates.0
+                + stats.late.0
+                + stats.rejected.0
+                + stats.unresolved.0
+        );
         let CoreEvent::EntityDetail { detail } =
             send(&mut s, r#"{"type":"inspect_entity","id":"trk:1"}"#)
         else {

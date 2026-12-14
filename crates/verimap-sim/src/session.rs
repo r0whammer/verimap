@@ -29,8 +29,11 @@ use crate::sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
 /// What happened to the observations this session received.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IngestStats {
-    /// Observations delivered by sources.
+    /// Observations delivered by sources, resolved or not. Equals the sum
+    /// of the other counters.
     pub received: u64,
+    /// Image-only reports without a 3D fix; kept in history, not in state.
+    pub unresolved: u64,
     /// Turned into committed track events.
     pub accepted: u64,
     /// Rejected by normalization (invalid, unknown frame, ...).
@@ -168,6 +171,8 @@ impl LocalSession {
                 }
                 changes.merge(committed);
             } else {
+                self.stats.received += 1;
+                self.stats.unresolved += 1;
                 let entity = self
                     .binding
                     .as_ref()
@@ -288,6 +293,24 @@ mod tests {
         assert!(s.ingest(&future).unwrap().is_empty());
         assert_eq!(s.stats().rejected, 2);
         assert_eq!(s.authority().store().entity_record_count(), 1);
+    }
+
+    #[test]
+    fn a_lap_counts_unresolved_reports_as_received() {
+        // One lap at seed 1 has depth dropouts, delayed (late) fixes that
+        // commit nothing, and frames hidden by the building.
+        let mut s = LocalSession::new(1).unwrap();
+        s.advance(800).ok().unwrap();
+        let stats = s.stats();
+        assert!(stats.unresolved > 0);
+        assert!(stats.late > 0);
+        assert_eq!(stats.unresolved, s.unresolved().len() as u64);
+        assert_eq!(
+            stats.received,
+            stats.accepted + stats.rejected + stats.duplicates + stats.late + stats.unresolved
+        );
+        // A late fix leaves the association with the track it already had.
+        assert!(s.unresolved().iter().all(|u| u.entity.is_some()));
     }
 
     #[test]

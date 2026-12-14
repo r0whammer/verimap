@@ -306,8 +306,10 @@ pub struct TimelineDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatsDto {
-    /// Delivered by sources.
+    /// Delivered by sources, resolved or not: the sum of the other counts.
     pub received: U64String,
+    /// Image-only reports without a 3D fix; in history, not in state.
+    pub unresolved: U64String,
     /// Committed as track events.
     pub accepted: U64String,
     /// Rejected by validation.

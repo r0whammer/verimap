@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 3
+    "minor": 4
   },
   "$defs": {
     "AnnotationDto": {
@@ -586,17 +586,22 @@
           "$ref": "#/$defs/U64String"
         },
         "received": {
-          "description": "Delivered by sources.",
+          "description": "Delivered by sources, resolved or not: the sum of the other counts.",
           "$ref": "#/$defs/U64String"
         },
         "rejected": {
           "description": "Rejected by validation.",
+          "$ref": "#/$defs/U64String"
+        },
+        "unresolved": {
+          "description": "Image-only reports without a 3D fix; in history, not in state.",
           "$ref": "#/$defs/U64String"
         }
       },
       "additionalProperties": false,
       "required": [
         "received",
+        "unresolved",
         "accepted",
         "rejected",
         "duplicates",

@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.3**.
+The messages between the UI thread and the core worker. Version **0.4**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.3)
+## Messages (0.4)
 
 Requests (UI → core):
 
@@ -73,7 +73,10 @@ it.
   not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
   sequence, and the journal's size and bound.
-- `stats`: the live session's observation counts.
+- `stats`: the live session's observation counts. `received` counts every
+  delivered report and equals `accepted + duplicates + late + rejected +
+  unresolved`; `unresolved` counts image-only camera reports without a 3D
+  fix, which appear in history but never change track state (0.4).
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 
@@ -104,7 +107,7 @@ deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.3 the only placement is
+saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 
