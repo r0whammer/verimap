@@ -118,6 +118,9 @@ jobs:
       - name: Rust and web tests
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test
 
+      - name: WASM replay fixtures in headless Chromium
+        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test-wasm
+
       - name: Coverage gates
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just coverage
 

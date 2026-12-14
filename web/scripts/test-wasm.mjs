@@ -1,0 +1,62 @@
+import { chromium, expect } from '@playwright/test';
+import fixture from '../../fixtures/replay/demo-seed-1.json' with { type: 'json' };
+import { PROTOCOL_VERSION } from '../src/generated/protocol.ts';
+
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  // Serve only the wasm-bindgen output, without starting the app or a server.
+  const origin = 'http://127.0.0.1';
+  await page.route(origin + '/', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  for (const file of ['verimap_core.js', 'verimap_core_bg.wasm']) {
+    await page.route(origin + '/' + file, (route) => route.fulfill({ path: 'src/wasm/' + file }));
+  }
+  await page.goto(origin);
+  const result = await page.evaluate(
+    async ({ protocol, checkpoints }) => {
+      const { default: init, Core, coreBuild } = await import('/verimap_core.js');
+      await init();
+      const core = new Core();
+      function send(request, expected) {
+        const event = JSON.parse(core.handle(JSON.stringify(request)));
+        if (event.type !== expected) throw new Error(JSON.stringify({ request, event }));
+        return event;
+      }
+      const { session } = send({ type: 'hello', protocol, ui_build: coreBuild() }, 'ready');
+      const state = () => send({ type: 'state_hash' }, 'state_hash');
+      let tick = 0;
+      const live = checkpoints.map((checkpoint) => {
+        while (tick < checkpoint.tick) {
+          const ticks = Math.min(100, checkpoint.tick - tick);
+          send({ type: 'advance', ticks }, 'scene');
+          tick += ticks;
+        }
+        return state();
+      });
+      const replay = checkpoints.map(({ tick }) => {
+        send({ type: 'review', tick: String(tick) }, 'scene');
+        return state();
+      });
+      core.free();
+      return { session, live, replay };
+    },
+    { protocol: PROTOCOL_VERSION, checkpoints: fixture.checkpoints },
+  );
+  expect(result.session).toMatchObject({
+    seed: String(fixture.seed),
+    simulator_version: fixture.simulator_version,
+    scene_version: fixture.scene_version,
+  });
+  expect(fixture.checkpoints.length).toBeGreaterThan(0);
+  const expected = fixture.checkpoints.map(({ tick, last_sequence, state_hash }) => ({
+    type: 'state_hash',
+    tick: String(tick),
+    sequence: String(last_sequence),
+    hash: state_hash,
+  }));
+  expect(result.live, 'live checkpoints').toEqual(expected);
+  expect(result.replay, 'replayed checkpoints').toEqual(expected);
+  console.log(`Chromium WASM matched all ${expected.length} live and replayed checkpoints.`);
+} finally {
+  await browser.close();
+}

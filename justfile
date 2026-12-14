@@ -35,6 +35,10 @@ test: web-install
     cargo test --workspace --all-features
     cd web && pnpm run test
 
+# Compare live and replayed WASM state with native fixtures in headless Chromium
+test-wasm: web-install wasm
+    cd web && node scripts/test-wasm.mjs
+
 # Line coverage of production Rust, and line/branch coverage of the pure web
 # modules. Fails if a production line is uncovered and not listed in
 # scripts/coverage-allowlist.txt, or if web coverage drops below 100%.
@@ -110,7 +114,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test coverage check-generated audit e2e
+verify: toolchain-check fmt-check lint test test-wasm coverage check-generated audit e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:
