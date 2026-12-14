@@ -69,7 +69,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Protocol 0.4: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
-| Ground-plane lines and polygon outlines with vertex selection, append, move, removal, confirm and cancel | implemented | Rust geometry and replay tests, browser scenarios in `session.spec.ts` |
+| Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
 | Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `e50a3b2c297ad748` (event 429) |
@@ -115,7 +115,9 @@ off the local server.
 - **No persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
-- **Marker height is assumed.** Markers sit on the ground plane at z = 0.
+- **Annotation height is assumed.** Markers and every line or polygon
+  vertex sit on the ground plane at z = 0. Polygons render as outlines,
+  not fills, and a path edit replaces the whole vertex list.
   A tap is picked on the WGS84 ellipsoid (the anchor is at 0 m ellipsoidal
   height), then projected to the scene frame. The z = 0 plane is tangent at
   the anchor, so the two differ by up to about 2 mm at the site corners.
