@@ -66,8 +66,8 @@
           wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_126;
           # Must equal the `@playwright/test` version in web/package.json.
           playwrightBrowsers = pkgs.playwright-driver.browsers.override {
-            withFirefox = false;
-            withWebkit = false;
+            withFirefox = true;
+            withWebkit = true;
           };
         in
         {
@@ -79,11 +79,26 @@
               wasmBindgenCli
               pkgs.nodejs_24
               pkgs.pnpm_10
+              # Keep the software GL stack scoped to the browser tests.
+              (pkgs.writeShellScriptBin "verimap-xvfb" ''
+                export LIBGL_ALWAYS_SOFTWARE=1
+                export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
+                export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+                export LD_LIBRARY_PATH=${
+                  pkgs.lib.makeLibraryPath [
+                    pkgs.libglvnd
+                    pkgs.mesa
+                  ]
+                }
+                exec ${pkgs.xvfb-run}/bin/xvfb-run -a "$@"
+              '')
               pkgs.elan
               pkgs.git
               pkgs.just
               pkgs.watchexec
               pkgs.jq
+              # scripts/coverage_gate.py (standard library only).
+              pkgs.python3
               pkgs.nixfmt
               pkgs.pkg-config
             ];

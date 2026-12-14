@@ -609,3 +609,66 @@ proptest! {
         for (r, _) in a.store().entities() { prop_assert!(r <= a.store().last_sequence()); }
     }
 }
+
+// Independent v1 layout for a single live marker in an otherwise empty scene.
+fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
+    let mut bytes = b"verimap-scene-state-v1".to_vec();
+    let string = |out: &mut Vec<u8>, value: &str| {
+        out.extend(u64::try_from(value.len()).unwrap().to_le_bytes());
+        out.extend(value.as_bytes());
+    };
+    string(&mut bytes, "test-site");
+    bytes.extend(1u32.to_le_bytes());
+    for n in [revision, 0, 0, 1] {
+        // sequence, tick, entity and annotation counts
+        bytes.extend(n.to_le_bytes());
+    }
+    string(&mut bytes, "op:1");
+    bytes.push(1);
+    bytes.extend(revision.to_le_bytes());
+    string(&mut bytes, "Gate");
+    for n in [x * 1000, 0, 0] {
+        bytes.extend(n.to_le_bytes());
+    }
+    string(&mut bytes, "ground_plane");
+    bytes
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn marker_history_matches_model(ops in prop::collection::vec((0u8..7, -100i64..=100), 1..40)) {
+        let mut store = replay(site(), 1, &[]).unwrap();
+        let mut accepted = Vec::new();
+        let mut revision = 0u64;
+        let key = id("op:1");
+        for (fault, x) in ops {
+            let annotation = verimap_domain::Annotation::marker(
+                key.clone(), "Gate", point(if fault == 4 { 101 } else { x }, 0),
+                Placement::GroundPlane,
+            ).unwrap();
+            let event = CommittedEvent {
+                epoch: if fault == 1 { 2 } else { 1 },
+                sequence: revision + match fault { 2 => 0, 3 => 2, _ => 1 },
+                tick: u64::from(fault == 5),
+                provenance: Provenance::Operator,
+                payload: EventPayload::AnnotationPut { annotation },
+            };
+            let before = store.clone();
+            let result = store.apply(&event);
+            if (1..=5).contains(&fault) {
+                prop_assert!(result.is_err());
+                prop_assert_eq!(&store, &before);
+            } else {
+                prop_assert!(result.is_ok());
+                revision += 1;
+                accepted.push(event);
+                prop_assert_eq!(store.annotation(&key).unwrap().0, revision);
+                prop_assert_eq!(store.canonical_bytes(), marker_bytes(revision, x));
+            }
+            prop_assert_eq!(store.last_sequence(), revision);
+            prop_assert_eq!(&replay(site(), 1, &accepted).unwrap(), &store);
+        }
+    }
+}

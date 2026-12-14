@@ -30,16 +30,40 @@ lint: wasm
     cargo clippy -p verimap-wasm --target wasm32-unknown-unknown -- -D warnings
     cd web && pnpm run typecheck && pnpm run lint
 
+# Print the seed before running bounded properties and example tests
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PROPTEST_RNG_SEED="${PROPTEST_RNG_SEED:-$(date +%s)}"
+    echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+    cargo test --locked --workspace --all-features
+
+# Require every kernel comparison mutant to be caught
+mutations:
+    python3 scripts/mutations.py
+
 # Deterministic Rust and web unit/integration tests
 test: web-install
-    cargo test --workspace --all-features
+    just rust-test
     cd web && pnpm run test
 
-# Line coverage of production Rust, and line/branch coverage of the pure web
-# modules. Fails if a production line is uncovered and not listed in
-# scripts/coverage-allowlist.txt, or if web coverage drops below 100%.
+# Compare live and replayed WASM state with native fixtures in headless Chromium
+test-wasm: web-install wasm
+    cd web && node scripts/test-wasm.mjs
+
+# Rust and pure-web coverage, unit tests and combined (docs/coverage.md).
+# Fails on an uncovered production line that is not allowlisted, new code
+# not covered by unit tests, an omitted file, a stale or unexplained entry in
+# scripts/coverage-scope.json, or pure web code below 100% lines/branches.
+# COVERAGE_BASE=<rev> sets the comparison base (default: origin/main).
 coverage: web-install
-    scripts/coverage.sh
+    bash scripts/coverage.sh
+
+# Compare scripts/coverage-scope.json with the base revision. Expanded
+# exclusions fail unless VERIMAP_COVERAGE_SCOPE_APPROVED=1 (in CI: the
+# coverage-scope-approved PR label).
+coverage-scope:
+    python3 scripts/coverage_gate.py scope
 
 # Install web dependencies exactly as locked (pnpm-lock.yaml)
 web-install:
@@ -71,7 +95,7 @@ build: web-install wasm
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build
-    cd web && pnpm run e2e
+    cd web && verimap-xvfb pnpm run e2e
 
 # Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)
 toolchain-check: _nix
@@ -128,7 +152,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test coverage proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

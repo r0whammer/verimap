@@ -59,6 +59,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Kernel revision rules: single-slot upsert/delete decisions, base-revision precondition, checked sequence step | done, proof checked | `crates/verimap-kernel`, `tests/slots.rs`; docs/verification.md rows 2–5, 7, 8 |
+| Clock update validation and tick preservation on rejection | proof checked for the clock tick only | `advance_clock`, `Properties/Clock.lean`, docs/verification.md row 6a |
 | Committed events, scene store (validate the whole event, then apply; every object write through the kernel rules), tombstones, scene clock and freshness | done, tested | `crates/verimap-domain` (`store.rs`, `event.rs`, `entity.rs`) |
 | Authority: command validation, strictly increasing sequences, bounded journal (200,000 events), operator markers with revision preconditions | done, tested | `authority.rs`; `tests/scene.rs` |
 | Full replay and canonical state hash (fixed-order encoding, FNV-1a) | done, tested | `canonical.rs`; property test: random journals replay to the same state |
@@ -133,10 +134,50 @@ off the local server.
 
 ## Test and proof coverage
 
+### Coverage gates (issue #40)
+
+Measured on 2026-12-13 with `just coverage`, on Linux 6.18 under WSL2 with
+the pinned `rustc 1.100.0-nightly (923c95cdf 2026-09-16)` and Vitest 5.0.5
+(V8). [coverage.md](coverage.md) explains the rules.
+
+| | Unit tests | Combined (unit + integration) |
+| --- | --- | --- |
+| Production Rust lines | 1705/1795 (94.99%) | 1789/1795 (99.67%) |
+| Production Rust branch outcomes | 187/218 | 216/218 |
+| Pure web lines / branches | 80/80, 32/32 | the same (no Playwright coverage) |
+
+- New production lines must be covered by **unit** tests, as must branch
+  outcomes on them; existing code needs combined line coverage or a
+  reasoned allowlist entry. Pure web modules stay at 100%.
+- `scripts/coverage-scope.json` lists filters, unit-tested web modules,
+  exclusions, and allowlisted lines with reasons. Unexplained or stale
+  entries and omitted files fail. Expanded scope fails the
+  `coverage-scope` workflow until a maintainer adds the
+  `coverage-scope-approved` label.
+- Rust branch coverage works on the pinned nightly with
+  `-Z coverage-options=branch` (`if`, `&&`/`||`, `let … else`, `if let`,
+  match guards). Plain `match` arms and `?` error paths are not branch
+  instrumented; arms are caught as lines, and `?` paths rely on targeted
+  refusal tests. Four targeted domain unit tests took the never-taken
+  outcomes from 8 to 2 (both on allowlisted bundled-site failure lines).
+- The CI job summary reports both languages: unit and combined tables,
+  uncovered locations, scope changes, and exceptions.
+- Regression fixtures in `fixtures/coverage/` (uncovered line, omitted
+  file, expanded exclusion, unexplained and stale entries) run first in
+  `just coverage`.
+- Fixed: `scripts/coverage.sh` located `llvm-cov` with a filesystem-order
+  `find`, which picked another target's `bin` directory. That broke
+  `just coverage` on `main` (CI run 46288492738); the script now uses the
+  host target's directory.
+- **Not yet run in CI.** The new `coverage-scope` workflow and the CI
+  summary have run only locally so far.
+
+### Before the gate
+
 Measured on 2026-11-04 before the coverage gate, with
 `cargo llvm-cov` / `llvm-cov` on `nightly-2026-09-17` (source-based
-instrumentation). This compiler reports conditional coverage as regions
-and leaves the branch column at zero.
+instrumentation). That measurement did not enable branch instrumentation,
+so the branch column was zero; see above.
 
 | | Lines | Regions |
 | --- | --- | --- |
@@ -147,8 +188,9 @@ The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
 sources, not `#[cfg(test)]` modules or `tests/`) is **1789/1795 lines
 (99.67%)**. The six remaining lines are the bundled-site failure returns
-in the session handshake; they are listed with reasons in
-`scripts/coverage-allowlist.txt`, and `just coverage` fails if any other
+in the session handshake; they were listed with reasons in
+`scripts/coverage-allowlist.txt` (now `rust.allow` in
+`scripts/coverage-scope.json`), and `just coverage` fails if any other
 production line is uncovered or if an allowlisted line becomes covered.
 The pure web modules (`format`, scene `model`, worker `bridge`, freshness
 labels) are at **100% line and branch** coverage (V8). React and Cesium
@@ -163,8 +205,8 @@ components stay with the Playwright suite.
 | Consistency check: every public kernel function covered, symbols match `Code/Funs.lean`, theorems audited and about the generated symbols | done | `just audit` (`scripts/proof_inventory.py check`) |
 | Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
 | Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
-| Accessor theorems (row 1e), so all 11 public kernel functions have a checked property | done, proof checked | `Properties/Guards.lean` |
-| Row 6, invalid update has no effect | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+| Accessor theorems (row 1e) | done, proof checked | `Properties/Guards.lean` |
+| Row 6b, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
 
 Limits: the gate checks that a changed statement was declared and that a
 theorem mentions the generated symbol, not that the new statement is as

@@ -1,0 +1,15 @@
+{
+  "description": "Files must be measured or excluded with a reason: a Rust module with functions that no test target compiles, and a web module in neither web.unit nor web.exclude, both fail. A declarations-only module and a test file are not production code to measure.",
+  "runs": [
+    {
+      "args": ["gate"],
+      "exit": 1,
+      "contains": [
+        "omitted rust file crates/demo/src/extra.rs",
+        "omitted web file web/src/fresh.ts"
+      ],
+      "excludes": ["reexports.rs", "fresh.test.ts"]
+    },
+    { "args": ["scope", "--approve"], "exit": 1, "contains": ["omitted web file web/src/fresh.ts"] }
+  ]
+}
