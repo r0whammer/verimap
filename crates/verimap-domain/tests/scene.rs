@@ -10,10 +10,11 @@
 
 use proptest::prelude::*;
 use verimap_domain::{
-    ApplyError, Association, Authority, Command, CommandError, CommittedEvent, Confidence,
-    Detection, EntityClass, EventPayload, Freshness, GeodeticAnchor, ObjectId, ObservationRef,
-    Placement, Provenance, Refusal, STALE_AFTER_TICKS, SceneBounds, ScenePoint, SiteFrame, SiteId,
-    SourceId, TrackFix, TrackTarget, TrackerConfig, Uncertainty, associate, replay,
+    ApplyError, Association, Authority, CELL_COUNT, Cell, ChunkId, Command, CommandError,
+    CommittedEvent, Confidence, Detection, EntityClass, EventPayload, Freshness, GeodeticAnchor,
+    ObjectId, ObservationRef, Placement, Provenance, Refusal, SCENE_FRAME, STALE_AFTER_TICKS,
+    SceneBounds, ScenePoint, SiteFrame, SiteId, SourceId, SurfaceChunk, TrackFix, TrackTarget,
+    TrackerConfig, Uncertainty, associate, replay,
 };
 
 fn site() -> SiteFrame {
@@ -572,6 +573,141 @@ fn crossing_tracks_follow_the_documented_rule() {
     assert_eq!(assigned[2].len(), 2);
 }
 
+fn unknown_chunk() -> SurfaceChunk {
+    SurfaceChunk::from_cells(
+        ChunkId::new(0, -1).unwrap(),
+        SCENE_FRAME,
+        &vec![Cell::unknown(); CELL_COUNT],
+    )
+    .unwrap()
+}
+
+fn observed_chunk() -> SurfaceChunk {
+    let mut cells = vec![Cell::unknown(); CELL_COUNT];
+    cells[0] = Cell::observed(1_250, 0).unwrap();
+    SurfaceChunk::from_cells(ChunkId::new(0, -1).unwrap(), SCENE_FRAME, &cells).unwrap()
+}
+
+#[test]
+fn chunk_replacement_keeps_identity_and_tombstones_block_resurrection() {
+    let mut a = authority();
+    let id = ChunkId::new(0, -1).unwrap();
+    let outside = SurfaceChunk::from_cells(
+        ChunkId::new(20, 0).unwrap(),
+        SCENE_FRAME,
+        &vec![Cell::unknown(); CELL_COUNT],
+    )
+    .unwrap();
+    assert!(matches!(
+        assert_rejected(&mut a, Command::ReplaceChunk { chunk: outside }),
+        CommandError::Invalid(_)
+    ));
+    assert!(matches!(
+        assert_rejected(
+            &mut a,
+            Command::DeleteChunk {
+                id,
+                base_revision: 1,
+            }
+        ),
+        CommandError::ChunkNotFound { .. }
+    ));
+
+    a.submit(Command::ReplaceChunk {
+        chunk: unknown_chunk(),
+    })
+    .unwrap();
+    let (revision, stored) = a.store().chunk(&id).unwrap();
+    assert_eq!(revision, 1);
+    assert!(!stored.cell(0, 0).unwrap().is_known());
+    assert!(a.store().chunks().any(|(r, c)| r == 1 && c.id() == id));
+
+    // A new sequence applies even when the cells are unchanged: the revision
+    // is the authority sequence, not a content hash.
+    a.submit(Command::ReplaceChunk {
+        chunk: unknown_chunk(),
+    })
+    .unwrap();
+    assert_eq!(a.store().chunk(&id).map(|(r, _)| r), Some(2));
+
+    a.submit(Command::ReplaceChunk {
+        chunk: observed_chunk(),
+    })
+    .unwrap();
+    let (revision, stored) = a.store().chunk(&id).unwrap();
+    assert_eq!(revision, 3);
+    assert_eq!(stored.cell(0, 0).unwrap().height_mm(), 1_250);
+    assert_eq!(stored.id(), id, "replacing cells keeps the chunk id");
+
+    assert!(matches!(
+        assert_rejected(
+            &mut a,
+            Command::DeleteChunk {
+                id,
+                base_revision: 1,
+            }
+        ),
+        CommandError::ChunkPreconditionFailed { current: 3, .. }
+    ));
+    a.submit(Command::DeleteChunk {
+        id,
+        base_revision: 3,
+    })
+    .unwrap();
+    assert!(a.store().chunk(&id).is_none());
+    assert!(matches!(
+        a.store().chunk_slot(&id),
+        verimap_domain::Slot::Deleted { revision: 4 }
+    ));
+    // The tombstone is part of the canonical state, so a hash covers it.
+    let _ = a.store().state_hash();
+
+    // A newer replacement cannot resurrect the tombstone.
+    assert_eq!(
+        assert_rejected(
+            &mut a,
+            Command::ReplaceChunk {
+                chunk: observed_chunk(),
+            }
+        ),
+        CommandError::Rejected(ApplyError::ChunkRefused {
+            id,
+            refusal: Refusal::Tombstoned,
+        })
+    );
+    assert!(matches!(
+        assert_rejected(
+            &mut a,
+            Command::DeleteChunk {
+                id,
+                base_revision: 4,
+            }
+        ),
+        CommandError::ChunkDeleted { .. }
+    ));
+
+    // An observation-provenance replacement is accepted by the store on a
+    // vacant id, and a clock-provenance one is not.
+    let mut store = replay(site(), 1, &[]).unwrap();
+    let obs = CommittedEvent {
+        epoch: 1,
+        sequence: 1,
+        tick: 0,
+        provenance: Provenance::Observation(source(1)),
+        payload: EventPayload::ChunkReplaced {
+            chunk: observed_chunk(),
+        },
+    };
+    store.apply(&obs).unwrap();
+    assert_eq!(store.chunk(&id).map(|(r, _)| r), Some(1));
+    let mut clocked = obs.clone();
+    clocked.sequence = 2;
+    clocked.provenance = Provenance::Clock;
+    assert_eq!(store.apply(&clocked), Err(ApplyError::ProvenanceMismatch));
+    let replayed = replay(site(), 1, &[obs]).unwrap();
+    assert_eq!(replayed.state_hash(), store.state_hash());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -610,9 +746,9 @@ proptest! {
     }
 }
 
-// Independent v1 layout for a single live marker in an otherwise empty scene.
+// Independent v2 layout for a single live marker in an otherwise empty scene.
 fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
-    let mut bytes = b"verimap-scene-state-v1".to_vec();
+    let mut bytes = b"verimap-scene-state-v2".to_vec();
     let string = |out: &mut Vec<u8>, value: &str| {
         out.extend(u64::try_from(value.len()).unwrap().to_le_bytes());
         out.extend(value.as_bytes());
@@ -631,6 +767,7 @@ fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
         bytes.extend(n.to_le_bytes());
     }
     string(&mut bytes, "ground_plane");
+    bytes.extend(0u64.to_le_bytes()); // no surface chunks
     bytes
 }
 
@@ -677,7 +814,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
     fn checkpoint_prefix_matches_full_replay(
-        steps in prop::collection::vec((1u64..10, -99i64..100), 260..500),
+        steps in prop::collection::vec((1u64..10, -99i64..100, any::<bool>()), 260..500),
         target in 0usize..1000,
     ) {
         let mut a = authority();
@@ -685,11 +822,23 @@ proptest! {
         a.submit(Command::RemoveEntity { id: id("trk:1"), base_revision: 1 }).unwrap();
         let marker = add_marker(&mut a, "deleted");
         a.submit(Command::DeleteAnnotation { id: marker, base_revision: 3 }).unwrap();
+        // A chunk tombstone that every later snapshot must carry.
+        a.submit(Command::ReplaceChunk { chunk: unknown_chunk() }).unwrap();
+        a.submit(Command::DeleteChunk { id: ChunkId::new(0, -1).unwrap(), base_revision: 5 })
+            .unwrap();
         a.submit(observe(TrackTarget::New, 0, 1, 1)).unwrap();
-        for (delta, x) in steps {
+        let live_chunk = ChunkId::new(-1, 0).unwrap();
+        for (delta, x, resurface) in steps {
             let tick = a.store().tick() + delta;
             advance(&mut a, tick);
             a.submit(observe(TrackTarget::Existing(id("trk:2")), tick, x, 1)).unwrap();
+            if resurface {
+                let mut cells = vec![Cell::unknown(); CELL_COUNT];
+                cells[usize::try_from(x + 99).unwrap()] =
+                    Cell::observed(i32::try_from(x).unwrap() * 10, 5_000).unwrap();
+                let chunk = SurfaceChunk::from_cells(live_chunk, SCENE_FRAME, &cells).unwrap();
+                a.submit(Command::ReplaceChunk { chunk }).unwrap();
+            }
         }
         let live = a.store().canonical_bytes();
         for n in [target.min(a.journal().len()), 512, 257, 256, 255, 0, a.journal().len()] {

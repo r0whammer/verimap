@@ -34,6 +34,21 @@ These guards are proved for the generated model; see
 [verification.md](verification.md) rows 1a–1d. Millimetre storage is a
 representation, not an accuracy claim.
 
+## Surface grid
+
+A reconstructed chunk is 32 × 32 cells at 1 m (`CELL_SIZE_MM` = 1000,
+`CELLS_PER_CHUNK` = 32). `cell_index` is floor division by one metre, so
+−1 mm is cell −1, not cell 0. `chunk_cell` then writes
+
+`cell = chunk * 32 + local` with `local` in `0..32`,
+
+including for negative cells: cell −1 is local 31 of chunk −1. Both
+functions are proved for the generated model (verification.md rows 9a–9c).
+Coordinates outside ±100 km are rejected before the division. A height in a
+cell is not a claim about overhangs. Chunk input uses integer millimetres.
+When converting metres, round to the nearest millimetre with ties away
+from zero before indexing (-0.0005 m becomes -1 mm).
+
 The bundled **Synthetic Site Alpha** (`verimap-sim`, fictional) is anchored
 at (−98.35°, 38.75°, 0 m ellipsoidal). Its bounds are x, y ∈ [−100 m, 100 m]
 and z ∈ [−20 m, 80 m], a 200 m × 200 m site.
@@ -65,8 +80,5 @@ them matches:
 - Sensor frames: named, versioned transforms `T_parent_from_child`;
   quaternions `[x, y, z, w]`, with invalid rotations rejected at a
   documented normalization tolerance. All transforms use f64.
-- Surface chunks: 32 × 32 cells at 1 m. Cell and chunk indices will use
-  floor division, so −1 mm falls in cell −1, not cell 0. The rounding rule
-  for converting f64 metres to millimetres will be documented with the code.
 - Confidence: integer basis points in [0, 10 000] (implemented in the
   kernel; not yet on the wire).
