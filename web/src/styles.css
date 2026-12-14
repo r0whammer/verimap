@@ -125,6 +125,10 @@ body {
   margin: 0 0 8px;
 }
 
+.placement .placement-row {
+  flex-wrap: wrap;
+}
+
 .placement-row,
 .actions {
   display: flex;
@@ -199,6 +203,7 @@ body {
 
 input[type='text'],
 input[type='search'],
+input[type='number'],
 select {
   min-height: var(--target);
   padding: 0 10px;

@@ -276,17 +276,19 @@ export class CesiumMap {
 
     // Scene-bounds box: the volume scene content may occupy.
     const lines = scene.primitives.add(new PolylineCollection());
-    const boxMaterial = Material.fromType('Color', {
-      color: Color.fromCssColorString('#e8c547').withAlpha(0.8),
-    });
+    // Each Cesium polyline destroys its own material during map teardown.
+    const boxMaterial = () =>
+      Material.fromType('Color', {
+        color: Color.fromCssColorString('#e8c547').withAlpha(0.8),
+      });
     const low = ring(z.min_mm);
     const high = ring(z.max_mm);
     for (const ring of [low, high]) {
-      lines.add({ positions: [...ring, ...ring.slice(0, 1)], width: 2, material: boxMaterial });
+      lines.add({ positions: [...ring, ...ring.slice(0, 1)], width: 2, material: boxMaterial() });
     }
     low.forEach((p, i) => {
       const q = high[i];
-      if (q) lines.add({ positions: [p, q], width: 2, material: boxMaterial });
+      if (q) lines.add({ positions: [p, q], width: 2, material: boxMaterial() });
     });
 
     // Anchor: the scene frame's origin, always visible.
@@ -705,7 +707,7 @@ export class CesiumMap {
   };
 
   readonly #onContextLost = (): void => {
-    this.#events.onRendererProblem('the WebGL context was lost; reload to restore the map');
+    this.#events.onRendererProblem('The WebGL context was lost. Choose Restart map to recover.');
   };
 }
 

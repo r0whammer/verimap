@@ -127,6 +127,7 @@ export function PlacementBar({
             Remove vertex
           </button>
           <input
+            type="text"
             aria-label="Path label"
             maxLength={128}
             value={label}

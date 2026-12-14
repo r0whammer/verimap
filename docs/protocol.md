@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.3**.
+The messages between the UI thread and the core worker. Version **0.4**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.3)
+## Messages (0.4)
 
 Requests (UI → core):
 
@@ -35,7 +35,7 @@ Requests (UI → core):
 | `put_path` | `target?`, `label`, `vertices`, `closed`, `placement` | live | Creates or replaces a line or polygon. Delete either with `delete_annotation`. |
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
-| `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
+| `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker, line, or polygon. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
 | `inspect_entity` | `id` | either | A track's details and history in the current view. |
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
@@ -66,10 +66,12 @@ it.
 
 - `replace: true`: the lists are the complete view, and the UI discards
   everything else (`ready`, `review`, `go_live`).
-- `replace: false`: upserts (`entities`, `annotations`) and removals
-  (`removed_entities`, `removed_annotations`) by ID. They cover every object
-  the request created, changed, or deleted, and every track whose freshness
-  changed because the clock moved.
+- `replace: false`: upserts (`entities`, `annotations`, `chunks`) and removals
+  (`removed_entities`, `removed_annotations`, `removed_chunks`) by ID. They
+  cover every object the request created, changed, or deleted, and every
+  track whose freshness changed because the clock moved. A chunk id is the
+  text `ix,iy`. Unknown cells (`known: false`, height 0, occupancy 0) are
+  not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
   sequence, and the journal's size and bound.
 - `stats`: the live session's observation counts.
@@ -112,7 +114,7 @@ In scene updates `position` is the pin or first vertex, and `vertices`
 contains the entire path in millimetres or an empty list for a marker.
 
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.3 the only placement is
+saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 

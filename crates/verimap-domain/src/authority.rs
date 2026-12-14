@@ -5,8 +5,9 @@
 use verimap_kernel::{Slot, base_revision_matches, next_sequence};
 
 use crate::{
-    Annotation, ApplyError, Changes, CommittedEvent, DomainError, EntityClass, EventPayload,
-    ObjectId, ObservationRef, Placement, Provenance, ScenePoint, SceneStore, SiteFrame, TrackFix,
+    Annotation, ApplyError, Changes, ChunkId, CommittedEvent, DomainError, EntityClass,
+    EventPayload, ObjectId, ObservationRef, Placement, Provenance, ScenePoint, SceneStore,
+    SiteFrame, SurfaceChunk, TrackFix,
 };
 
 /// Which track an observation belongs to, as the estimator decided.
@@ -84,6 +85,20 @@ pub enum Command {
         /// Revision the operator saw.
         base_revision: u64,
     },
+    /// Replace one surface chunk in full. The chunk is validated before
+    /// anything is journaled.
+    ReplaceChunk {
+        /// Validated chunk. Built with [`SurfaceChunk::from_cells`], which
+        /// rejects a bad cell without producing a partial chunk.
+        chunk: SurfaceChunk,
+    },
+    /// Delete a chunk, if it is unchanged since `base_revision`.
+    DeleteChunk {
+        /// Chunk id.
+        id: ChunkId,
+        /// Revision the operator saw.
+        base_revision: u64,
+    },
 }
 
 /// Why a command was not committed. Nothing changes when `submit` fails.
@@ -124,6 +139,25 @@ pub enum CommandError {
     IdSpaceExhausted,
     /// The reducer refused the event.
     Rejected(ApplyError),
+    /// No chunk with this id exists in the epoch.
+    ChunkNotFound {
+        /// Chunk id.
+        id: ChunkId,
+    },
+    /// The chunk was deleted.
+    ChunkDeleted {
+        /// Chunk id.
+        id: ChunkId,
+    },
+    /// The chunk changed since the revision the edit was based on.
+    ChunkPreconditionFailed {
+        /// Chunk id.
+        id: ChunkId,
+        /// Revision the edit was based on.
+        base_revision: u64,
+        /// The chunk's current revision.
+        current: u64,
+    },
 }
 
 impl core::fmt::Display for CommandError {
@@ -148,6 +182,18 @@ impl core::fmt::Display for CommandError {
             Self::SequenceExhausted => write!(f, "the event sequence is exhausted"),
             Self::IdSpaceExhausted => write!(f, "no free object ID"),
             Self::Rejected(e) => write!(f, "{e}"),
+            Self::ChunkNotFound { id } => write!(f, "chunk {},{} does not exist", id.ix(), id.iy()),
+            Self::ChunkDeleted { id } => write!(f, "chunk {},{} was deleted", id.ix(), id.iy()),
+            Self::ChunkPreconditionFailed {
+                id,
+                base_revision,
+                current,
+            } => write!(
+                f,
+                "chunk {},{} changed since revision {base_revision} (now {current})",
+                id.ix(),
+                id.iy()
+            ),
         }
     }
 }
@@ -334,6 +380,24 @@ impl Authority {
                     EventPayload::AnnotationDeleted { id },
                 )
             }
+            Command::ReplaceChunk { chunk } => {
+                if !chunk.id().intersects_xy(store.site().bounds()) {
+                    return Err(DomainError::OutsideSite { field: "chunk" }.into());
+                }
+                (
+                    tick,
+                    Provenance::Operator,
+                    EventPayload::ChunkReplaced { chunk },
+                )
+            }
+            Command::DeleteChunk { id, base_revision } => {
+                check_chunk_base(&id, store.chunk_slot(&id), base_revision)?;
+                (
+                    tick,
+                    Provenance::Operator,
+                    EventPayload::ChunkDeleted { id },
+                )
+            }
         };
         let event = CommittedEvent {
             epoch: self.store.epoch(),
@@ -378,6 +442,21 @@ pub fn replay(
 
 /// Checks an edit's base revision with the kernel's precondition guard,
 /// and says precisely why it failed.
+fn check_chunk_base(id: &ChunkId, slot: Slot, base_revision: u64) -> Result<(), CommandError> {
+    if base_revision_matches(slot, base_revision) {
+        return Ok(());
+    }
+    Err(match slot {
+        Slot::Vacant => CommandError::ChunkNotFound { id: *id },
+        Slot::Deleted { .. } => CommandError::ChunkDeleted { id: *id },
+        Slot::Live { revision } => CommandError::ChunkPreconditionFailed {
+            id: *id,
+            base_revision,
+            current: revision,
+        },
+    })
+}
+
 fn check_base(id: &ObjectId, slot: Slot, base_revision: u64) -> Result<(), CommandError> {
     if base_revision_matches(slot, base_revision) {
         return Ok(());
@@ -469,6 +548,53 @@ mod tests {
                 .is_err()
         );
         assert_ne!(a.store().state_hash(), 0);
+    }
+
+    #[test]
+    fn chunk_edits_preserve_canonical_replay_and_reject_invalid_bases() {
+        use crate::{CELL_COUNT, Cell, SCENE_FRAME};
+        let mut a = Authority::new(site(), 1, 8);
+        let id = ChunkId::new(-1, 0).unwrap();
+        let mut cells = vec![Cell::unknown(); CELL_COUNT];
+        cells[0] = Cell::observed(-10, 500).unwrap();
+        let replace = |key| Command::ReplaceChunk {
+            chunk: SurfaceChunk::from_cells(key, SCENE_FRAME, &cells).unwrap(),
+        };
+        let delete = |base_revision| Command::DeleteChunk { id, base_revision };
+        assert_eq!(a.submit(delete(1)), Err(CommandError::ChunkNotFound { id }));
+        assert_eq!(
+            a.submit(replace(ChunkId::new(2, 0).unwrap())),
+            Err(CommandError::Invalid(DomainError::OutsideSite {
+                field: "chunk"
+            }))
+        );
+        assert!(a.journal().is_empty());
+
+        a.submit(replace(id)).unwrap();
+        let live = a.store().canonical_bytes();
+        assert_eq!(
+            a.submit(delete(2)),
+            Err(CommandError::ChunkPreconditionFailed {
+                id,
+                base_revision: 2,
+                current: 1
+            })
+        );
+        assert_eq!(a.store().canonical_bytes(), live);
+        a.submit(delete(1)).unwrap();
+        let deleted = a.store().canonical_bytes();
+        assert_ne!(live, deleted);
+        assert_eq!(a.submit(delete(2)), Err(CommandError::ChunkDeleted { id }));
+        assert_eq!(
+            a.submit(replace(id)),
+            Err(CommandError::Rejected(ApplyError::ChunkRefused {
+                id,
+                refusal: crate::Refusal::Tombstoned
+            }))
+        );
+        assert_eq!(a.journal().len(), 2);
+        assert_eq!(a.replay_to(1).unwrap().canonical_bytes(), live);
+        assert_eq!(a.replay_to(2).unwrap().canonical_bytes(), deleted);
     }
 
     #[test]
