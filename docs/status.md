@@ -145,8 +145,8 @@ and leaves the branch column at zero.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **1789/1795 lines
-(99.67%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **1971/1977 lines
+(99.70%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they are listed with reasons in
 `scripts/coverage-allowlist.txt`, and `just coverage` fails if any other
 production line is uncovered or if an allowlisted line becomes covered.
@@ -173,7 +173,16 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
+## M2 — Actual map changes (in progress)
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
+
+Chunk state, pose/camera/LiDAR sources, surface rendering, and the rest of
+M2 are not started. Issues #1 and #3–#13.
+
 ## Not started
 
-M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
+M3 resilient demo, M4 gateway, M5 real data. Unavailable
 recipes: `just demo-lan`, `just test-wasm`, `just bench`.

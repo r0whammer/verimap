@@ -11,7 +11,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 sysroot="$(rustc --print sysroot)"
-llvm_bin="$(find "$sysroot/lib/rustlib" -type d -name bin -print -quit)"
+# rust-src also contains nested src/bin directories. Use the host tools.
+host="$(rustc -vV | sed -n 's/^host: //p')"
+llvm_bin="$sysroot/lib/rustlib/$host/bin"
 profdata="$llvm_bin/llvm-profdata"
 cov="$llvm_bin/llvm-cov"
 if [[ ! -x "$profdata" || ! -x "$cov" ]]; then
