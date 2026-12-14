@@ -47,6 +47,10 @@ test: web-install chunk-replay
     just rust-test
     cd web && pnpm run test
 
+# Compare live and replayed WASM state with native fixtures in headless Chromium
+test-wasm: web-install wasm
+    cd web && node scripts/test-wasm.mjs
+
 # Rust and pure-web coverage, unit tests and combined (docs/coverage.md).
 # Fails on an uncovered production line that is not allowlisted, new code
 # not covered by unit tests, an omitted file, a stale or unexplained entry in
@@ -91,7 +95,7 @@ build: web-install wasm
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build
-    cd web && pnpm run e2e
+    cd web && verimap-xvfb pnpm run e2e
 
 # Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)
 toolchain-check: _nix
@@ -148,7 +152,7 @@ check-generated: _nix
     scripts/check-generated.sh
 
 # All available required checks
-verify: toolchain-check fmt-check lint test mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:
