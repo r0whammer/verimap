@@ -133,10 +133,50 @@ off the local server.
 
 ## Test and proof coverage
 
+### Coverage gates (issue #40)
+
+Measured on 2026-12-13 with `just coverage`, on Linux 6.18 under WSL2 with
+the pinned `rustc 1.100.0-nightly (923c95cdf 2026-09-16)` and Vitest 5.0.5
+(V8). [coverage.md](coverage.md) explains the rules.
+
+| | Unit tests | Combined (unit + integration) |
+| --- | --- | --- |
+| Production Rust lines | 1705/1795 (94.99%) | 1789/1795 (99.67%) |
+| Production Rust branch outcomes | 187/218 | 216/218 |
+| Pure web lines / branches | 80/80, 32/32 | the same (no Playwright coverage) |
+
+- New production lines must be covered by **unit** tests, as must branch
+  outcomes on them; existing code needs combined line coverage or a
+  reasoned allowlist entry. Pure web modules stay at 100%.
+- `scripts/coverage-scope.json` lists filters, unit-tested web modules,
+  exclusions, and allowlisted lines with reasons. Unexplained or stale
+  entries and omitted files fail. Expanded scope fails the
+  `coverage-scope` workflow until a maintainer adds the
+  `coverage-scope-approved` label.
+- Rust branch coverage works on the pinned nightly with
+  `-Z coverage-options=branch` (`if`, `&&`/`||`, `let … else`, `if let`,
+  match guards). Plain `match` arms and `?` error paths are not branch
+  instrumented; arms are caught as lines, and `?` paths rely on targeted
+  refusal tests. Four targeted domain unit tests took the never-taken
+  outcomes from 8 to 2 (both on allowlisted bundled-site failure lines).
+- The CI job summary reports both languages: unit and combined tables,
+  uncovered locations, scope changes, and exceptions.
+- Regression fixtures in `fixtures/coverage/` (uncovered line, omitted
+  file, expanded exclusion, unexplained and stale entries) run first in
+  `just coverage`.
+- Fixed: `scripts/coverage.sh` located `llvm-cov` with a filesystem-order
+  `find`, which picked another target's `bin` directory. That broke
+  `just coverage` on `main` (CI run 46288492738); the script now uses the
+  host target's directory.
+- **Not yet run in CI.** The new `coverage-scope` workflow and the CI
+  summary have run only locally so far.
+
+### Before the gate
+
 Measured on 2026-11-04 before the coverage gate, with
 `cargo llvm-cov` / `llvm-cov` on `nightly-2026-09-17` (source-based
-instrumentation). This compiler reports conditional coverage as regions
-and leaves the branch column at zero.
+instrumentation). That measurement did not enable branch instrumentation,
+so the branch column was zero; see above.
 
 | | Lines | Regions |
 | --- | --- | --- |
@@ -147,8 +187,9 @@ The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
 sources, not `#[cfg(test)]` modules or `tests/`) is **2107/2113 lines
 (99.72%)**. The six remaining lines are the bundled-site failure returns
-in the session handshake; they are listed with reasons in
-`scripts/coverage-allowlist.txt`, and `just coverage` fails if any other
+in the session handshake; they were listed with reasons in
+`scripts/coverage-allowlist.txt` (now `rust.allow` in
+`scripts/coverage-scope.json`), and `just coverage` fails if any other
 production line is uncovered or if an allowlisted line becomes covered.
 The pure web modules (`format`, scene `model`, worker `bridge`, freshness
 labels) are at **100% line and branch** coverage (V8). React and Cesium

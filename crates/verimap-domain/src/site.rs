@@ -324,4 +324,20 @@ mod tests {
         assert!(text.contains("z: (5, 6)"), "{text}");
         assert_eq!(b, SceneBounds::new((-1, 2), (3, 4), (5, 6)).unwrap());
     }
+
+    #[test]
+    fn bounds_differ_when_any_single_limit_differs() {
+        let b = SceneBounds::new((-1, 2), (3, 4), (5, 6)).unwrap();
+        for other in [
+            ((-2, 2), (3, 4), (5, 6)),
+            ((-1, 3), (3, 4), (5, 6)),
+            ((-1, 2), (2, 4), (5, 6)),
+            ((-1, 2), (3, 5), (5, 6)),
+            ((-1, 2), (3, 4), (4, 6)),
+            ((-1, 2), (3, 4), (5, 7)),
+        ] {
+            let (x, y, z) = other;
+            assert_ne!(b, SceneBounds::new(x, y, z).unwrap(), "{other:?}");
+        }
+    }
 }
