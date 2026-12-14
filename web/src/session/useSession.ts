@@ -291,6 +291,8 @@ export function useSession(): Session {
       [send],
     ),
     computeStateHash: useCallback(() => {
+      // Don't show the previous result while a fresh request is pending.
+      setStateHash(null);
       void send({ type: 'state_hash' }).then((answer) => {
         if (answer.type === 'state_hash') {
           setStateHash({ tick: answer.tick, sequence: answer.sequence, hash: answer.hash });

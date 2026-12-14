@@ -71,7 +71,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `445c9821cc99a621` (event 429) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `e50a3b2c297ad748` (event 429) |
 
 ### What `just verify` checked
 
@@ -190,8 +190,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **1789/1795 lines
-(99.67%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
+(99.72%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -219,7 +219,13 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
+## M2 surface chunks
+
+Issue #1 adds chunk replacement and deletion, canonical encoding v2, and
+protocol 0.3. `just chunk-replay` compares native and WASM hashes after
+creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c.
+
 ## Not started
 
-M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
+Remaining M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
 recipes: `just demo-lan`, `just test-wasm`, `just bench`.
