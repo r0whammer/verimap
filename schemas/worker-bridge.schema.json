@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 2
+    "minor": 3
   },
   "$defs": {
     "AnnotationDto": {
@@ -268,12 +268,20 @@
           "items": {
             "$ref": "#/$defs/FixDto"
           }
+        },
+        "unresolved": {
+          "description": "Latest 16 image-only reports, newest delivery first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnresolvedDto"
+          }
         }
       },
       "additionalProperties": false,
       "required": [
         "entity",
-        "history"
+        "history",
+        "unresolved"
       ]
     },
     "EntityDto": {
@@ -1169,6 +1177,52 @@
             "type"
           ]
         }
+      ]
+    },
+    "UnresolvedDto": {
+      "description": "Image-only camera evidence.",
+      "type": "object",
+      "properties": {
+        "acquired_tick": {
+          "description": "Exposure tick.",
+          "$ref": "#/$defs/U64String"
+        },
+        "confidence_bp": {
+          "description": "Confidence in basis points.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "local_track": {
+          "description": "Camera-local track number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "received_tick": {
+          "description": "Delivery tick.",
+          "$ref": "#/$defs/U64String"
+        },
+        "source_id": {
+          "description": "Camera identifier.",
+          "type": "string"
+        },
+        "source_session": {
+          "description": "Camera session.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "acquired_tick",
+        "received_tick",
+        "source_id",
+        "source_session",
+        "local_track",
+        "confidence_bp"
       ]
     },
     "ViewModeDto": {

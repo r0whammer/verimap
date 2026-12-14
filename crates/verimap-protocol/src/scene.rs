@@ -212,6 +212,24 @@ impl From<&HistoryEntry> for FixDto {
     }
 }
 
+/// Image-only camera evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnresolvedDto {
+    /// Exposure tick.
+    pub acquired_tick: U64String,
+    /// Delivery tick.
+    pub received_tick: U64String,
+    /// Camera identifier.
+    pub source_id: String,
+    /// Camera session.
+    pub source_session: u32,
+    /// Camera-local track number.
+    pub local_track: u32,
+    /// Confidence in basis points.
+    pub confidence_bp: u16,
+}
+
 /// A track with its observation history, for the detail panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -220,6 +238,8 @@ pub struct EntityDetailDto {
     pub entity: EntityDto,
     /// Most recent fixes, oldest first (at most 16).
     pub history: Vec<FixDto>,
+    /// Latest 16 image-only reports, newest delivery first.
+    pub unresolved: Vec<UnresolvedDto>,
 }
 
 /// An operator annotation.

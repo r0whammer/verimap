@@ -42,6 +42,8 @@ test('the simulated detector reveals a track that can be selected from the list 
     page.getByRole('table', { name: /Observation history/ }).getByRole('row'),
   ).not.toHaveCount(1);
 
+  await expect(page.getByRole('cell', { name: 'Unresolved' }).first()).toBeVisible();
+
   // Picking on the map selects the same track.
   await button(page, 'Center on map').click();
   await page.keyboard.press('Escape');

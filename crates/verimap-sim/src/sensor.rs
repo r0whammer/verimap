@@ -4,23 +4,22 @@
 
 use verimap_domain::{EntityClass, ObservationEnvelope, ObservationPayload, SCENE_FRAME_ID};
 
+use crate::camera::{Calibration, CameraTrack, Frame, ImageDetection};
 use crate::rng::SplitMix64;
 use crate::truth::Truth;
+use verimap_geometry::{Quaternion, RigidTransform};
 
 /// The simulated detector's source ID.
 pub const DETECTOR_SOURCE_ID: &str = "sim-detector-1";
 /// Clock domain of simulated acquisition times: the scene clock itself.
 pub const SCENE_CLOCK_DOMAIN: &str = "scene";
 
-/// A synthetic "camera with depth" detector: it reports the vehicle's
-/// position in the scene frame (known platform pose is an explicit
-/// assumption of this milestone). This is synthetic detection output, not a
-/// vision model.
+/// Fixed nadir camera at 75 m, optical x east and y south.
 #[derive(Debug, Clone)]
 pub(crate) struct Detector {
     /// Ticks between frames.
     pub(crate) period_ticks: u64,
-    /// Probability of missing a visible object, in percent.
+    /// Probability of missing depth for a visible object, in percent.
     pub(crate) dropout_percent: u64,
     /// Horizontal noise is uniform in ±this, millimetres (1.5 m σ × √3).
     pub(crate) horizontal_half_width_mm: u32,
@@ -53,7 +52,7 @@ impl Detector {
         truth: &Truth,
         tick: u64,
         rng: &mut SplitMix64,
-    ) -> Option<(u64, ObservationEnvelope)> {
+    ) -> Option<(u64, Frame)> {
         if !tick.is_multiple_of(self.period_ticks) {
             return None;
         }
@@ -64,19 +63,39 @@ impl Detector {
         let dz = rng.symmetric(self.vertical_half_width_mm);
         let confidence = 7_000 + rng.below(2_501);
         let delay = rng.below(self.max_delay_ticks + 1);
-        if missed || truth.occluder.hides((x, y)) {
+        if truth.occluder.hides((x, y)) {
             return None;
         }
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
         let deliver = tick + delay;
-        // Sensors report metres; the normalizer quantizes back to mm.
         let m = |mm: i64| mm as f64 / 1000.0;
-        Some((
-            deliver,
+        let calibration = Calibration {
+            size: [1024, 1024],
+            focal_px: 320.0,
+        };
+        let depth = 75.0 - m(dz);
+        let u = 512.0 + calibration.focal_px * m(x + dx) / depth;
+        let v = 512.0 - calibration.focal_px * m(y + dy) / depth;
+        let image = ImageDetection {
+            track: CameraTrack {
+                source: DETECTOR_SOURCE_ID.into(),
+                session: 1,
+                local: 1,
+            },
+            class: EntityClass::Vehicle,
+            confidence_bp: u16::try_from(confidence).ok()?,
+            bounds: [u - 8.0, v - 4.0, u + 8.0, v + 4.0],
+            depth_m: (!missed).then_some(depth),
+            calibration,
+        };
+        let pose = Quaternion::from_xyzw(1.0, 0.0, 0.0, 0.0)
+            .and_then(|q| RigidTransform::from_parts(q, [0.0, 0.0, 75.0]))
+            .ok();
+        let fix = image.resolve(pose, None).ok()?.map(|position_m| {
+            let sequence = self.next_sequence;
+            self.next_sequence += 1;
             ObservationEnvelope {
-                source_id: DETECTOR_SOURCE_ID.into(),
-                source_session: 1,
+                source_id: image.track.source.clone(),
+                source_session: image.track.session,
                 sequence,
                 acquired_tick: tick,
                 clock_domain: SCENE_CLOCK_DOMAIN.into(),
@@ -84,11 +103,19 @@ impl Detector {
                 frame_id: SCENE_FRAME_ID.into(),
                 transform_version: 1,
                 payload: ObservationPayload::Detection {
-                    class: EntityClass::Vehicle,
-                    position_m: [m(x + dx), m(y + dy), m(dz)],
+                    class: image.class,
+                    position_m,
                     sigma_m: self.reported_sigma_m,
-                    confidence_bp: u16::try_from(confidence).unwrap_or(u16::MAX),
+                    confidence_bp: image.confidence_bp,
                 },
+            }
+        });
+        Some((
+            deliver,
+            Frame {
+                acquired_tick: tick,
+                image,
+                fix,
             },
         ))
     }

@@ -9,6 +9,21 @@ use verimap_domain::{
 };
 
 use crate::Simulator;
+use crate::camera::{CameraTrack, ImageDetection};
+use verimap_domain::ObjectId;
+
+/// Image evidence retained without changing track state.
+#[derive(Clone, Debug)]
+pub struct Unresolved {
+    /// Scene tick of exposure.
+    pub acquired_tick: u64,
+    /// Scene tick of delivery.
+    pub received_tick: u64,
+    /// Original measurement.
+    pub image: ImageDetection,
+    /// Last committed association, if one existed at delivery.
+    pub entity: Option<ObjectId>,
+}
 use crate::sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
 
 /// What happened to the observations this session received.
@@ -54,6 +69,8 @@ pub struct LocalSession {
     tracker: TrackerConfig,
     authority: Authority,
     stats: IngestStats,
+    binding: Option<(CameraTrack, ObjectId)>,
+    unresolved: Vec<Unresolved>,
 }
 
 impl LocalSession {
@@ -84,6 +101,8 @@ impl LocalSession {
             tracker: TrackerConfig::default(),
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
+            binding: None,
+            unresolved: Vec::new(),
         })
     }
 
@@ -130,14 +149,45 @@ impl LocalSession {
         if self.authority.journal().len() >= limit {
             return Err(CommandError::JournalFull { limit });
         }
-        let delivered = self.sim.step();
+        let delivered = self.sim.frames();
         changes.merge(self.authority.submit(Command::AdvanceClock {
             to_tick: self.sim.tick(),
         })?);
-        for envelope in &delivered {
-            changes.merge(self.ingest(envelope)?);
+        for frame in delivered {
+            if let Some(envelope) = frame.fix {
+                let committed = self.ingest(&envelope)?;
+                if let Some(id) = committed.entities.first() {
+                    self.binding = Some((frame.image.track, id.clone()));
+                }
+                changes.merge(committed);
+            } else {
+                let entity = self
+                    .binding
+                    .as_ref()
+                    .filter(|(key, id)| {
+                        *key == frame.image.track
+                            && self
+                                .authority
+                                .store()
+                                .entity(id)
+                                .is_some_and(|(_, entity)| entity.class() == frame.image.class)
+                    })
+                    .map(|(_, id)| id.clone());
+                // At most one exposure every two journalled clock ticks.
+                self.unresolved.push(Unresolved {
+                    acquired_tick: frame.acquired_tick,
+                    received_tick: self.sim.tick(),
+                    image: frame.image,
+                    entity,
+                });
+            }
         }
         Ok(())
+    }
+
+    /// Image-only reports in delivery order, including unassociated ones.
+    pub fn unresolved(&self) -> &[Unresolved] {
+        &self.unresolved
     }
 
     /// Submits an operator command.

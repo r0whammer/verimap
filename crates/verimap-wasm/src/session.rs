@@ -7,7 +7,7 @@ use verimap_protocol::bridge::{
 };
 use verimap_protocol::scene::{
     AnnotationDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto, ProblemDto, SceneUpdateDto,
-    SessionDto, TimelineDto, ViewModeDto,
+    SessionDto, TimelineDto, UnresolvedDto, ViewModeDto,
 };
 use verimap_protocol::site::SiteDto;
 use verimap_protocol::{PROTOCOL_VERSION, ProtocolVersion, U64String};
@@ -207,6 +207,23 @@ fn handle_negotiated(
                 detail: EntityDetailDto {
                     entity: EntityDto::new(entity, revision, store.tick()),
                     history: entity.history().map(FixDto::from).collect(),
+                    unresolved: live
+                        .unresolved()
+                        .iter()
+                        .rev()
+                        .filter(|o| {
+                            o.received_tick <= store.tick() && o.entity.as_ref() == Some(&id)
+                        })
+                        .take(16)
+                        .map(|o| UnresolvedDto {
+                            acquired_tick: o.acquired_tick.into(),
+                            received_tick: o.received_tick.into(),
+                            source_id: o.image.track.source.clone(),
+                            source_session: o.image.track.session,
+                            local_track: o.image.track.local,
+                            confidence_bp: o.image.confidence_bp,
+                        })
+                        .collect(),
                 },
             })
         }
@@ -628,6 +645,45 @@ mod tests {
         assert_eq!(
             error_code(send(&mut s, r#"{"type":"review_step","ticks":1}"#)),
             ErrorCode::WrongMode
+        );
+    }
+
+    #[test]
+    fn unresolved_history_respects_delivery_without_changing_the_fix() {
+        let mut s = ready();
+        update(send(&mut s, r#"{"type":"advance","ticks":40}"#));
+        let CoreEvent::EntityDetail { detail } =
+            send(&mut s, r#"{"type":"inspect_entity","id":"trk:1"}"#)
+        else {
+            panic!("missing detail")
+        };
+        let report = detail
+            .unresolved
+            .first()
+            .expect("expected camera depth dropout");
+        assert_eq!(report.source_id, verimap_sim::DETECTOR_SOURCE_ID);
+        assert_eq!((report.acquired_tick.0, report.received_tick.0), (24, 27));
+        assert!(
+            detail
+                .history
+                .iter()
+                .all(|fix| fix.acquired_tick != report.acquired_tick)
+        );
+        let before = report.received_tick.0 - 1;
+        update(send(
+            &mut s,
+            &format!(r#"{{"type":"review","tick":"{before}"}}"#),
+        ));
+        let CoreEvent::EntityDetail { detail } =
+            send(&mut s, r#"{"type":"inspect_entity","id":"trk:1"}"#)
+        else {
+            panic!("missing reviewed detail")
+        };
+        assert!(
+            detail
+                .unresolved
+                .iter()
+                .all(|o| o.received_tick.0 <= before)
         );
     }
 

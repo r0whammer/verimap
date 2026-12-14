@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.2**.
+The messages between the UI thread and the core worker. Version **0.3**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -24,7 +24,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.2)
+## Messages (0.3)
 
 Requests (UI → core):
 
@@ -36,7 +36,7 @@ Requests (UI → core):
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
-| `inspect_entity` | `id` | either | A track's details and history in the current view. |
+| `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
 | `review_step` | `ticks` (1–100) | review | Moves the review forward through the journal. |
 | `go_live` | — | either | Leaves review. |
@@ -102,7 +102,7 @@ deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.2 the only placement is
+saying where the height came from. In 0.3 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 

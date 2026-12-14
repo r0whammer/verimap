@@ -11,13 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod camera;
 mod rng;
 mod sensor;
 mod session;
 mod truth;
 
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
-pub use session::{Advanced, IngestStats, LocalSession};
+pub use session::{Advanced, IngestStats, LocalSession, Unresolved};
 use verimap_domain::{
     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SiteFrame, SiteId,
 };
@@ -28,7 +29,7 @@ pub const SCENE_VERSION: u32 = 2;
 
 /// Version of the simulator's behavior (sensors, noise, delivery). Bump it
 /// whenever the same seed would produce different observations.
-pub const SIMULATOR_VERSION: u32 = 1;
+pub const SIMULATOR_VERSION: u32 = 2;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;
@@ -57,7 +58,7 @@ pub struct Simulator {
     truth: truth::Truth,
     detector: sensor::Detector,
     /// Observations taken but not yet delivered, with delivery ticks.
-    in_flight: Vec<(u64, ObservationEnvelope)>,
+    in_flight: Vec<(u64, camera::Frame)>,
 }
 
 impl Simulator {
@@ -81,6 +82,13 @@ impl Simulator {
     /// tick, in (delivery tick, source sequence) order. Delivery order can
     /// differ from acquisition order.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
+        self.frames()
+            .into_iter()
+            .filter_map(|frame| frame.fix)
+            .collect()
+    }
+
+    fn frames(&mut self) -> Vec<camera::Frame> {
         self.tick += 1;
         if let Some(taken) = self.detector.sense(&self.truth, self.tick, &mut self.rng) {
             self.in_flight.push(taken);
@@ -91,7 +99,7 @@ impl Simulator {
             .drain(..)
             .partition(|(deliver, _)| *deliver <= now);
         self.in_flight = waiting;
-        due.sort_by_key(|(deliver, e)| (*deliver, e.sequence));
+        due.sort_by_key(|(deliver, e)| (*deliver, e.acquired_tick));
         due.into_iter().map(|(_, e)| e).collect()
     }
 }

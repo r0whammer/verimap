@@ -278,7 +278,7 @@ export function useSession(): Session {
 }
 
 /** The selected entity's history in the current view, refreshed whenever
- * its revision in the view changes. Null while unknown or not in view;
+ * the view clock or its revision changes. Null while unknown or not in view;
  * while a refresh is pending, the previous answer for the same entity. */
 export function useEntityDetail(session: Session, id: string | null): EntityDetailDto | null {
   const [latest, setLatest] = useState<EntityDetailDto | null>(null);
@@ -293,6 +293,6 @@ export function useEntityDetail(session: Session, id: string | null): EntityDeta
     return () => {
       current = false;
     };
-  }, [id, revision, inspect]);
+  }, [id, revision, inspect, session.scene?.timeline.tick]);
   return revision !== undefined && latest?.entity.id === id ? latest : null;
 }

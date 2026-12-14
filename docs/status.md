@@ -65,7 +65,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.2: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.3: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
@@ -219,9 +219,22 @@ the CI job summary, not a PR comment.
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
+| Simulated camera (#5) | implemented, tested | `crates/verimap-sim/src/camera.rs`, replay fixture and WASM inspector tests |
 
-Chunk state, pose/camera/LiDAR sources, surface rendering, and the rest of
-M2 are not started. Issues #1 and #3–#13.
+The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses
+a 320 px focal length and centred principal point. The single vehicle
+detector reports a 16 by 8 px box and optional axial depth. The resolver
+also accepts a known horizontal surface. The demo supplies no surface,
+so depth dropouts stay unresolved. Only resolved reports enter the scene
+normalizer and tracker. The ingest counters count those proposals.
+
+The session retains image-only reports separately from the event journal,
+bounded by the clock event limit. A matching camera, session and local
+track number link them to the last committed live association. Unmatched
+reports stay unassigned. Review filters by delivery tick. Raw image history
+requires the running session or seeded simulation replay.
+
+Chunk state, pose and LiDAR sources and surface rendering remain separate work.
 
 ## Not started
 
