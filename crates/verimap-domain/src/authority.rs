@@ -459,6 +459,53 @@ mod tests {
     }
 
     #[test]
+    fn chunk_edits_preserve_canonical_replay_and_reject_invalid_bases() {
+        use crate::{CELL_COUNT, Cell, SCENE_FRAME};
+        let mut a = Authority::new(site(), 1, 8);
+        let id = ChunkId::new(-1, 0).unwrap();
+        let mut cells = vec![Cell::unknown(); CELL_COUNT];
+        cells[0] = Cell::observed(-10, 500).unwrap();
+        let replace = |key| Command::ReplaceChunk {
+            chunk: SurfaceChunk::from_cells(key, SCENE_FRAME, &cells).unwrap(),
+        };
+        let delete = |base_revision| Command::DeleteChunk { id, base_revision };
+        assert_eq!(a.submit(delete(1)), Err(CommandError::ChunkNotFound { id }));
+        assert_eq!(
+            a.submit(replace(ChunkId::new(2, 0).unwrap())),
+            Err(CommandError::Invalid(DomainError::OutsideSite {
+                field: "chunk"
+            }))
+        );
+        assert!(a.journal().is_empty());
+
+        a.submit(replace(id)).unwrap();
+        let live = a.store().canonical_bytes();
+        assert_eq!(
+            a.submit(delete(2)),
+            Err(CommandError::ChunkPreconditionFailed {
+                id,
+                base_revision: 2,
+                current: 1
+            })
+        );
+        assert_eq!(a.store().canonical_bytes(), live);
+        a.submit(delete(1)).unwrap();
+        let deleted = a.store().canonical_bytes();
+        assert_ne!(live, deleted);
+        assert_eq!(a.submit(delete(2)), Err(CommandError::ChunkDeleted { id }));
+        assert_eq!(
+            a.submit(replace(id)),
+            Err(CommandError::Rejected(ApplyError::ChunkRefused {
+                id,
+                refusal: crate::Refusal::Tombstoned
+            }))
+        );
+        assert_eq!(a.journal().len(), 2);
+        assert_eq!(a.replay_to(1).unwrap().canonical_bytes(), live);
+        assert_eq!(a.replay_to(2).unwrap().canonical_bytes(), deleted);
+    }
+
+    #[test]
     fn exhausted_sequence_commits_nothing() {
         let mut a = Authority::new(site(), 1, 4);
         crate::store::tests::exhaust_sequence(&mut a.store);

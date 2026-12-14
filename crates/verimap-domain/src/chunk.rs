@@ -246,6 +246,9 @@ mod tests {
             known: false,
         };
         assert!(SurfaceChunk::from_cells(id, SCENE_FRAME, &bad).is_err());
+        bad[500].height_mm = 0;
+        bad[500].occupancy_bp = 1;
+        assert!(SurfaceChunk::from_cells(id, SCENE_FRAME, &bad).is_err());
         bad[500] = Cell::unknown();
         bad[3] = Cell {
             height_mm: 0,
@@ -255,6 +258,8 @@ mod tests {
         assert!(SurfaceChunk::from_cells(id, SCENE_FRAME, &bad).is_err());
         assert!(SurfaceChunk::from_cells(id, "lidar", &vec![Cell::unknown(); CELL_COUNT]).is_err());
         assert!(ChunkId::new(100_000, 0).is_err());
+        assert!(ChunkId::new(0, i32::MAX).is_err());
+        assert!(ChunkId::new(i32::MIN, 0).is_err());
     }
 
     #[test]
@@ -272,6 +277,7 @@ mod tests {
         assert_eq!(chunk.cell(1, 0), Some(&empty));
         assert_eq!(chunk.cell(0, 0).map(|cell| cell.is_known()), Some(false));
         assert_eq!(chunk.cell(32, 0), None);
+        assert_eq!(chunk.cell(0, 32), None);
         assert_eq!(chunk.frame(), SCENE_FRAME);
     }
 }

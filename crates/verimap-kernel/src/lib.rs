@@ -366,3 +366,28 @@ pub fn base_revision_matches(slot: Slot, base_revision: u64) -> bool {
         Slot::Vacant | Slot::Deleted { .. } => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_offsets_wrap_at_zero_and_reject_out_of_range_cells() {
+        for (cell, chunk, local) in [
+            (-33, -2, 31),
+            (-32, -1, 0),
+            (-1, -1, 31),
+            (0, 0, 0),
+            (32, 1, 0),
+        ] {
+            let split = chunk_cell(cell).ok().unwrap();
+            assert_eq!((split.chunk(), split.local()), (chunk, local));
+        }
+        for cell in [CELL_INDEX_MIN - 1, CELL_INDEX_MAX + 1] {
+            assert!(matches!(
+                chunk_cell(cell),
+                Err(KernelError::CoordinateOutOfRange)
+            ));
+        }
+    }
+}
