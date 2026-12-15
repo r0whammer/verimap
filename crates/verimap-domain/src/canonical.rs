@@ -11,7 +11,7 @@ use crate::store::{Record, Records};
 use crate::{Annotation, Cell, Entity, SceneStore, SurfaceChunk, TrackFix};
 
 /// Identifies the encoding; bump it whenever the layout changes.
-const MAGIC: &[u8] = b"verimap-scene-state-v2";
+const MAGIC: &[u8] = b"verimap-scene-state-v3";
 
 struct Encoder {
     out: Vec<u8>,
@@ -157,6 +157,13 @@ impl SceneStore {
                     e.u64(*revision);
                 }
             }
+        }
+        // Deletions already compensated by a restore, so a rebuilt store
+        // that would allow a second restore hashes differently.
+        let restored = self.restored();
+        e.len(restored.len());
+        for id in restored {
+            e.str(id.as_str());
         }
         e.out
     }

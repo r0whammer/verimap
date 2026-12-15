@@ -118,6 +118,13 @@ pub enum UiRequest {
         /// The revision the operator saw.
         base_revision: U64String,
     },
+    /// Compensate a live-session annotation edit. Deleted annotations return as new copies.
+    UndoAnnotation {
+        /// Original annotation ID.
+        id: String,
+        /// Sequence of the edit to compensate.
+        base_revision: U64String,
+    },
     /// Delete a track. Live mode only.
     RemoveEntity {
         /// Track ID.

@@ -59,6 +59,10 @@ impl Annotation {
         })
     }
 
+    pub(crate) fn with_id(self, id: ObjectId) -> Self {
+        Self { id, ..self }
+    }
+
     /// Stable annotation ID.
     pub fn id(&self) -> &ObjectId {
         &self.id

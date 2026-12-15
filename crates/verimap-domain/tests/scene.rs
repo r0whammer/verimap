@@ -258,6 +258,74 @@ fn deleted_tracks_stay_deleted_and_ids_are_not_reused() {
 }
 
 #[test]
+fn undo_checks_the_target_revision_and_preserves_sensor_updates() {
+    let mut a = authority();
+    let marker = add_marker(&mut a, "Gate");
+    let original = a.store().annotation(&marker).unwrap().1.clone();
+    let undo = |base_revision| Command::UndoAnnotation {
+        id: marker.clone(),
+        base_revision,
+    };
+    a.submit(Command::EditMarker {
+        id: marker.clone(),
+        base_revision: 1,
+        label: Some("Moved".into()),
+        position: Some((point(5, 6), Placement::GroundPlane)),
+    })
+    .unwrap();
+    let before = a.store().clone();
+    assert_eq!(
+        a.submit(undo(1)),
+        Err(CommandError::PreconditionFailed {
+            id: marker.clone(),
+            base_revision: 1,
+            current: 2,
+        })
+    );
+    assert_eq!(a.store(), &before);
+    assert_eq!(a.journal().len(), 2);
+
+    advance(&mut a, 1);
+    a.submit(observe(TrackTarget::New, 1, 3, 4)).unwrap();
+    let track = id("trk:1");
+    let sensor = a.store().entity(&track).unwrap().1.clone();
+    let prefix = a.journal().to_vec();
+    a.submit(undo(2)).unwrap();
+    assert_eq!(a.store().annotation(&marker), Some((5, &original)));
+    assert_eq!(a.store().entity(&track), Some((4, &sensor)));
+    assert_eq!(&a.journal()[..4], prefix);
+    assert_eq!(a.replay_to(2).unwrap(), before);
+    assert_eq!(&a.replay_to(5).unwrap(), a.store());
+}
+
+#[test]
+fn undo_creation_tombstones_and_undo_deletion_copies_only_once() {
+    let mut a = authority();
+    let marker = add_marker(&mut a, "Gate");
+    let undo = |base_revision| Command::UndoAnnotation {
+        id: marker.clone(),
+        base_revision,
+    };
+    a.submit(undo(1)).unwrap();
+    assert!(a.store().annotation(&marker).is_none());
+    assert!(matches!(
+        a.submit(undo(1)),
+        Err(CommandError::PreconditionFailed { current: 2, .. })
+    ));
+    a.submit(undo(2)).unwrap();
+    assert!(a.store().annotation(&marker).is_none());
+    let copy = a.store().annotation(&id("op:2")).unwrap().1;
+    assert_eq!(copy.label(), "Gate");
+    assert_eq!(copy.position(), &point(1, 2));
+    assert_eq!(a.submit(undo(2)), Err(CommandError::NothingToChange));
+    assert_eq!(a.journal().len(), 3);
+    // The restore is journaled, so a replayed store knows it too.
+    let replayed = a.replay_to(3).unwrap();
+    assert!(replayed.is_restored(&marker));
+    assert_eq!(&replayed, a.store());
+}
+
+#[test]
 fn edits_require_the_current_revision() {
     let mut a = authority();
     let m = add_marker(&mut a, "Gate");
@@ -811,9 +879,9 @@ proptest! {
     }
 }
 
-// Independent v2 layout for a single live marker in an otherwise empty scene.
+// Independent v3 layout for a single live marker in an otherwise empty scene.
 fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
-    let mut bytes = b"verimap-scene-state-v2".to_vec();
+    let mut bytes = b"verimap-scene-state-v3".to_vec();
     let string = |out: &mut Vec<u8>, value: &str| {
         out.extend(u64::try_from(value.len()).unwrap().to_le_bytes());
         out.extend(value.as_bytes());
@@ -833,6 +901,7 @@ fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
     }
     string(&mut bytes, "ground_plane");
     bytes.extend(0u64.to_le_bytes()); // no surface chunks
+    bytes.extend(0u64.to_le_bytes()); // no restored deletions
     bytes
 }
 
