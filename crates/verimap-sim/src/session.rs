@@ -3,6 +3,7 @@
 //! this code.
 
 mod archive;
+mod depth;
 
 pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
 
@@ -203,6 +204,7 @@ impl LocalSession {
         changes.merge(self.authority.submit(Command::AdvanceClock {
             to_tick: self.sim.tick(),
         })?);
+        self.capture_depth(changes)?;
         for delivery in delivered {
             match delivery {
                 Delivery::Pose(envelope) => changes.merge(self.ingest(&envelope)?),
@@ -427,6 +429,7 @@ mod tests {
                 event.payload,
                 verimap_domain::EventPayload::ClockAdvanced { .. }
                     | verimap_domain::EventPayload::EntityObserved { .. }
+                    | verimap_domain::EventPayload::ChunkReplaced { .. }
             )
         }));
         assert_eq!(

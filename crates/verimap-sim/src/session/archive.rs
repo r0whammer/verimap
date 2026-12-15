@@ -58,6 +58,7 @@ fn object_records(store: &verimap_domain::SceneStore) -> usize {
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 enum Record {
     Clock(u64),
+    Depth(u64, i32, i32),
     // Source sequence, acquisition tick, class, exact IEEE metre and sigma bits, confidence.
     Delivery(u64, u64, String, [u64; 3], u64, u16),
     // Track, class, source sequence, acquisition tick, millimetres, sigma, confidence.
@@ -147,6 +148,9 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
         } => {
             require_point_marker(annotation)?;
             Record::Restore(id(from), *deletion)
+        }
+        EventPayload::ChunkReplaced { chunk } if matches!(&event.provenance, Provenance::Observation(source) if source.source.as_str() == depth::SOURCE) => {
+            Record::Depth(event.tick, chunk.id().ix(), chunk.id().iy())
         }
         EventPayload::ChunkReplaced { .. } | EventPayload::ChunkDeleted { .. } => {
             return Err(ArchiveError::SurfaceChunks);
@@ -261,6 +265,12 @@ impl LocalSession {
                     }
                     let clock = Command::AdvanceClock { to_tick: *tick };
                     stage.submit(clock).map_err(|_| INVALID)?;
+                    // Regenerate the bounded product from the previous pose log.
+                    // Each resulting event must match its following Depth record.
+                    match stage.capture_depth(&mut Changes::default()) {
+                        Ok(()) | Err(CommandError::JournalFull { .. }) => {}
+                        Err(_) => return Err(INVALID),
+                    }
                     // Check each archived detection against the pinned source.
                     // deliver() also restores poses, unresolved frames, RNG,
                     // and the in-flight queue for resume.
@@ -318,6 +328,7 @@ impl LocalSession {
                     }
                     pending = envelopes.into_iter();
                 }
+                Record::Depth(..) => {} // regenerated at the clock boundary
                 Record::Fix(..) if observations => {} // already committed by ingest
                 Record::Fix(_, _, seq, tick, ..) => {
                     pending

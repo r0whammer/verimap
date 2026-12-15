@@ -32,6 +32,40 @@ fn run_in_chunks(ticks: u64, chunk: u32) -> LocalSession {
 }
 
 #[test]
+fn camera_coverage_grows_and_respects_deletion() {
+    use verimap_domain::{Command, EventPayload, Provenance};
+    let mut session = run_in_chunks(9, 9);
+    let known = |s: &LocalSession| {
+        s.authority()
+            .store()
+            .chunks()
+            .map(|(_, c)| c.cells().iter().filter(|cell| cell.is_known()).count())
+            .sum::<usize>()
+    };
+    assert_eq!(known(&session), 0);
+    let changed = session.advance(1).ok().unwrap();
+    assert!((1..=4).contains(&changed.chunks.len()));
+    assert_eq!(known(&session), 121);
+    let (revision, chunk) = session.authority().store().chunks().next().unwrap();
+    let id = chunk.id();
+    session
+        .submit(Command::DeleteChunk {
+            id,
+            base_revision: revision,
+        })
+        .unwrap();
+    session.advance(800).ok().unwrap();
+    assert!(session.authority().store().chunk(&id).is_none());
+    assert!(known(&session) > 121);
+    for event in session.authority().journal() {
+        if matches!(event.payload, EventPayload::ChunkReplaced { .. }) {
+            assert!(matches!(&event.provenance, Provenance::Observation(r)
+                if r.source.as_str() == "camera-depth" && r.sequence == event.tick));
+        }
+    }
+}
+
+#[test]
 fn journal_does_not_depend_on_tick_batching() {
     let one = run_in_chunks(500, 1);
     let seven = run_in_chunks(500, 7);

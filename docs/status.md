@@ -169,8 +169,8 @@ off the local server.
   archive parsing, continued simulation, interrupted import and state
   hashes across a browser reload. The 4,096 track and marker limit applies
   only to files: a live session can exceed it, and the Session panel shows
-  the count and warns before export stops working. Journals with surface
-  chunk events cannot be exported yet (typed refusal, no partial file).
+  the count and warns before export stops working. Simulated depth records regenerate from the pinned pose stream. Operator
+  chunk edits cannot be exported yet (typed refusal, no partial file).
   Line and polygon annotations are refused the same way, before any marker
   line is written.
 - **Annotation height is assumed.** Markers and every line or polygon
@@ -315,7 +315,16 @@ that association, or one whose class no longer matches, stays unassigned.
 Review filters by delivery tick. Raw image history requires the running
 session or seeded simulation replay.
 
-Camera-driven chunk fill (#65), surface rendering (#6–#7), and the rest of
+Simulator v4 (#65) samples an 11 × 11 m synthetic depth product every ten
+ticks from the freshest accepted pose (maximum age five ticks). The demo
+models flat ground and 0.75 m raised strips, independent of hidden meshes.
+Only unknown cells gain measurements. Deleted chunks stay deleted. At most
+four full replacements carry camera-depth provenance per capture. Replay
+regenerates them before processing that tick's deliveries. The simulator
+version change invalidates old demo manifests. Existing scene snapshots and
+deltas carry the resulting chunks.
+
+Surface rendering (#6–#7), and the rest of
 M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 

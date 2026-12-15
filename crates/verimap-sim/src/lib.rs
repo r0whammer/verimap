@@ -39,7 +39,8 @@ pub const SCENE_VERSION: u32 = 3;
 /// 3: the detector emits a pinhole image for every visible truth object.
 /// Depth resolves to a scene fix; a depth dropout is an unresolved image
 /// report and does not update a track.
-pub const SIMULATOR_VERSION: u32 = 3;
+/// 4: synthetic camera surface products from accepted poses.
+pub const SIMULATOR_VERSION: u32 = 4;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;

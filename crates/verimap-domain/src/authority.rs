@@ -99,6 +99,13 @@ pub enum Command {
         /// rejects a bad cell without producing a partial chunk.
         chunk: SurfaceChunk,
     },
+    /// Replace a chunk from a sensor-derived surface product.
+    ObserveChunk {
+        /// Complete validated replacement.
+        chunk: SurfaceChunk,
+        /// Observation supporting this replacement.
+        source: ObservationRef,
+    },
     /// Delete a chunk, if it is unchanged since `base_revision`.
     DeleteChunk {
         /// Chunk id.
@@ -460,6 +467,16 @@ impl Authority {
                     tick,
                     Provenance::Operator,
                     EventPayload::AnnotationDeleted { id },
+                )
+            }
+            Command::ObserveChunk { chunk, source } => {
+                if !chunk.id().intersects_xy(store.site().bounds()) {
+                    return Err(DomainError::OutsideSite { field: "chunk" }.into());
+                }
+                (
+                    tick,
+                    Provenance::Observation(source),
+                    EventPayload::ChunkReplaced { chunk },
                 )
             }
             Command::ReplaceChunk { chunk } => {
