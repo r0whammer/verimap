@@ -284,8 +284,7 @@ impl LocalSession {
                                         match stage.ingest_bounded(&envelope, MAX_OBJECTS) {
                                             Ok(committed) => {
                                                 let mut ids = committed.entities.iter();
-                                                if let (Some(id), None) = (ids.next(), ids.next())
-                                                {
+                                                if let (Some(id), None) = (ids.next(), ids.next()) {
                                                     stage.remember(
                                                         frame.image.track.clone(),
                                                         id.clone(),

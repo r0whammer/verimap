@@ -111,7 +111,8 @@ impl Simulator {
 
     /// Advances one tick and returns the pose samples and resolved fixes
     /// delivered at the new tick. Delivery order can differ from acquisition
-    /// order. Unresolved image reports are omitted; [`Self::deliver`] keeps them.
+    /// order. Unresolved image reports are omitted; the local session keeps
+    /// them through the full delivery path.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
         self.deliver()
             .into_iter()
