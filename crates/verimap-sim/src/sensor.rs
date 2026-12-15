@@ -119,13 +119,10 @@ impl Detector {
                     return None;
                 }
                 // Demo truth has a handful of objects; confidence is 7000..=9500.
-                // Overflow arms are allowlisted: neither bound is reachable here.
-                let Ok(local) = u32::try_from(index + 1) else {
-                    return None;
-                };
-                let Ok(confidence_bp) = u16::try_from(confidence) else {
-                    return None;
-                };
+                #[allow(clippy::cast_possible_truncation)]
+                let local = (index + 1) as u32;
+                #[allow(clippy::cast_possible_truncation)]
+                let confidence_bp = confidence as u16;
                 let m = |mm: i64| mm as f64 / 1000.0;
                 let depth = 75.0 - m(dz);
                 let u = 512.0 + calibration.focal_px * m(x + dx) / depth;

@@ -37,16 +37,6 @@
         "path": "crates/verimap-wasm/src/session.rs",
         "line": 98,
         "reason": "live session is assigned on the line above, so this fallback never runs"
-      },
-      {
-        "path": "crates/verimap-sim/src/sensor.rs",
-        "line": 124,
-        "reason": "demo truth enumerates a handful of objects; index+1 always fits u32"
-      },
-      {
-        "path": "crates/verimap-sim/src/sensor.rs",
-        "line": 127,
-        "reason": "detector confidence is 7000..=9500; u16::try_from never fails"
       }
     ]
   },
