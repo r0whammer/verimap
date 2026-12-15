@@ -91,7 +91,10 @@ export function EntityDetails({
         <p className="muted">Loading…</p>
       ) : (
         <div className="table-scroll">
-          <table className="history" aria-label="Observation history, newest first">
+          <table
+            className="history"
+            aria-label="Observation history, fixes then unresolved camera observations"
+          >
             <thead>
               <tr>
                 <th scope="col">Acquired</th>
@@ -111,6 +114,23 @@ export function EntityDetails({
                   <td>{decimal1(h.sigma_mm / 1000)}</td>
                   <td>{decimal1(h.confidence_bp / 100)}</td>
                   <td className="mono">#{h.source.sequence}</td>
+                </tr>
+              ))}
+              {detail?.unresolved.map((h) => (
+                <tr
+                  key={JSON.stringify([
+                    h.source_id,
+                    h.source_session,
+                    h.local_track,
+                    h.acquired_tick,
+                  ])}
+                >
+                  <td>{tick(h.acquired_tick)}</td>
+                  <td colSpan={2}>Unresolved</td>
+                  <td>{decimal1(h.confidence_bp / 100)}</td>
+                  <td title={h.source_id}>
+                    Camera {h.source_session}/{h.local_track}
+                  </td>
                 </tr>
               ))}
             </tbody>

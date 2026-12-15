@@ -3,7 +3,7 @@
 // Every scene change comes from the core; this hook only decides when to
 // ask (playback pacing, coalescing a dragged scrubber) and keeps the answers
 // in order.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   EntityDetailDto,
   PlacedPointDto,
@@ -13,6 +13,7 @@ import type {
 } from '../generated/protocol.ts';
 import { applyUpdate, type SceneSnapshot } from '../scene/model.ts';
 import { CoreBridge, type CoreAnswer, type CoreStatus } from '../worker/bridge.ts';
+import { detailFor, requestDetail, type DetailView, type KeyedDetail } from './entityDetail.ts';
 
 export const SPEEDS = [1, 2, 5, 10] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -314,21 +315,33 @@ export function useSession(): Session {
 }
 
 /** The selected entity's history in the current view, refreshed whenever
- * its revision in the view changes. Null while unknown or not in view;
- * while a refresh is pending, the previous answer for the same entity. */
+ * the view (mode, tick or sequence) changes. Null while unknown, not in
+ * view, or while the answer for the current view is pending or failed: an
+ * answer for a different view is never shown. */
 export function useEntityDetail(session: Session, id: string | null): EntityDetailDto | null {
-  const [latest, setLatest] = useState<EntityDetailDto | null>(null);
-  const revision = id === null ? undefined : session.scene?.entities.get(id)?.revision;
+  const [latest, setLatest] = useState<KeyedDetail | null>(null);
+  const inView = id !== null && session.scene?.entities.has(id) === true;
+  const timeline = session.scene?.timeline;
+  const mode = timeline?.mode;
+  const tick = timeline?.tick;
+  const sequence = timeline?.sequence;
+  const view = useMemo<DetailView | null>(
+    () =>
+      inView && mode !== undefined && tick !== undefined && sequence !== undefined
+        ? { id, mode, tick, sequence }
+        : null,
+    [id, inView, mode, tick, sequence],
+  );
   const { inspect } = session;
   useEffect(() => {
-    if (id === null || revision === undefined) return;
+    if (view === null) return;
     let current = true;
-    void inspect(id).then((d) => {
-      if (current) setLatest(d);
+    void requestDetail(inspect, view).then((answer) => {
+      if (current) setLatest(answer);
     });
     return () => {
       current = false;
     };
-  }, [id, revision, inspect]);
-  return revision !== undefined && latest?.entity.id === id ? latest : null;
+  }, [view, inspect]);
+  return detailFor(latest, view);
 }
