@@ -44,7 +44,9 @@ impl core::fmt::Display for ArchiveError {
             Self::Limit => "Session exceeds the file, journal or object limit",
             Self::Manifest => "Unsupported session manifest or integrity check failed",
             Self::SurfaceChunks => "Demo session files cannot hold surface chunk edits",
-            Self::PathAnnotations => "Demo session files cannot hold line or polygon annotations",
+            Self::PathAnnotations => {
+                "Demo session files cannot hold line or polygon annotations or surface corrections"
+            }
         })
     }
 }

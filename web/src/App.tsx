@@ -38,7 +38,7 @@ export function App() {
   const placing =
     editable &&
     placingState !== null &&
-    (placingState.kind === 'path'
+    (placingState.kind === 'path' || placingState.kind === 'correction'
       ? !placingState.target || scene.annotations.has(placingState.target.id)
       : placingState.kind === 'add' || scene.annotations.has(placingState.id))
       ? placingState
@@ -90,9 +90,25 @@ export function App() {
 
   const confirmPlacement = async () => {
     const p = placing;
+    if (p?.kind === 'correction') {
+      const point = p.point;
+      if (!point || p.missed || !p.height) return;
+      const id = await run(() =>
+        session.putGeometry({
+          type: 'put_correction',
+          target: p.target,
+          at: { ...point, z_m: Number(p.height) },
+        }),
+      );
+      if (id !== null) {
+        setPlacing(null);
+        setSelection({ kind: 'annotation', id });
+      }
+      return;
+    }
     if (p?.kind === 'path') {
       const id = await run(() =>
-        session.putPath({
+        session.putGeometry({
           type: 'put_path',
           target: p.target,
           label: p.label.trim(),
@@ -208,6 +224,16 @@ export function App() {
             }}
             onCenter={center}
             onMove={() => {
+              if (marker.placement === 'operator_height') {
+                setPlacing({
+                  kind: 'correction',
+                  target: { id: marker.id, base_revision: marker.revision },
+                  point: { x_m: marker.position.x_mm / 1000, y_m: marker.position.y_mm / 1000 },
+                  height: String(marker.position.z_mm / 1000),
+                  missed: false,
+                });
+                return;
+              }
               if (marker.vertices.length) {
                 setPlacing({
                   kind: 'path',
@@ -290,6 +316,15 @@ export function App() {
                 missed: false,
               });
             }}
+            onCorrect={() => {
+              setPlacing({
+                kind: 'correction',
+                target: null,
+                height: '0',
+                point: null,
+                missed: false,
+              });
+            }}
             onAddMarker={startAdd}
           />
           {session.notice && (
@@ -308,6 +343,9 @@ export function App() {
               onPoint={onPlace}
               onPath={setPlacing}
               busy={busy}
+              onHeight={(height) => {
+                setPlacing((p) => (p?.kind === 'correction' ? { ...p, height } : p));
+              }}
               onLabel={(label) => {
                 setPlacing((p) => (p?.kind === 'add' ? { ...p, label } : p));
               }}

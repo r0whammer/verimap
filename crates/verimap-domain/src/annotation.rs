@@ -12,6 +12,8 @@ pub enum Placement {
     /// ground of the demo site). The height is an assumption, not a pick
     /// of reconstructed surface.
     GroundPlane,
+    /// A cell-aligned surface patch at an explicitly entered height.
+    OperatorHeight,
 }
 
 impl Placement {
@@ -19,6 +21,7 @@ impl Placement {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::GroundPlane => "ground_plane",
+            Self::OperatorHeight => "operator_height",
         }
     }
 }
@@ -48,6 +51,11 @@ impl Annotation {
         validate_label("label", label, Self::LABEL_MAX_BYTES)?;
         let position = match placement {
             Placement::GroundPlane => position.with_z(0)?,
+            Placement::OperatorHeight => {
+                return Err(DomainError::OutOfRange {
+                    field: "marker placement",
+                });
+            }
         };
         Ok(Self {
             id,
@@ -56,6 +64,26 @@ impl Annotation {
             remaining: Vec::new(),
             closed: false,
             placement,
+        })
+    }
+
+    /// A 2 × 2 m footprint starting at the southwest corner of the
+    /// selected cell. The store checks all corners against site bounds.
+    pub fn correction(id: ObjectId, at: ScenePoint) -> Result<Self, DomainError> {
+        let x = at.x_mm().div_euclid(1000) * 1000;
+        let y = at.y_mm().div_euclid(1000) * 1000;
+        let z = at.z_mm();
+        Ok(Self {
+            id,
+            label: format!("Correction · {z} mm"),
+            position: ScenePoint::new(x, y, z)?,
+            remaining: vec![
+                ScenePoint::new(x + 2000, y, z)?,
+                ScenePoint::new(x + 2000, y + 2000, z)?,
+                ScenePoint::new(x, y + 2000, z)?,
+            ],
+            closed: true,
+            placement: Placement::OperatorHeight,
         })
     }
 

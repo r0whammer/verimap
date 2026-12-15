@@ -164,11 +164,19 @@ export function MarkerDetails({
   // when the marker or its revision changes.
   const [label, setLabel] = useState(marker.label);
   const labelId = useId();
+  const correction = marker.placement === 'operator_height';
   const changed = label !== marker.label && label.trim() !== '';
   return (
     <>
       <p className="selection-title" data-testid="selection-title">
-        {marker.closed ? 'Polygon' : marker.vertices.length ? 'Line' : 'Marker'} “{marker.label}”
+        {correction
+          ? 'Surface patch'
+          : marker.closed
+            ? 'Polygon'
+            : marker.vertices.length
+              ? 'Line'
+              : 'Marker'}{' '}
+        “{marker.label}”
       </p>
       <dl>
         <dt>
@@ -181,10 +189,13 @@ export function MarkerDetails({
         </dd>
         <dt>Height</dt>
         <dd>
-          {metres1(marker.position.z_mm)} — placed on the ground plane, not a measured surface
+          {correction
+            ? String(marker.position.z_mm) + ' mm above anchor · 2 × 2 m'
+            : metres1(marker.position.z_mm) +
+              ' — placed on the ground plane, not a measured surface'}
         </dd>
         <dt>Source</dt>
-        <dd>Operator annotation</dd>
+        <dd>{correction ? 'Operator correction' : 'Operator annotation'}</dd>
         <dt>ID</dt>
         <dd className="mono">{marker.id}</dd>
         <dt>Revision</dt>
@@ -219,7 +230,7 @@ export function MarkerDetails({
           Center on map
         </button>
         <button type="button" disabled={!editable || busy} onClick={onMove}>
-          {marker.vertices.length ? 'Edit vertices' : 'Move'}
+          {correction ? 'Edit correction' : marker.vertices.length ? 'Edit vertices' : 'Move'}
         </button>
         <button type="button" className="danger" disabled={!editable || busy} onClick={onDelete}>
           Delete
