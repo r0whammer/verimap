@@ -15,11 +15,22 @@ const fixture = JSON.parse(
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-async function playUntil(page: Page, tick: number) {
-  await page.getByLabel('Playback speed').selectOption('10');
+// Plays until `tick`, then pauses and leaves the speed at 10×. Under
+// software rendering, polling latency at 10× has overshot by about 90 ticks;
+// tests that need to stop near `tick` pass `precise` to play at 1×.
+async function playUntil(page: Page, tick: number, precise = false) {
+  const speed = page.getByLabel('Playback speed');
+  await speed.selectOption(precise ? '1' : '10');
   await button(page, 'Play').click();
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
+  await speed.selectOption('10');
+}
+
+// All four demo paths meet at (0, -40 m) on tick 120, where map picks are
+// ambiguous. Tests that pick a track stop well before then.
+async function expectSeparated(page: Page) {
+  expect(await shownTick(page), 'demo paths converge at tick 120').toBeLessThan(90);
 }
 
 test('the simulated detector reveals a track that can be selected from the list or the map', async ({
@@ -29,13 +40,14 @@ test('the simulated detector reveals a track that can be selected from the list 
   await openReady(page);
   await expect(page.getByRole('list', { name: 'Tracks' })).toHaveCount(0);
 
-  await playUntil(page, 40);
+  await playUntil(page, 40, true);
+  await expectSeparated(page);
   const tracks = page.getByRole('list', { name: 'Tracks' });
-  const track = tracks.getByRole('button', { name: /Vehicle trk:1/ });
+  const track = tracks.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
 
   await track.click();
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
   await expect(track).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('table', { name: /Observation history/ })).toBeVisible();
   await expect(
@@ -47,12 +59,12 @@ test('the simulated detector reveals a track that can be selected from the list 
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('selection-title')).toHaveCount(0);
   await pressMap(page, info);
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
 
   // The selection survives a 2D/3D switch.
   await button(page, '2D').click();
   await expect(page.getByTestId('view-mode')).toHaveText('2D');
-  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:1');
+  await expect(page.getByTestId('selection-title')).toHaveText('Vehicle trk:2');
 
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);
@@ -185,8 +197,9 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   test.slow(); // Two Cesium startups with software rendering.
   const seen = await watch(page);
   await openReady(page);
-  await playUntil(page, 40);
-  const track = page.getByRole('button', { name: /Vehicle trk:1/ });
+  await playUntil(page, 40, true);
+  await expectSeparated(page);
+  const track = page.getByRole('button', { name: /Vehicle trk:2/ });
   await expect(track).toBeVisible();
   await button(page, 'Add marker').click();
   await pressMap(page, info, 30, 20);
@@ -215,7 +228,7 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
 
   // Lists alone would still work even if the new renderer started empty.
   for (const [item, expected] of [
-    [track, 'Vehicle trk:1'],
+    [track, 'Vehicle trk:2'],
     [page.getByRole('button', { name: /Gate A/ }), 'Marker “Gate A”'],
   ] as const) {
     await item.click();
