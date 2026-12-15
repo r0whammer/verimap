@@ -3,6 +3,7 @@
 //! this code.
 
 mod archive;
+mod depth;
 
 pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
 
@@ -208,6 +209,7 @@ impl LocalSession {
         changes.merge(self.authority.submit(Command::AdvanceClock {
             to_tick: self.sim.tick(),
         })?);
+        self.capture_depth(changes)?;
         for delivery in delivered {
             match delivery {
                 Delivery::Pose(envelope) => changes.merge(self.ingest(&envelope)?),
@@ -406,6 +408,47 @@ mod tests {
     }
 
     #[test]
+    fn depth_requires_recent_pose_clips_to_site_and_skips_tombstones() {
+        let mut s = LocalSession::new(1).unwrap();
+        s.advance(9).ok().unwrap();
+        s.submit(Command::AdvanceClock { to_tick: 10 }).unwrap();
+        let limit = s.authority.journal().len();
+        let mut bounded = LocalSession::with_journal_limit(1, limit).unwrap();
+        assert_eq!(
+            bounded.advance(10).stopped,
+            Some(CommandError::JournalFull { limit })
+        );
+        assert!(bounded.authority.store().chunks().next().is_none());
+        let mut pose = s.poses.pop().unwrap();
+        s.poses.clear();
+        let mut changes = Changes::default();
+        s.capture_depth(&mut changes).unwrap();
+        assert!(changes.chunks.is_empty());
+        pose.acquired_tick = 1;
+        pose.position = verimap_domain::ScenePoint::new(100_000, 100_000, 0).unwrap();
+        s.poses.push(pose);
+        s.capture_depth(&mut changes).unwrap();
+        assert!(changes.chunks.is_empty());
+        s.poses.last_mut().unwrap().acquired_tick = 9;
+        s.capture_depth(&mut changes).unwrap();
+        assert_eq!(changes.chunks.len(), 4);
+        assert_eq!(
+            s.authority
+                .store()
+                .chunks()
+                .map(|(_, c)| c.cells().iter().filter(|c| c.is_known()).count())
+                .sum::<usize>(),
+            25
+        );
+        let (base_revision, c) = s.authority.store().chunks().next().unwrap();
+        let id = c.id();
+        s.submit(Command::DeleteChunk { id, base_revision })
+            .unwrap();
+        s.capture_depth(&mut changes).unwrap();
+        assert!(s.authority.store().chunk(&id).is_none());
+    }
+
+    #[test]
     fn poses_have_gaps_and_do_not_enter_the_journal() {
         let mut batched = LocalSession::new(1).unwrap();
         batched.advance(200);
@@ -432,6 +475,7 @@ mod tests {
                 event.payload,
                 verimap_domain::EventPayload::ClockAdvanced { .. }
                     | verimap_domain::EventPayload::EntityObserved { .. }
+                    | verimap_domain::EventPayload::ChunkReplaced { .. }
             )
         }));
         assert_eq!(

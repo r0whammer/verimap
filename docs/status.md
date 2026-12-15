@@ -169,8 +169,8 @@ off the local server.
   archive parsing, continued simulation, interrupted import and state
   hashes across a browser reload. The 4,096 track and marker limit applies
   only to files: a live session can exceed it, and the Session panel shows
-  the count and warns before export stops working. Journals with surface
-  chunk events cannot be exported yet (typed refusal, no partial file).
+  the count and warns before export stops working. Simulated depth records regenerate from the pinned pose stream. Operator
+  chunk edits cannot be exported yet (typed refusal, no partial file).
   Line and polygon annotations are refused the same way, before any marker
   line is written.
 - **Annotation height is assumed.** Markers and every line or polygon
@@ -297,15 +297,14 @@ The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses
 a 320 px focal length and centred principal point. Each visible object in
 `Truth::positions` gets its own camera-local track, a 16 by 8 px box, and
 optional axial depth. The resolver also accepts a known horizontal surface.
-The demo supplies no surface, so depth dropouts stay unresolved. Only
+The entity detector has no fallback surface, so depth dropouts stay unresolved. Only
 resolved reports enter the scene normalizer and tracker. The ingest
 counters count every delivered report: `received` is the sum of accepted,
 duplicate, late, rejected, `unresolved` (image-only reports with no 3D
 fix), and `poses`.
 
-Resolved fixes quantize to the same scene points as the pose-era detector,
-so the committed checkpoint hashes are unchanged. The fixture records
-simulator version 3.
+The v4 checkpoint hashes include authoritative camera surface events.
+Transient preview samples are excluded.
 
 The session retains image-only reports separately from the event journal.
 The journal bound stops the session, which stops that log growing. A
@@ -315,14 +314,25 @@ that association, or one whose class no longer matches, stays unassigned.
 Review filters by delivery tick. Raw image history requires the running
 session or seeded simulation replay.
 
+Simulator v4 (#65) samples an 11 × 11 m synthetic depth product every ten
+ticks from the freshest accepted pose (maximum age five ticks). The demo
+models flat ground and 0.75 m raised strips, independent of hidden meshes.
+Only unknown cells gain measurements. Deleted chunks stay deleted. At most
+four full replacements carry camera-depth provenance per capture. Replay
+regenerates them before processing that tick's deliveries. The simulator
+version change invalidates old demo manifests. Existing scene snapshots and
+deltas carry the resulting chunks.
+
 Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
-views (#6). The browser test supplies a chunk fixture on a worker tick.
+views (#6). The browser test follows camera updates across mode changes
+and a map restart.
+
 The live **Correct surface** tool (#8, protocol 0.5) places an operator-entered
 height over a 2 × 2 m patch. Select the correction to revise or delete it.
 Corrections are journaled and recoverable locally. The marker-only demo file
 format rejects histories with corrections, as it does for other polygons.
 
-Camera-driven chunk fill (#65) and M2 issues #7 and #9–#13 remain. Phone-path tracking: #63. Simulated LiDAR
+Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started

@@ -5,39 +5,35 @@ import { openReady, watch } from './support.ts';
 test('a moving session draws a chunk across morphs and restart', async ({ page }) => {
   const seen = await watch(page);
   await page.addInitScript(() => {
-    // Until the camera producer lands, add a bounded fixture to a real tick.
+    // Match GPU draws to real camera chunks. Each cell contributes one
+    // quad, with three extra quads for each hollow observed-empty cell.
+    const counts = new Set<number>();
     window.Worker = class extends Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
         this.addEventListener('message', (e: MessageEvent<CoreEvent>) => {
           if (e.data.type !== 'scene') return;
-          e.data.update.chunks.push({
-            id: '0,0',
-            ix: 0,
-            iy: 0,
-            revision: '1',
-            cells: Array.from({ length: 1024 }, (_, i) => ({
-              known: i > 0,
-              height_mm: i ? 500 : 0,
-              occupancy_bp: i > 1 ? 100 : 0,
-            })),
-          });
+          for (const { cells } of e.data.update.chunks) {
+            const empty = cells.filter((c) => c.known && c.occupancy_bp === 0).length;
+            counts.add((cells.length + 3 * empty) * 6);
+          }
         });
       }
     };
-    // One hollow cell contributes three extra quads. Check actual GPU draws.
     const gl = WebGL2RenderingContext.prototype;
     // Rebind the original method to each rendering context below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const draw = gl.drawElements;
     gl.drawElements = function (mode, count, type, offset) {
-      if (count === 1027 * 6 && this.canvas instanceof HTMLCanvasElement)
+      if (counts.has(count) && this.canvas instanceof HTMLCanvasElement)
         this.canvas.dataset['surface'] = 'drawn';
       draw.call(this, mode, count, type, offset);
     };
   });
   await openReady(page);
-  await page.getByRole('button', { name: 'Step', exact: true }).click();
+  test.setTimeout(90000);
+  for (let i = 0; i < 10; i++)
+    await page.getByRole('button', { name: 'Step', exact: true }).click();
   const canvas = page.locator('.map canvas');
   const drawn = async () => {
     await expect(canvas).toHaveAttribute('data-surface', 'drawn');

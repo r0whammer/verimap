@@ -60,6 +60,7 @@ fn object_records(store: &verimap_domain::SceneStore) -> usize {
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 enum Record {
     Clock(u64),
+    Depth(u64, i32, i32),
     // Source sequence, acquisition tick, class, exact IEEE metre and sigma bits, confidence.
     Delivery(u64, u64, String, [u64; 3], u64, u16),
     // Track, class, source sequence, acquisition tick, millimetres, sigma, confidence.
@@ -150,6 +151,9 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
             require_point_marker(annotation)?;
             Record::Restore(id(from), *deletion)
         }
+        EventPayload::ChunkReplaced { chunk } if matches!(&event.provenance, Provenance::Observation(source) if source.source.as_str() == depth::SOURCE) => {
+            Record::Depth(event.tick, chunk.id().ix(), chunk.id().iy())
+        }
         EventPayload::ChunkReplaced { .. } | EventPayload::ChunkDeleted { .. } => {
             return Err(ArchiveError::SurfaceChunks);
         }
@@ -186,6 +190,15 @@ fn append(body: &mut String, r: Record) -> ResultOf<()> {
     body.push_str(&line);
     body.push('\n');
     Ok(())
+}
+
+// A journal may end partway through a capture. The record comparison
+// still checks every committed replacement and rejects extra records.
+fn check_capture(result: Result<(), CommandError>) -> ResultOf<()> {
+    match result {
+        Ok(()) | Err(CommandError::JournalFull { .. }) => Ok(()),
+        Err(_) => Err(INVALID),
+    }
 }
 
 fn parse(line: &str) -> ResultOf<Record> {
@@ -263,6 +276,10 @@ impl LocalSession {
                     }
                     let clock = Command::AdvanceClock { to_tick: *tick };
                     stage.submit(clock).map_err(|_| INVALID)?;
+                    // Regenerate the bounded product from the previous pose log.
+                    // Each resulting event must match its following Depth record.
+                    let capture = stage.capture_depth(&mut Changes::default());
+                    check_capture(capture)?;
                     // Check each archived detection against the pinned source.
                     // deliver() also restores poses, unresolved frames, RNG,
                     // and the in-flight queue for resume.
@@ -320,6 +337,7 @@ impl LocalSession {
                     }
                     pending = envelopes.into_iter();
                 }
+                Record::Depth(..) => {} // regenerated at the clock boundary
                 Record::Fix(..) if observations => {} // already committed by ingest
                 Record::Fix(_, _, seq, tick, ..) => {
                     pending
@@ -550,6 +568,30 @@ mod tests {
     }
 
     #[test]
+    fn capture_errors_and_altered_depth_records_are_checked() {
+        assert_eq!(
+            check_capture(Err(CommandError::JournalFull { limit: 1 })),
+            Ok(())
+        );
+        assert_eq!(
+            check_capture(Err(CommandError::SequenceExhausted)),
+            Err(INVALID)
+        );
+        let mut s = demo();
+        s.advance(20).ok().unwrap();
+        let export = s.export_demo().unwrap();
+        let (_, body) = export.split_once('\n').unwrap();
+        let altered = body.replacen("Depth\":[10,", "Depth\":[11,", 1);
+        assert_ne!(body, altered);
+        for observations in [false, true] {
+            assert!(matches!(
+                LocalSession::import_demo(&file(&altered), observations),
+                Err(ArchiveError::Invalid)
+            ));
+        }
+    }
+
+    #[test]
     fn surface_chunks_are_refused_without_a_partial_file() {
         use verimap_domain::{CELL_COUNT, Cell, ChunkId, SCENE_FRAME, SurfaceChunk};
         let mut s = demo();
@@ -561,6 +603,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.export_demo(), Err(ArchiveError::SurfaceChunks));
+        let mut foreign = s.authority.journal().last().unwrap().clone();
+        foreign.provenance = Provenance::Observation(ObservationRef {
+            source: SourceId::new("source", "external").unwrap(),
+            sequence: 1,
+        });
+        assert_eq!(record(&foreign), Err(ArchiveError::SurfaceChunks));
         let deleted = Command::DeleteChunk {
             id,
             base_revision: s.authority.store().last_sequence(),
