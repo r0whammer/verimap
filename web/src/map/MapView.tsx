@@ -11,6 +11,8 @@ import {
 } from './CesiumMap.ts';
 
 export interface MapViewProps extends MapEvents {
+  reference: boolean;
+  surface: boolean;
   truth: boolean;
   site: SiteDto | null;
   scene: SceneSnapshot | null;
@@ -26,6 +28,8 @@ export interface MapViewProps extends MapEvents {
  * current props into it. A new adapter (after a remount) is rebuilt from
  * the props alone, so it always matches the authoritative scene. */
 export function MapView({
+  reference,
+  surface,
   truth,
   site,
   scene,
@@ -88,6 +92,15 @@ export function MapView({
     }
     if (scene) m.sync(scene.entities, scene.annotations);
   }, [site, scene]);
+
+  useEffect(() => {
+    const adapter = map.current;
+    if (!adapter || !site) return;
+    adapter.setReferenceVisible(reference);
+    // #6 adds this capability to the same adapter.
+    const renderer: CesiumMap & { setSurfaceVisible?(visible: boolean): void } = adapter;
+    renderer.setSurfaceVisible?.(surface);
+  }, [site, reference, surface]);
 
   useEffect(() => {
     map.current?.setSelection(selection);

@@ -51,7 +51,7 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
       {tracks.length === 0 ? (
         <p className="muted">
           {entities.size === 0
-            ? 'No tracks in this view. Press Play to run the simulated detector.'
+            ? 'No visible tracks. Check layers and filters or press Play.'
             : 'No matching tracks.'}
         </p>
       ) : (

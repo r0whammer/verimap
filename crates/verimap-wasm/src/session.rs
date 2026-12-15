@@ -407,6 +407,8 @@ fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
 fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
     IngestStatsDto {
+        pose_health: live.pose_health().into(),
+        detector_health: live.detector_health().into(),
         received: s.received.into(),
         unresolved: s.unresolved.into(),
         accepted: s.accepted.into(),

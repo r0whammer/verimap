@@ -318,10 +318,37 @@ pub struct TimelineDto {
     pub archive_object_limit: U64String,
 }
 
-/// Observation counts since the session started.
+/// Live source status, independent of scene review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceHealthDto {
+    /// Adapter running normally.
+    Healthy,
+    /// Running with gaps or other impairments.
+    Degraded,
+    /// Unavailable adapter.
+    Missing,
+}
+
+impl From<verimap_domain::SourceHealth> for SourceHealthDto {
+    fn from(value: verimap_domain::SourceHealth) -> Self {
+        use verimap_domain::SourceHealth;
+        match value {
+            SourceHealth::Healthy => Self::Healthy,
+            SourceHealth::Degraded => Self::Degraded,
+            SourceHealth::Unavailable => Self::Missing,
+        }
+    }
+}
+
+/// Live adapter health and observation counts since the session started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatsDto {
+    /// Live platform pose adapter.
+    pub pose_health: SourceHealthDto,
+    /// Live camera detector.
+    pub detector_health: SourceHealthDto,
     /// Delivered by sources. Equals accepted + rejected + duplicates + late
     /// + unresolved + poses.
     pub received: U64String,
@@ -461,6 +488,21 @@ pub struct SessionDto {
 mod tests {
     use super::*;
     use verimap_domain::{EntityClass, Freshness, Placement};
+
+    #[test]
+    fn source_status_wire_names() {
+        use verimap_domain::SourceHealth;
+        for (health, expected) in [
+            (SourceHealth::Healthy, "healthy"),
+            (SourceHealth::Degraded, "degraded"),
+            (SourceHealth::Unavailable, "missing"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(SourceHealthDto::from(health)).unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn class_and_freshness_use_stable_names() {

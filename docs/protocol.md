@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.4**.
+The messages between the UI thread and the core worker. Version **0.5**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,9 +23,7 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-`recovering` is part of protocol **0.4** (`PROTOCOL_VERSION` in
-`verimap-protocol`), not a later minor. This build's 0.4 bridge is the
-message list below, including that event.
+The bridge has supported `recovering` since protocol **0.4**.
 
 After the handshake, an `error` with code `internal` stops the writer. The
 UI sets Failed, terminates the worker, and stays there until reload.
@@ -42,7 +40,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.4)
+## Messages (0.5)
 
 Requests (UI → core):
 
@@ -104,6 +102,8 @@ it.
   unresolved + poses`. `unresolved` counts image-only camera reports without
   a 3D fix, which appear in history but never change track state. `poses`
   counts accepted platform poses, which are not scene events (0.4).
+  In 0.5, `stats.pose_health` and `stats.detector_health` report live
+  adapter health (healthy, degraded or missing), including during review.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 
@@ -190,7 +190,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.4**. The
+core are built from the same constant. This build speaks **0.5**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

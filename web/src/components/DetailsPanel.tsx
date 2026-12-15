@@ -2,15 +2,25 @@ import { useId, useState, type ReactNode } from 'react';
 import { UI_BUILD } from '../build-info.ts';
 import { degrees, metres } from '../format.ts';
 import { PROTOCOL_VERSION, type ProtocolVersion, type TimelineDto } from '../generated/protocol.ts';
-import type { Pick, ViewMode } from '../map/CesiumMap.ts';
+import { CLASS_LABEL, type Pick, type ViewMode } from '../map/CesiumMap.ts';
 import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 export interface DetailsPanelProps {
-  truth: boolean;
-  onTruth: (enabled: boolean) => void;
+  layers: {
+    reference: boolean;
+    surface: boolean;
+    tracks: boolean;
+    annotations: boolean;
+    truth: boolean;
+    trackClass: string;
+    minimum: number;
+  };
+  onLayers: (layers: DetailsPanelProps['layers']) => void;
+  visible: Session['scene'];
+  surfaceAvailable: boolean;
   session: Session;
   selection: Pick | null;
   /** The selected object's details, or null for none. */
@@ -36,8 +46,10 @@ const CORE_LABEL: Record<CoreStatus['state'], string> = {
 /** Sidebar on wide screens, collapsible bottom sheet on narrow ones. All
  * text from the core (site name, labels, messages) is rendered as text. */
 export function DetailsPanel({
-  truth,
-  onTruth,
+  layers,
+  onLayers,
+  visible,
+  surfaceAvailable,
   session,
   selection,
   selectionDetails,
@@ -52,6 +64,21 @@ export function DetailsPanel({
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const { core, scene } = session;
+  const toggle = (
+    key: 'reference' | 'surface' | 'tracks' | 'annotations' | 'truth',
+    label: string,
+  ) => (
+    <label className="layer-toggle">
+      <input
+        type="checkbox"
+        checked={layers[key]}
+        onChange={(e) => {
+          onLayers({ ...layers, [key]: e.target.checked });
+        }}
+      />
+      {label}
+    </label>
+  );
   const heading = (name: string) => `${bodyId}-${name}`;
 
   return (
@@ -94,30 +121,69 @@ export function DetailsPanel({
 
         {scene && (
           <section aria-label="Layers">
-            <label className="layer-toggle">
-              <input
-                type="checkbox"
-                checked={truth}
-                onChange={(e) => {
-                  onTruth(e.target.checked);
-                }}
-              />
-              Debug truth
-            </label>
-            {truth && (
+            <h2>Layers</h2>
+            {toggle('reference', 'Reference ground')}
+            {toggle('surface', 'Reconstructed surface')}
+            {!surfaceAvailable && (
+              <p className="muted">
+                Surface rendering unavailable in this build. Visibility preference only.
+              </p>
+            )}
+            {toggle('tracks', 'Entity tracks')}
+            {toggle('annotations', 'Operator annotations')}
+            {toggle('truth', 'Debug truth')}
+            {layers.truth && (
               <p>
                 Magenta rings and paths show true motion. Orange outlines the building that blocks
                 detections.
               </p>
             )}
+            <label className="field">
+              Track class
+              <select
+                value={layers.trackClass}
+                onChange={(e) => {
+                  onLayers({ ...layers, trackClass: e.target.value });
+                }}
+              >
+                <option value="all">All classes</option>
+                {Object.entries(CLASS_LABEL).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Minimum confidence ({layers.minimum}%)
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={layers.minimum}
+                aria-valuetext={`${layers.minimum}%`}
+                onChange={(e) => {
+                  onLayers({ ...layers, minimum: e.target.valueAsNumber });
+                }}
+              />
+            </label>
+            <h3>Live sensor status</h3>
+            <dl>
+              <dt>Camera</dt>
+              <dd>{core.state === 'ready' ? scene.stats.detector_health : 'missing'}</dd>
+              <dt>Platform pose</dt>
+              <dd data-testid="pose-health">
+                {core.state === 'ready' ? scene.stats.pose_health : 'missing'}
+              </dd>
+            </dl>
           </section>
         )}
-        {scene && (
+        {visible && (
           <section aria-labelledby={heading('objects')}>
             <h2 id={heading('objects')}>Objects</h2>
             <ObjectList
-              entities={scene.entities}
-              annotations={scene.annotations}
+              entities={visible.entities}
+              annotations={visible.annotations}
               selection={selection}
               onSelect={onSelect}
             />
@@ -323,6 +389,8 @@ export function DetailsPanel({
         <section aria-labelledby={heading('legend')}>
           <h2 id={heading('legend')}>Legend</h2>
           <ul className="legend">
+            <li>Debug truth: magenta rings and routes, orange building outline.</li>
+            <li>Reconstructed surface: observed height and occupancy cells.</li>
             <li>
               <span className="swatch swatch-track" aria-hidden="true" /> Track: detected object,
               labelled with class and ID. Colour shows class.
