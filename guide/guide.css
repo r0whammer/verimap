@@ -1,3 +1,9 @@
+main progress {
+    width: clamp(4rem, 10vw, 12rem);
+    height: 1rem;
+    accent-color: #168574;
+}
+
 main {
     line-height: 1.6;
     padding-bottom: 2rem;

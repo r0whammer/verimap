@@ -1,6 +1,8 @@
 # Summary
 
-[VeriMap](index.md)
+[Home](index.md)
+
+[Roadmap](roadmap.md)
 
 # Use the demo
 
@@ -13,4 +15,5 @@
 # Develop
 
 - [Architecture](architecture.md)
+- [Code reference](reference.md)
 - [Contribute](contribute.md)

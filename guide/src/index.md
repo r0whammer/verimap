@@ -1,13 +1,14 @@
-# VeriMap
+# Verimap
 
 **Explore a simulated site in 2D and 3D.** Use VeriMap to follow moving objects, mark places of interest and replay what the detector saw. The browser demo lets operators practice with a repeatable scenario on a desktop or phone.
 
 <nav class="routes" aria-label="Guide shortcuts">
 
 [Get started →](start.md)
+[Roadmap](roadmap.md)
+[Code reference](reference.md)
 [Architecture](architecture.md)
 [Contribute](contribute.md)
-[Project status](https://github.com/r0whammer/verimap/blob/main/docs/status.md)
 
 </nav>
 

@@ -14,8 +14,8 @@ For the full checks, run `just proofs-cache` once to fetch the Lean cache, then 
 
 Edit chapters in `guide/src` and register new ones in `SUMMARY.md`. Use relative Markdown links between chapters. Capture the production demo with synthetic data, store screenshots in `guide/src/images` and explain the result in a caption. Check the narrow layout as well.
 
-- `just docs` builds the offline guide. Open `target/guide/index.html`.
-- `just docs-check` checks the rendered local links, headings and assets, then builds the kernel and domain API reference with warnings and missing documentation treated as errors. External sites are skipped so the guide check works offline.
-- Open `target/doc/verimap_domain/index.html` for the generated domain reference. Document public items with rustdoc, including units and failure conditions where relevant. This gate covers existing and new public API in both crates. Private implementation details still need human review.
+- `just docs` builds the guide and [code reference](reference.md). Open `target/guide/index.html`. Cache locked dependencies with `cargo fetch --locked` before working offline.
+- `just docs-check` also checks local chapter links, headings, assets and links into rustdoc. It skips external sites.
+- Rustdoc runs with warnings and missing documentation treated as errors for every workspace library. Document public items, including units and failure conditions. Private items appear in the reference even without comments, so explain their invariants during review.
 
 Keep progress claims in [implementation status](https://github.com/r0whammer/verimap/blob/main/docs/status.md).

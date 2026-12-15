@@ -22,6 +22,9 @@ class Page(HTMLParser):
 def check(root):
     pages = {}
     for path in root.rglob("*.html"):
+        # Rustdoc owns its internal navigation. Check guide links into it below.
+        if path.is_relative_to(root / "api"):
+            continue
         page = Page()
         page.feed(path.read_text(encoding="utf-8"))
         pages[path] = page

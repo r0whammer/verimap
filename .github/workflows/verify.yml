@@ -168,7 +168,7 @@ jobs:
           path: proofs/.lake/packages/aeneas/backends/lean/.lake/build
           key: aeneas-lean-${{ runner.os }}-${{ hashFiles('proofs/lean-toolchain', 'proofs/lake-manifest.json') }}
 
-      - name: Build guide, check links and require documented kernel and domain APIs
+      - name: Build guide, check links and require documented workspace library APIs
         run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just docs-check
 
       - name: Check proofs, audit axioms and placeholders, and the proof inventory
