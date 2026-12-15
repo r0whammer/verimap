@@ -82,6 +82,9 @@ pub struct LocalSession {
     stats: IngestStats,
     /// Accepted poses, oldest first, capped so a long run stays bounded.
     poses: Vec<PlatformPose>,
+    // Latest transient sensor batch. Never part of the authority or journal.
+    depth_preview: Vec<verimap_domain::ScenePoint>,
+    depth_tick: u64,
     /// Last committed entity for each camera track.
     bindings: Vec<(CameraTrack, ObjectId)>,
     unresolved: Vec<Unresolved>,
@@ -130,6 +133,8 @@ impl LocalSession {
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
             poses: Vec::new(),
+            depth_preview: Vec::new(),
+            depth_tick: 0,
             bindings: Vec::new(),
             unresolved: Vec::new(),
         })

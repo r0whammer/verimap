@@ -137,9 +137,14 @@ fn handle_negotiated(
         UiRequest::Hello { .. } => Err(RequestError::new(ErrorCode::Internal, "unexpected hello")),
         UiRequest::Advance { ticks } => {
             require_live(review)?;
+            let previous_depth = live.depth_preview().0;
             let advanced = live.advance(ticks);
             let problem = advanced.stopped.as_ref().map(problem);
             let mut update = delta_update(live, None, &advanced.changes);
+            let (tick, points) = live.depth_preview();
+            if tick != previous_depth {
+                update.depth_preview = Some(points.iter().map(Into::into).collect());
+            }
             update.problem = problem;
             Ok(scene(update))
         }
@@ -440,6 +445,9 @@ fn full_update(live: &LocalSession, review: Option<&Review>) -> SceneUpdateDto {
     let store = view_store(live, review);
     SceneUpdateDto {
         replace: true,
+        depth_preview: review
+            .is_none()
+            .then(|| live.depth_preview().1.iter().map(Into::into).collect()),
         timeline: timeline(live, review),
         stats: stats(live),
         entities: store
@@ -463,6 +471,7 @@ fn delta_update(live: &LocalSession, review: Option<&Review>, changes: &Changes)
     let store = view_store(live, review);
     let mut update = SceneUpdateDto {
         replace: false,
+        depth_preview: None,
         timeline: timeline(live, review),
         stats: stats(live),
         entities: Vec::new(),
@@ -549,6 +558,24 @@ mod tests {
             CoreEvent::StateHash { hash, .. } => hash,
             other => panic!("expected a hash, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn depth_coalesces_and_does_not_leak_into_review() {
+        let mut s = ready();
+        let step = |s: &mut CoreSession, n| {
+            update(send(s, &format!(r#"{{"type":"advance","ticks":{n}}}"#)))
+        };
+        assert!(step(&mut s, 9).depth_preview.is_none());
+        let first = step(&mut s, 1).depth_preview.unwrap();
+        assert_eq!(first.len(), 484);
+        let last = step(&mut s, 30).depth_preview.unwrap();
+        assert_eq!(last.len(), 484);
+        assert_ne!(last, first);
+        let review = update(send(&mut s, r#"{"type":"review","tick":"10"}"#));
+        assert!(review.replace && review.depth_preview.is_none());
+        let live = update(send(&mut s, r#"{"type":"go_live"}"#));
+        assert_eq!(live.depth_preview, Some(last));
     }
 
     #[test]

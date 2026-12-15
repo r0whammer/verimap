@@ -77,7 +77,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.6: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.7: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -322,6 +322,12 @@ four full replacements carry camera-depth provenance per capture. Replay
 regenerates them before processing that tick's deliveries. The simulator
 version change invalidates old demo manifests. Existing scene snapshots and
 deltas carry the resulting chunks.
+
+The optional point preview (#7, bridge 0.7) shows the newest live capture
+as one Cesium collection. Each uniform product tile supplies four samples.
+Dense mode caps points at 484 on desktop and 160 on narrow or coarse-pointer
+devices. Sparse mode caps both at 64. The preview starts off and clears
+during review. These are conservative demo limits, not throughput claims.
 
 Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
 views (#6). The browser test follows camera updates across mode changes

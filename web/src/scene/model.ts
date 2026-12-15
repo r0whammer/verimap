@@ -7,11 +7,13 @@ import type {
   EntityDto,
   IngestStatsDto,
   ProblemDto,
+  PointMmDto,
   SceneUpdateDto,
   TimelineDto,
 } from '../generated/protocol.ts';
 
 export interface SceneSnapshot {
+  readonly depthPreview: readonly PointMmDto[];
   readonly entities: ReadonlyMap<string, EntityDto>;
   readonly annotations: ReadonlyMap<string, AnnotationDto>;
   readonly chunks: ReadonlyMap<string, ChunkDto>;
@@ -37,6 +39,7 @@ function merged<T extends { id: string }>(
 export function applyUpdate(previous: SceneSnapshot | null, update: SceneUpdateDto): SceneSnapshot {
   const replace = update.replace || previous === null;
   return {
+    depthPreview: update.depth_preview ?? (replace ? [] : previous.depthPreview),
     entities: merged(previous?.entities, replace, update.entities, update.removed_entities),
     annotations: merged(
       previous?.annotations,
@@ -56,6 +59,7 @@ export function applyUpdate(previous: SceneSnapshot | null, update: SceneUpdateD
 export function replacingUpdate(snapshot: SceneSnapshot): SceneUpdateDto {
   return {
     replace: true,
+    depth_preview: [...snapshot.depthPreview],
     timeline: snapshot.timeline,
     stats: snapshot.stats,
     entities: [...snapshot.entities.values()],
@@ -66,4 +70,16 @@ export function replacingUpdate(snapshot: SceneSnapshot): SceneUpdateDto {
     removed_chunks: [],
     problem: snapshot.problem,
   };
+}
+
+/** Uniformly subsample the latest batch in O(budget), without changing scene data. */
+export function previewPoints(points: readonly PointMmDto[], budget: number) {
+  if (budget <= 0) return [];
+  if (points.length <= budget) return points;
+  const result: PointMmDto[] = [];
+  for (let i = 0; i < budget; i++) {
+    const index = Math.floor(((i + 0.5) * points.length) / budget);
+    result.push(...points.slice(index, index + 1));
+  }
+  return result;
 }

@@ -161,6 +161,7 @@ export class CesiumMap {
   // Scene content, keyed by object ID. Collections are created once and
   // reused; individual primitives are added and removed as objects come
   // and go, so stable IDs keep stable render objects.
+  readonly #depthPoints = new PointPrimitiveCollection();
   readonly #truthLines = new PolylineCollection();
   readonly #truthPoints = new PointPrimitiveCollection();
   readonly #entityPoints = new PointPrimitiveCollection();
@@ -215,6 +216,7 @@ export class CesiumMap {
     scene.screenSpaceCameraController.minimumZoomDistance = 5;
     for (const collection of [
       this.#rings,
+      this.#depthPoints,
       this.#truthLines,
       this.#truthPoints,
       this.#entityPoints,
@@ -556,6 +558,19 @@ export class CesiumMap {
     );
   }
 
+  /** One transient batch, independent of track and annotation graphics. */
+  setDepthPreview(points: readonly PointMmDto[]): void {
+    this.#depthPoints.removeAll();
+    for (const p of points) {
+      this.#depthPoints.add({
+        position: this.#fixed(p.x_mm, p.y_mm, p.z_mm + 50),
+        pixelSize: 3,
+        color: Color.CYAN,
+      });
+    }
+    this.#requestRender();
+  }
+
   #position(p: PointMmDto): Cartesian3 {
     return this.#fixed(p.x_mm, p.y_mm, p.z_mm);
   }
@@ -755,11 +770,17 @@ export class CesiumMap {
       this.#events.onPlace(this.#groundPoint(event.position));
       return;
     }
-    const scene = this.#widget.scene;
-    const pick = this.#truthPoints.length
-      ? scene.drillPick(event.position).map(pickOf).find(Boolean)
-      : pickOf(scene.pick(event.position));
-    this.#events.onPick(pick ?? null);
+    // Preview points must never intercept a track or marker tap.
+    this.#depthPoints.show = false;
+    try {
+      const scene = this.#widget.scene;
+      const pick = this.#truthPoints.length
+        ? scene.drillPick(event.position).map(pickOf).find(Boolean)
+        : pickOf(scene.pick(event.position));
+      this.#events.onPick(pick ?? null);
+    } finally {
+      this.#depthPoints.show = true;
+    }
   };
 
   /** For asynchronous callbacks that can outlive the widget. */

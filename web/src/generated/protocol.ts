@@ -301,6 +301,10 @@ export interface SceneUpdateDto {
    */
   chunks: ChunkDto[];
   /**
+   * Latest transient scene-mm batch. Omission retains it on deltas.
+   */
+  depth_preview?: PointMmDto[] | null;
+  /**
    * Tracks added or changed.
    */
   entities: EntityDto[];
@@ -719,4 +723,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 6 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 7 };

@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.6**.
+The messages between the UI thread and the core worker. Version **0.7**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,7 +23,7 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-The bridge has supported `recovering` since protocol **0.4**.
+The `recovering` event introduced in 0.4 remains part of the 0.7 bridge.
 
 After the handshake, an `error` with code `internal` stops the writer. The
 UI sets Failed, terminates the worker, and stays there until reload.
@@ -40,7 +40,17 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.6)
+## Transient point preview (0.7)
+
+A scene update can include `depth_preview`, a complete batch of scene-frame
+`PointMmDto` samples. A delta without a batch retains the previous one. An
+empty array clears the preview. Replacement snapshots discard prior samples,
+including on entry to review. Returning live restores the latest batch.
+An advance spanning several captures sends only the newest one. The demo
+produces at most 484 samples per capture. These points have no journal
+identity, persistence, picking target or effect on canonical hashes.
+
+## Messages (0.7)
 
 Requests (UI → core):
 
@@ -199,7 +209,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.6**. The
+core are built from the same constant. This build speaks **0.7**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

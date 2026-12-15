@@ -82,3 +82,24 @@ test('narrow screens show details as a collapsible bottom sheet', async ({ page 
   );
   await expect(page.getByTestId('site-name')).toBeHidden();
 });
+
+test('live depth preview respects device and sparse budgets', async ({ page }) => {
+  const seen = await watch(page);
+  await page.goto('/');
+  await expect(page.getByTestId('core-status')).toHaveText('Ready');
+  const preview = page.getByRole('combobox', { name: 'Depth preview' });
+  await expect(preview).toHaveValue('0');
+  await preview.selectOption({ index: 2 });
+  const cap = await page.evaluate(() =>
+    matchMedia('(pointer: coarse), (max-width: 760px)').matches ? 160 : 484,
+  );
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  const count = page.getByTestId('depth-count');
+  await expect(count).toHaveText(`${cap} of 484 points shown · limit ${cap}`);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await preview.selectOption('64');
+  await expect(count).toHaveText('64 of 484 points shown · limit 64');
+  await preview.selectOption('0');
+  await expect(count).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});

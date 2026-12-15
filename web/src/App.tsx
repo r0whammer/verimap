@@ -6,6 +6,7 @@ import { Timeline } from './components/Timeline.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import type { CesiumMap, Pick, ViewMode } from './map/CesiumMap.ts';
 import { MapView } from './map/MapView.tsx';
+import { previewPoints } from './scene/model.ts';
 import { useEntityDetail, useSession } from './session/useSession.ts';
 
 const MAX_PROBLEMS = 5;
@@ -22,6 +23,9 @@ export function App() {
   const session = useSession();
   const { core, scene } = session;
   const [map, setMap] = useState<CesiumMap | null>(null);
+  const [pointBudget, setPointBudget] = useState(0);
+  const batch = scene?.depthPreview;
+  const points = useMemo(() => previewPoints(batch ?? [], pointBudget), [batch, pointBudget]);
   const [layers, setLayers] = useState({
     reference: true,
     surface: true,
@@ -298,6 +302,7 @@ export function App() {
       <main className="map-area">
         <MapView
           key={mapKey}
+          points={points}
           truth={layers.truth}
           reference={layers.reference}
           surface={layers.surface}
@@ -403,6 +408,9 @@ export function App() {
         </div>
       </main>
       <DetailsPanel
+        pointBudget={pointBudget}
+        pointCount={points.length}
+        onPointBudget={setPointBudget}
         layers={layers}
         onLayers={setLayers}
         visible={visible}
