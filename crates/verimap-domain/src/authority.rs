@@ -670,7 +670,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn chunk_edits_preserve_canonical_replay_and_reject_invalid_bases() {
         use crate::{CELL_COUNT, Cell, SCENE_FRAME};
         let mut a = Authority::new(site(), 1, 8);
