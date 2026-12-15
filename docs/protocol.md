@@ -244,3 +244,12 @@ event fails with `rejected` ("Demo session files cannot hold surface chunk
 edits") before any file is produced, and the importer has no chunk record, so a
 file cannot introduce one. The UI has no chunk command yet, so a live demo
 session never contains such events today.
+
+Demo files also refuse a line or polygon. A path is more than one point;
+export returns `rejected` ("Demo session files cannot hold line or polygon
+annotations") instead of storing the first vertex as a marker. Operator
+commands on this build only place markers. `Annotation::is_marker` is false
+when further vertices exist, and export fails closed on that predicate. The
+worker still passes `import_session` straight to `Core.import_session`. That
+bulk path is not the 64 KiB `parse_request` limit, which applies only to
+`Core.handle` JSON.

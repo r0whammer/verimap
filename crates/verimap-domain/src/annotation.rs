@@ -23,12 +23,18 @@ impl Placement {
     }
 }
 
-/// An operator-placed marker.
+/// An operator annotation. A marker has no additional vertices.
+///
+/// Operator commands on this branch only build markers. `remaining` is here
+/// so a line or polygon — one that `is_marker` rejects — cannot be archived
+/// as its first point. Path drawing lives with the line/polygon change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Annotation {
     id: ObjectId,
     label: String,
     position: ScenePoint,
+    remaining: Vec<ScenePoint>,
+    closed: bool,
     placement: Placement,
 }
 
@@ -51,6 +57,8 @@ impl Annotation {
             id,
             label: label.to_owned(),
             position,
+            remaining: Vec::new(),
+            closed: false,
             placement,
         })
     }
@@ -65,7 +73,29 @@ impl Annotation {
         &self.label
     }
 
-    /// Marker position.
+    /// Whether to connect the final vertex to the first.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether this annotation is a single pin.
+    ///
+    /// False when `remaining` is non-empty. Demo export must use this and
+    /// refuse the rest: [`Self::position`] is only the first vertex of a path.
+    pub fn is_marker(&self) -> bool {
+        self.remaining.is_empty()
+    }
+
+    /// One more vertex, on the ground plane. Not an operator command.
+    ///
+    /// Makes [`Self::is_marker`] false so export can refuse a path instead of
+    /// writing `position()` and dropping the rest.
+    pub fn with_extra_vertex(mut self, extra: ScenePoint) -> Result<Self, DomainError> {
+        self.remaining.push(extra.with_z(0)?);
+        Ok(self)
+    }
+
+    /// Marker position or first vertex.
     pub fn position(&self) -> &ScenePoint {
         &self.position
     }
@@ -87,6 +117,13 @@ mod tests {
         let m = Annotation::marker(id, "Gate", p, Placement::GroundPlane).unwrap();
         assert_eq!(m.position().z_mm(), 0);
         assert_eq!(m.position().x_mm(), 1_000);
+        assert!(m.is_marker());
+        assert!(!m.closed());
+        let path = m
+            .with_extra_vertex(ScenePoint::new(4_000, 5_000, 6_000).unwrap())
+            .unwrap();
+        assert!(!path.is_marker());
+        assert_eq!(path.position().z_mm(), 0);
     }
 
     #[test]

@@ -135,7 +135,8 @@ off the local server.
   4,096 track and marker limit applies only to files: a live session can
   exceed it, and the Session panel shows the count and warns before export
   stops working. Journals with surface chunk events cannot be exported yet
-  (typed refusal, no partial file).
+  (typed refusal, no partial file). Line and polygon annotations are refused
+  the same way, before any marker line is written.
 - **No automatic persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.

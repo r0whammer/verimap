@@ -33,6 +33,8 @@ pub enum ArchiveError {
     Manifest,
     /// The journal holds surface chunk events, which demo files cannot hold.
     SurfaceChunks,
+    /// The journal holds a line or polygon. Demo files store one point.
+    PathAnnotations,
 }
 
 impl core::fmt::Display for ArchiveError {
@@ -42,6 +44,7 @@ impl core::fmt::Display for ArchiveError {
             Self::Limit => "Session exceeds the file, journal or object limit",
             Self::Manifest => "Unsupported session manifest or integrity check failed",
             Self::SurfaceChunks => "Demo session files cannot hold surface chunk edits",
+            Self::PathAnnotations => "Demo session files cannot hold line or polygon annotations",
         })
     }
 }
@@ -120,17 +123,32 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
             )
         }
         EventPayload::EntityRemoved { id: track } => Record::Remove(id(track)),
-        EventPayload::AnnotationPut { annotation: a } => Record::Marker(
-            id(a.id()),
-            a.label().to_owned(),
-            a.position().x_mm(),
-            a.position().y_mm(),
-        ),
+        EventPayload::AnnotationPut { annotation: a } => {
+            // `position()` is the pin, or the first vertex of a path. A line
+            // or polygon must fail here, before any Marker line is written.
+            require_point_marker(a)?;
+            let p = a.position();
+            Record::Marker(id(a.id()), a.label().to_owned(), p.x_mm(), p.y_mm())
+        }
         EventPayload::AnnotationDeleted { id: marker } => Record::Delete(id(marker)),
         EventPayload::ChunkReplaced { .. } | EventPayload::ChunkDeleted { .. } => {
             return Err(ArchiveError::SurfaceChunks);
         }
     })
+}
+
+/// A demo file stores one ground-plane point.
+///
+/// [`Annotation::is_marker`](verimap_domain::Annotation::is_marker) is false
+/// when further vertices exist (`remaining` is non-empty). That is the
+/// predicate path annotations use. Do not replace this with `position()`:
+/// that keeps the first vertex and drops the path.
+fn require_point_marker(annotation: &verimap_domain::Annotation) -> ResultOf<()> {
+    if annotation.is_marker() {
+        Ok(())
+    } else {
+        Err(ArchiveError::PathAnnotations)
+    }
 }
 
 fn manifest(body: &str) -> String {
@@ -495,6 +513,40 @@ mod tests {
         }
         let message = ArchiveError::SurfaceChunks.to_string();
         assert!(message.contains("surface chunk"), "{message}");
+    }
+
+    #[test]
+    fn path_annotations_are_refused_before_any_marker_line() {
+        use verimap_domain::Annotation;
+        let path = Annotation::marker(
+            ObjectId::parse("id", "op:9").unwrap(),
+            "Route",
+            ScenePoint::new(1_000, 2_000, 0).unwrap(),
+            Placement::GroundPlane,
+        )
+        .unwrap()
+        .with_extra_vertex(ScenePoint::new(3_000, 4_000, 500).unwrap())
+        .unwrap();
+        assert!(!path.is_marker());
+        assert_eq!(
+            require_point_marker(&path),
+            Err(ArchiveError::PathAnnotations)
+        );
+        let event = verimap_domain::CommittedEvent {
+            epoch: 1,
+            sequence: 1,
+            tick: 0,
+            provenance: Provenance::Operator,
+            payload: EventPayload::AnnotationPut { annotation: path },
+        };
+        assert_eq!(record(&event), Err(ArchiveError::PathAnnotations));
+        let message = ArchiveError::PathAnnotations.to_string();
+        assert!(message.contains("line or polygon"), "{message}");
+
+        let mut s = demo();
+        s.submit(marker("Gate")).unwrap();
+        let archived = record(s.authority.journal().last().unwrap()).unwrap();
+        assert!(matches!(archived, Record::Marker(_, _, 1, 2)));
     }
 
     #[test]

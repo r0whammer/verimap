@@ -18,28 +18,44 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 // Plays until `tick`, then pauses and leaves the speed at 10×. Under
 // software rendering, polling latency at 10× has overshot by about 90 ticks;
 // tests that need to stop near `tick` pass `precise` to play at 1×.
-async function playUntil(page: Page, tick: number, precise = false) {
+// The returned tick is read only after playback has settled.
+async function playUntil(page: Page, tick: number, precise = false): Promise<number> {
   const speed = page.getByLabel('Playback speed');
   await speed.selectOption(precise ? '1' : '10');
   await button(page, 'Play').click();
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
-  // Playback posts one request per interval; Pause only stops the next one.
-  // Wait until an in-flight advance has landed so later exports match shownTick.
-  let last = -1;
-  let stableReads = 0;
-  await expect
-    .poll(async () => {
-      const now = await shownTick(page);
-      if (now === last) stableReads += 1;
-      else {
-        last = now;
-        stableReads = 0;
-      }
-      return stableReads >= 2;
-    })
-    .toBe(true);
+  const settled = await settledTick(page);
+  expect(settled).toBeGreaterThanOrEqual(tick);
   await speed.selectOption('10');
+  return settled;
+}
+
+// Pause clears the interval at once. Step enables as soon as `playing` is
+// false, which is before a speed-10 advance already in the worker returns.
+// Sample the tick only after Step is enabled and the same value has been
+// read across two one-second gaps. A late reply changes the tick and the
+// wait starts over.
+async function settledTick(page: Page): Promise<number> {
+  const step = button(page, 'Step');
+  await expect(step).toBeEnabled({ timeout: 15_000 });
+  let seen = await shownTick(page);
+  let matches = 0;
+  await expect
+    .poll(
+      async () => {
+        const now = await shownTick(page);
+        if ((await step.isEnabled()) && now === seen) matches += 1;
+        else {
+          seen = now;
+          matches = 0;
+        }
+        return matches >= 3 ? seen : -1;
+      },
+      { timeout: 20_000, intervals: [1_000] },
+    )
+    .toBeGreaterThan(-1);
+  return seen;
 }
 
 // All four demo paths meet at (0, -40 m) on tick 120, where map picks are
@@ -237,8 +253,9 @@ test('session file restores both replay sources and rejects an interrupted trans
   test.setTimeout(90_000);
   const seen = await watch(page);
   await openReady(page);
-  await playUntil(page, 40);
-  const tick = await shownTick(page);
+  // Settled tick, captured after the in-flight speed-10 advance has landed.
+  const tick = await playUntil(page, 40);
+  expect(await shownTick(page), 'tick moved after settle').toBe(tick);
   const hash = page.getByTestId('state-hash');
   await button(page, 'Compute state hash').click();
   const original = await hash.innerText();
