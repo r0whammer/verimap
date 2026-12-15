@@ -27,6 +27,11 @@ export type CoreEvent =
       type: 'ready';
     }
   | {
+      done: U64String;
+      total: U64String;
+      type: 'recovering';
+    }
+  | {
       type: 'scene';
       update: SceneUpdateDto;
     }

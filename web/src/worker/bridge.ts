@@ -10,12 +10,21 @@ import {
   type SceneUpdateDto,
   type SessionDto,
   type SiteDto,
+  type U64String,
   type UiRequest,
 } from '../generated/protocol.ts';
 
 /** What the UI knows about the core. */
 export type CoreStatus =
   | { readonly state: 'starting' }
+  | {
+      /** Before `ready`: the worker is replaying the saved session. */
+      readonly state: 'recovering';
+      /** Committed events replayed and checked so far. */
+      readonly done: U64String;
+      /** Committed events in the saved session. */
+      readonly total: U64String;
+    }
   | {
       readonly state: 'ready';
       readonly protocol: ProtocolVersion;
@@ -40,14 +49,21 @@ export interface WorkerPort {
   onerror: ((event: ErrorEvent) => void) | null;
 }
 
-/** How long the core may take to load and answer `hello`. */
+/** How long the core may go without a sign of life before it answers
+ * `hello`: to load and start, and then between two `recovering` progress
+ * events. Recovering a long saved session may take longer than this in
+ * total; it fails only if it stops making progress. */
 export const HANDSHAKE_TIMEOUT_MS = 15_000;
 
-/** Events that answer a request (everything but the handshake answers). */
-export type CoreAnswer = Exclude<CoreEvent, { type: 'ready' } | { type: 'incompatible' }>;
+/** Events that answer a request (everything but the handshake events). */
+export type CoreAnswer = Exclude<
+  CoreEvent,
+  { type: 'ready' } | { type: 'incompatible' } | { type: 'recovering' }
+>;
 
 const EVENT_TYPES: readonly string[] = [
   'ready',
+  'recovering',
   'scene',
   'entity_detail',
   'state_hash',
@@ -81,7 +97,7 @@ export class CoreBridge {
   #status: CoreStatus = { state: 'starting' };
   readonly #listeners = new Set<(status: CoreStatus) => void>();
   readonly #worker: WorkerPort;
-  readonly #timer: ReturnType<typeof setTimeout>;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   /** Answers still expected, oldest first. The worker answers every
    * request exactly once and in order, so the next answer is always for
    * the oldest pending request. */
@@ -96,13 +112,7 @@ export class CoreBridge {
     worker.onerror = (event) => {
       this.#fail(`core worker error: ${event.message || 'unknown'}`);
     };
-    this.#timer = setTimeout(() => {
-      // The handshake clears this timer, so it fires only while still starting.
-      /* v8 ignore else -- cleared before it can run once the core has answered */
-      if (this.#status.state === 'starting') {
-        this.#fail(`core did not answer within ${HANDSHAKE_TIMEOUT_MS / 1000} s`);
-      }
-    }, HANDSHAKE_TIMEOUT_MS);
+    this.#arm(`core did not answer within ${HANDSHAKE_TIMEOUT_MS / 1000} s`);
     worker.postMessage({ type: 'hello', protocol: PROTOCOL_VERSION, ui_build: UI_BUILD });
   }
 
@@ -137,8 +147,16 @@ export class CoreBridge {
   }
 
   #receive(data: unknown): void {
+    // A stopped worker's queued messages must not revive the session.
+    if (this.#status.state === 'failed') return;
     if (!isCoreEvent(data)) {
       this.#fail('core sent an unrecognized event');
+      return;
+    }
+    if (!this.#helloAnswered && data.type === 'recovering') {
+      // Progress, not an answer: the deadline restarts.
+      this.#arm(`saved session recovery stalled for ${HANDSHAKE_TIMEOUT_MS / 1000} s`);
+      this.#set({ state: 'recovering', done: data.done, total: data.total });
       return;
     }
     if (!this.#helloAnswered) {
@@ -146,8 +164,21 @@ export class CoreBridge {
       this.#handshake(data);
       return;
     }
+    // A durable-write failure and any other post-handshake internal fault
+    // poison the worker. Leave Failed in place; a notice must not restore Ready.
+    if (
+      data.type === 'ready' ||
+      data.type === 'incompatible' ||
+      data.type === 'recovering' ||
+      (data.type === 'error' && data.code === 'internal')
+    ) {
+      const reason =
+        data.type === 'error' ? data.message : `core sent an unexpected ${data.type} event`;
+      this.#fail(reason);
+      return;
+    }
     const resolve = this.#pending.shift();
-    if (!resolve || data.type === 'ready' || data.type === 'incompatible') {
+    if (!resolve) {
       this.#fail(`core sent an unexpected ${data.type} event`);
       return;
     }
@@ -184,10 +215,22 @@ export class CoreBridge {
     }
   }
 
-  #fail(reason: string): void {
+  /** (Re)starts the handshake deadline. #handshake, #fail and dispose
+   * clear it, so it fires only while starting or recovering. */
+  #arm(reason: string): void {
     clearTimeout(this.#timer);
-    this.#worker.terminate();
+    this.#timer = setTimeout(() => {
+      this.#fail(reason);
+    }, HANDSHAKE_TIMEOUT_MS);
+  }
+
+  #fail(reason: string): void {
+    // A second fault (for example terminate firing onerror) must not replace
+    // the reason that stopped the writer, or revive a flushed session.
+    if (this.#status.state === 'failed') return;
+    clearTimeout(this.#timer);
     this.#set({ state: 'failed', reason });
+    this.#worker.terminate();
     this.#flush(reason);
   }
 

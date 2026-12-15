@@ -471,7 +471,8 @@ dd {
   font-weight: 600;
 }
 
-.badge-starting {
+.badge-starting,
+.badge-recovering {
   color: var(--warn);
 }
 

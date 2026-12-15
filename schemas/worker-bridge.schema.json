@@ -212,6 +212,30 @@
           ]
         },
         {
+          "description": "Startup progress before `ready`: the worker is replaying and checking\nthe saved session. The worker sends it, not `Core::handle`, and it\nanswers no request. Each one restarts the UI's handshake deadline.",
+          "type": "object",
+          "properties": {
+            "done": {
+              "description": "Committed events replayed and checked so far.",
+              "$ref": "#/$defs/U64String"
+            },
+            "total": {
+              "description": "Committed events in the saved session.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "recovering"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "done",
+            "total"
+          ]
+        },
+        {
           "description": "What the view shows changed (or, for a request that changed nothing,\nthe unchanged timeline).",
           "type": "object",
           "properties": {

@@ -14,6 +14,24 @@ JSON string. Each request produces exactly one event, and events come back
 in request order. The worker posts the parsed event back to the UI.
 Messages are JSON objects tagged by `type`.
 
+The one exception is `recovering`. Before it answers `hello`, the worker
+replays and checks the session saved in IndexedDB (docs/status.md), and it
+posts `recovering` progress at the start and then at least once a second
+while that runs. These events answer no request. The UI fails startup if
+the core gives no sign of life for 15 s (`HANDSHAKE_TIMEOUT_MS`): to load
+and first answer, and then between two progress events. A long recovery
+can therefore take longer than 15 s in total, but a stalled one cannot
+hang startup. `recovering` after the handshake fails the session.
+
+`recovering` is part of protocol **0.4** (`PROTOCOL_VERSION` in
+`verimap-protocol`), not a later minor. This build's 0.4 bridge is the
+message list below, including that event.
+
+After the handshake, an `error` with code `internal` stops the writer. The
+UI sets Failed, terminates the worker, and stays there until reload.
+Dismissing a notice does not return to Ready. Playback, Step, and edits stay
+disabled. Other error codes are refused requests: the session stays Ready.
+
 The UI (`web/src/worker/bridge.ts`) matches answers to requests by that
 order: it keeps a FIFO of pending requests, and an event with no pending
 request fails the session. Requests sent before the handshake completes, or
@@ -49,6 +67,7 @@ Events (core → UI):
 
 | `type` | Fields | Answers |
 | --- | --- | --- |
+| `recovering` | `done`, `total` | Nothing; progress before `ready` (above). Committed events checked so far, of those saved. |
 | `ready` | `protocol`, `core_build`, `site`, `session`, `scene` | `hello` accepted. `scene` is a complete (replacing) view. |
 | `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. The UI terminates the worker. |
 | `session_export` | `archive` | Successful export as UTF-8 text. |
@@ -161,7 +180,8 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant.
+core are built from the same constant. This build speaks **0.4**. The
+`recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves
   only a UI with the identical version.
