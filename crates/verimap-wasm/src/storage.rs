@@ -73,7 +73,7 @@ mod tests {
         core.handle(r#"{"type":"advance","ticks":50}"#);
         let batch: Vec<Value> = serde_json::from_str(&core.journal_since(0)).unwrap();
         assert_eq!(batch[0], json!([1, 1, 1, "clock", ["clock", 1]]));
-        let last = batch.iter().rfind(|e| e[4][0] == "observe").unwrap();
+        let last = batch.iter().rfind(|e| e[4][0] == "observe" && e[4][1] == "trk:1").unwrap();
         core.handle(
             &json!({"type":"remove_entity","id":"trk:1","base_revision":last[1].to_string()})
                 .to_string(),
