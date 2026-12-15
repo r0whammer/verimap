@@ -19,13 +19,44 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 // Plays until `tick`, then pauses and leaves the speed at 10×. Under
 // software rendering, polling latency at 10× has overshot by about 90 ticks;
 // tests that need to stop near `tick` pass `precise` to play at 1×.
-async function playUntil(page: Page, tick: number, precise = false) {
+// The returned tick is read only after playback has settled.
+async function playUntil(page: Page, tick: number, precise = false): Promise<number> {
   const speed = page.getByLabel('Playback speed');
   await speed.selectOption(precise ? '1' : '10');
   await button(page, 'Play').click();
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
+  const settled = await settledTick(page);
+  expect(settled).toBeGreaterThanOrEqual(tick);
   await speed.selectOption('10');
+  return settled;
+}
+
+// Pause clears the interval at once. Step enables as soon as `playing` is
+// false, which is before a speed-10 advance already in the worker returns.
+// Sample the tick only after Step is enabled and the same value has been
+// read across two one-second gaps. A late reply changes the tick and the
+// wait starts over.
+async function settledTick(page: Page): Promise<number> {
+  const step = button(page, 'Step');
+  await expect(step).toBeEnabled({ timeout: 15_000 });
+  let seen = await shownTick(page);
+  let matches = 0;
+  await expect
+    .poll(
+      async () => {
+        const now = await shownTick(page);
+        if ((await step.isEnabled()) && now === seen) matches += 1;
+        else {
+          seen = now;
+          matches = 0;
+        }
+        return matches >= 3 ? seen : -1;
+      },
+      { timeout: 20_000, intervals: [1_000] },
+    )
+    .toBeGreaterThan(-1);
+  return seen;
 }
 
 // All four demo paths meet at (0, -40 m) on tick 120, where map picks are
@@ -292,4 +323,51 @@ test('review replays the journal read-only and matches the native state hash', a
 
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);
+});
+
+test('session file restores both replay sources and rejects an interrupted transfer', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const seen = await watch(page);
+  await openReady(page);
+  // Settled tick, captured after the in-flight speed-10 advance has landed.
+  const tick = await playUntil(page, 40);
+  expect(await shownTick(page), 'tick moved after settle').toBe(tick);
+  const hash = page.getByTestId('state-hash');
+  await button(page, 'Compute state hash').click();
+  const original = await hash.innerText();
+  await expect(page.getByTestId('export-capacity')).toContainText(
+    'of 4096 tracks and markers, including deleted',
+  );
+  const download = page.waitForEvent('download');
+  await button(page, 'Export live session').click();
+  const bytes = readFileSync(await (await download).path());
+  await page.reload();
+  await expect(page.getByTestId('core-status')).toHaveText('Ready');
+  const load = async (buffer: Buffer) =>
+    page
+      .getByLabel('Import session')
+      .setInputFiles({ name: 'demo.verimap', mimeType: 'application/octet-stream', buffer });
+  for (const mode of ['events', 'observations']) {
+    // After reload the clock is 0, which is already ≠ the exported tick — wait
+    // for this Step so import cannot race an in-flight advance.
+    const before = await shownTick(page);
+    await button(page, 'Step').click();
+    await expect.poll(() => shownTick(page)).not.toBe(before);
+    await page.getByLabel('Replay source').selectOption(mode);
+    await load(bytes);
+    // setInputFiles returns before onChange finishes the worker import.
+    await expect.poll(() => shownTick(page), { timeout: 30_000 }).toBe(tick);
+    await expect(hash).toHaveCount(0);
+    await button(page, 'Compute state hash').click();
+    await expect(hash).toHaveText(original);
+  }
+  await load(bytes.subarray(0, bytes.length - 1));
+  await expect(page.getByText(/integrity check failed/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => shownTick(page), { timeout: 30_000 }).toBe(tick);
+  await button(page, 'Compute state hash').click();
+  await expect(hash).toHaveText(original);
+  expect(seen.errors).toEqual([]);
+  expect(seen.external).toEqual([]);
 });

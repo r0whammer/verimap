@@ -294,6 +294,22 @@ fn handle_negotiated(
             *review = None;
             Ok(scene(full_update(live, None)))
         }
+        UiRequest::ExportSession {} => Ok(CoreEvent::SessionExport {
+            archive: live
+                .export_demo()
+                .map_err(|e| RequestError::new(ErrorCode::Rejected, e.to_string()))?,
+        }),
+        UiRequest::ImportSession {
+            archive,
+            observations,
+        } => {
+            let staged = LocalSession::import_demo(&archive, observations)
+                .map_err(|e| RequestError::new(ErrorCode::Rejected, e.to_string()))?;
+            let update = full_update(&staged, None);
+            *live = staged;
+            *review = None;
+            Ok(scene(update))
+        }
         UiRequest::StateHash {} => {
             let store = view_store(live, review.as_ref());
             Ok(CoreEvent::StateHash {
@@ -383,6 +399,8 @@ fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
         live_sequence: authority.store().last_sequence().into(),
         journal_events: n(authority.journal().len()),
         journal_limit: n(authority.journal_limit()),
+        archive_objects: n(live.archive_objects()),
+        archive_object_limit: n(verimap_sim::ARCHIVE_OBJECT_LIMIT),
     }
 }
 
@@ -879,6 +897,49 @@ mod tests {
         assert!(u.annotations.is_empty());
         let u = update(send(&mut s, r#"{"type":"go_live"}"#));
         assert_eq!(u.annotations.len(), 1);
+    }
+
+    #[test]
+    fn import_replaces_only_after_success() {
+        let mut s = ready();
+        s.live = Some(LocalSession::new(99).unwrap());
+        assert_eq!(
+            error_code(s.handle(UiRequest::ExportSession {})),
+            ErrorCode::Rejected
+        );
+        let mut s = ready();
+        update(send(&mut s, r#"{"type":"advance","ticks":50}"#));
+        let live = state_hash(&mut s);
+        let CoreEvent::SessionExport { archive } = s.handle(UiRequest::ExportSession {}) else {
+            panic!()
+        };
+        update(send(&mut s, r#"{"type":"review","tick":"10"}"#));
+        let before = state_hash(&mut s);
+        for observations in [true, false] {
+            let bad = archive.trim_end().to_owned();
+            assert_eq!(
+                error_code(s.handle(UiRequest::ImportSession {
+                    archive: bad,
+                    observations
+                })),
+                ErrorCode::Rejected
+            );
+            assert_eq!(state_hash(&mut s), before);
+            assert_eq!(s.live.as_ref().unwrap().export_demo().unwrap(), archive);
+        }
+        let u = update(s.handle(UiRequest::ImportSession {
+            archive,
+            observations: true,
+        }));
+        assert!(u.replace);
+        assert_eq!(u.timeline.mode, ViewModeDto::Live);
+        assert_eq!(u.timeline.archive_object_limit.0, 4096);
+        let objects = s.live.as_ref().unwrap().archive_objects();
+        assert_eq!(
+            u.timeline.archive_objects.0,
+            u64::try_from(objects).unwrap()
+        );
+        assert_eq!(state_hash(&mut s), live);
     }
 
     #[test]

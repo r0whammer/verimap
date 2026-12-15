@@ -2,6 +2,10 @@
 //! scene tick at a time. The browser worker and native tests run exactly
 //! this code.
 
+mod archive;
+
+pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
+
 use verimap_domain::{
     AcceptedObservation, Association, Authority, Changes, Command, CommandError, DomainError,
     Normalizer, ObjectId, ObservationEnvelope, ObservationError, PlatformPose, SCENE_FRAME_ID,
@@ -255,6 +259,14 @@ impl LocalSession {
     }
 
     fn ingest(&mut self, envelope: &ObservationEnvelope) -> Result<Changes, CommandError> {
+        self.ingest_bounded(envelope, usize::MAX)
+    }
+
+    fn ingest_bounded(
+        &mut self,
+        envelope: &ObservationEnvelope,
+        object_limit: usize,
+    ) -> Result<Changes, CommandError> {
         self.stats.received += 1;
         let accepted = match self.normalizer.normalize(envelope) {
             Ok(AcceptedObservation::Pose(pose)) => {
@@ -281,7 +293,13 @@ impl LocalSession {
                 self.stats.late += 1;
                 return Ok(Changes::default());
             }
-            Association::New => TrackTarget::New,
+            Association::New => {
+                let store = self.authority.store();
+                if store.entity_record_count() + store.annotation_record_count() >= object_limit {
+                    return Err(CommandError::IdSpaceExhausted);
+                }
+                TrackTarget::New
+            }
             Association::Existing(id) => TrackTarget::Existing(id),
         };
         match self.authority.submit(Command::ObserveEntity {

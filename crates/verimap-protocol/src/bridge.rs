@@ -154,12 +154,26 @@ pub enum UiRequest {
     GoLive {},
     /// Ask for the canonical state hash of the current view.
     StateHash {},
+    /// Download the entire live journal.
+    ExportSession {},
+    /// Replace the session after a complete, validated replay.
+    ImportSession {
+        /// Uncompressed VeriMap file, transported separately from small requests.
+        archive: String,
+        /// Run the estimator instead of applying committed fixes.
+        observations: bool,
+    },
 }
 
 /// The core's answer to one request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CoreEvent {
+    /// Portable session file.
+    SessionExport {
+        /// UTF-8 file contents.
+        archive: String,
+    },
     /// Handshake accepted.
     Ready {
         /// Protocol the core speaks.

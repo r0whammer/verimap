@@ -54,7 +54,9 @@
       "web/src/scene/model.ts",
       "web/src/worker/bridge.ts",
       "web/src/components/labels.ts",
+      "web/src/session/transfer.ts",
       "web/src/session/entityDetail.ts"
+
     ],
     "exclude": [
       {

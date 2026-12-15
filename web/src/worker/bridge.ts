@@ -67,6 +67,7 @@ const EVENT_TYPES: readonly string[] = [
   'scene',
   'entity_detail',
   'state_hash',
+  'session_export',
   'incompatible',
   'error',
 ] satisfies readonly CoreEvent['type'][];

@@ -39,6 +39,8 @@ function update(partial: Partial<SceneUpdateDto>): SceneUpdateDto {
       live_sequence: '1',
       journal_events: '1',
       journal_limit: '10',
+      archive_objects: '0',
+      archive_object_limit: '4096',
     },
     stats: {
       received: '0',

@@ -20,7 +20,9 @@ mod truth;
 
 pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
-pub use session::{Advanced, IngestStats, LocalSession, Unresolved};
+pub use session::{
+    ARCHIVE_OBJECT_LIMIT, Advanced, ArchiveError, IngestStats, LocalSession, Unresolved,
+};
 use verimap_domain::{
     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,
 };

@@ -18,9 +18,23 @@ interface Head {
   bytes: number;
 }
 
-interface Batch {
+/** One committed request and the events it produced. */
+interface RequestBatch {
   request: string;
   events: string;
+}
+
+/** A successful session-file import replaces the durable prefix in one batch. */
+interface ImportBatch {
+  archive: string;
+  observations: boolean;
+  events: string;
+}
+
+type Batch = RequestBatch | ImportBatch;
+
+function isImportBatch(batch: Batch): batch is ImportBatch {
+  return 'archive' in batch;
 }
 
 function openJournal(initial: Head): Promise<IDBDatabase> {
@@ -95,8 +109,68 @@ function handle(core: Core, request: string): CoreEvent {
   return JSON.parse(core.handle(request)) as CoreEvent;
 }
 
+function applyBatch(core: Core, batch: Batch): void {
+  if (isImportBatch(batch)) {
+    // Bulk import bypasses the 64 KiB JSON request limit used by handle().
+    const event = JSON.parse(core.import_session(batch.archive, batch.observations)) as CoreEvent;
+    if (event.type === 'error') {
+      throw new Error(event.message);
+    }
+    return;
+  }
+  handle(core, batch.request);
+}
+
 function size(batch: Batch): number {
+  if (isImportBatch(batch)) {
+    return (
+      encoder.encode(batch.events).length +
+      encoder.encode(batch.archive).length +
+      (batch.observations ? 1 : 0)
+    );
+  }
   return encoder.encode(batch.events).length + encoder.encode(batch.request).length;
+}
+
+// Drop the previous durable prefix and write one import batch. Checked against
+// the same head CAS as append so a stale tab cannot clobber a newer journal.
+function replaceJournal(
+  db: IDBDatabase,
+  before: Head,
+  after: Head,
+  batch: ImportBatch,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' });
+    const store = tx.objectStore(STORE);
+    const read = store.get(0);
+    tx.oncomplete = () => {
+      resolve();
+    };
+    tx.onabort = () => {
+      reject(tx.error ?? new Error('Journal transaction aborted'));
+    };
+    read.onsuccess = () => {
+      try {
+        const head = read.result as Head;
+        if (
+          head.format !== before.format ||
+          head.sequence !== before.sequence ||
+          head.bytes !== before.bytes
+        ) {
+          throw new Error('Session changed in another tab. Reload to continue.');
+        }
+        store.clear();
+        store.put(after, 0);
+        if (after.sequence > 0) {
+          store.add(batch, after.sequence);
+        }
+      } catch (error) {
+        tx.abort();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+  });
 }
 
 class Journal {
@@ -137,13 +211,15 @@ class Journal {
       const page = await readPage<Batch>(db, IDBKeyRange.bound(sequence, head.sequence, true), 128);
       if (!page.length) throw new Error('Missing journal batch.');
       for (const batch of page) {
-        if (
-          typeof batch.request !== 'string' ||
-          typeof batch.events !== 'string' ||
-          (bytes += size(batch)) > head.bytes
-        )
+        const valid = isImportBatch(batch)
+          ? typeof batch.archive === 'string' &&
+            typeof batch.observations === 'boolean' &&
+            typeof batch.events === 'string'
+          : typeof batch.request === 'string' && typeof batch.events === 'string';
+        if (!valid || (bytes += size(batch)) > head.bytes) {
           throw new Error('Invalid journal batch.');
-        handle(core, batch.request);
+        }
+        applyBatch(core, batch);
         const next = core.journal_len();
         if (
           next <= sequence ||
@@ -178,6 +254,22 @@ class Journal {
     await append(this.db, this.head, after, batch);
     this.head = after;
   }
+
+  // Import replaces the live journal; the durable prefix must match or a
+  // reload would restore the pre-import session.
+  async replaceWithImport(core: Core, archive: string, observations: boolean): Promise<void> {
+    const events = core.journal_since(0);
+    const sequence = core.journal_len();
+    const batch: ImportBatch = { archive, observations, events };
+    const bytes = size(batch);
+    if (bytes > BUDGET)
+      throw new Error(
+        '32 MiB history limit reached. Start a new session in a separate browser profile.',
+      );
+    const after = { format: this.head.format, sequence, bytes };
+    await replaceJournal(this.db, this.head, after, batch);
+    this.head = after;
+  }
 }
 
 let core: Core;
@@ -185,6 +277,16 @@ let journal: Journal | undefined;
 let failure: string | undefined;
 
 async function answer(request: UiRequest): Promise<CoreEvent> {
+  if (request.type === 'import_session') {
+    // Speculative WASM import first; rejected archives leave IDB untouched.
+    const event = JSON.parse(
+      core.import_session(request.archive, request.observations),
+    ) as CoreEvent;
+    if (event.type !== 'error' && journal) {
+      await journal.replaceWithImport(core, request.archive, request.observations);
+    }
+    return event;
+  }
   const json = JSON.stringify(request);
   const event = handle(core, json);
   if (event.type === 'ready' && !journal) {

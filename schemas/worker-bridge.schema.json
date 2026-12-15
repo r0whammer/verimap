@@ -167,6 +167,25 @@
       "description": "The core's answer to one request.",
       "oneOf": [
         {
+          "description": "Portable session file.",
+          "type": "object",
+          "properties": {
+            "archive": {
+              "description": "UTF-8 file contents.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "session_export"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "archive"
+          ]
+        },
+        {
           "description": "Handshake accepted.",
           "type": "object",
           "properties": {
@@ -1023,6 +1042,14 @@
       "description": "Where the view is in the session.",
       "type": "object",
       "properties": {
+        "archive_object_limit": {
+          "description": "Most such records a session file can hold. A live session may grow\npast it, and can then no longer be exported.",
+          "$ref": "#/$defs/U64String"
+        },
+        "archive_objects": {
+          "description": "Live track and marker records, including tombstones, that an\nexported session file must hold.",
+          "$ref": "#/$defs/U64String"
+        },
         "journal_events": {
           "description": "Events in the journal.",
           "$ref": "#/$defs/U64String"
@@ -1060,7 +1087,9 @@
         "live_tick",
         "live_sequence",
         "journal_events",
-        "journal_limit"
+        "journal_limit",
+        "archive_objects",
+        "archive_object_limit"
       ]
     },
     "U64String": {
@@ -1399,6 +1428,44 @@
           "additionalProperties": false,
           "required": [
             "type"
+          ]
+        },
+        {
+          "description": "Download the entire live journal.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "export_session"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Replace the session after a complete, validated replay.",
+          "type": "object",
+          "properties": {
+            "archive": {
+              "description": "Uncompressed VeriMap file, transported separately from small requests.",
+              "type": "string"
+            },
+            "observations": {
+              "description": "Run the estimator instead of applying committed fixes.",
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "import_session"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "archive",
+            "observations"
           ]
         }
       ]

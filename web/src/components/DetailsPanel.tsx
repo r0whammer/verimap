@@ -1,8 +1,9 @@
 import { useId, useState, type ReactNode } from 'react';
 import { UI_BUILD } from '../build-info.ts';
 import { degrees, metres } from '../format.ts';
-import { PROTOCOL_VERSION, type ProtocolVersion } from '../generated/protocol.ts';
+import { PROTOCOL_VERSION, type ProtocolVersion, type TimelineDto } from '../generated/protocol.ts';
 import type { Pick, ViewMode } from '../map/CesiumMap.ts';
+import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
 import { ObjectList } from './ObjectList.tsx';
@@ -43,6 +44,7 @@ export function DetailsPanel({
   onClearSelection,
   onRestartMap,
 }: DetailsPanelProps) {
+  const [observations, setObservations] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const { core, scene } = session;
@@ -144,6 +146,49 @@ export function DetailsPanel({
               The hash covers the canonical scene state in this view; replaying the same journal
               gives the same hash.
             </p>
+            <h3>Session file</h3>
+            <ExportCapacityNote timeline={scene.timeline} />
+            <div className="actions">
+              <button
+                type="button"
+                onClick={() => {
+                  void session.exportSession();
+                }}
+              >
+                Export live session
+              </button>
+            </div>
+            <p className="muted">
+              Import replaces the entire live session. Export first to keep your work. Maximum 32
+              MiB.
+            </p>
+            <label className="field">
+              Replay source
+              <select
+                value={observations ? 'observations' : 'events'}
+                onChange={(e) => {
+                  setObservations(e.target.value === 'observations');
+                }}
+              >
+                <option value="events">Committed events</option>
+                <option value="observations">Original observations</option>
+              </select>
+            </label>
+            <label className="field">
+              Import session
+              <input
+                type="file"
+                accept=".verimap"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file)
+                    void session.importSession(file, observations).then((ok) => {
+                      if (ok) onClearSelection();
+                    });
+                }}
+              />
+            </label>
           </section>
         )}
 
@@ -291,5 +336,20 @@ export function DetailsPanel({
         </section>
       </div>
     </aside>
+  );
+}
+
+/** How close the live session is to the size a session file can hold. */
+function ExportCapacityNote({ timeline }: { timeline: TimelineDto }) {
+  const { text, warning } = exportCapacity(timeline.archive_objects, timeline.archive_object_limit);
+  return (
+    <>
+      <p data-testid="export-capacity">{text} (export limit)</p>
+      {warning && (
+        <p className="warning" role="status">
+          {warning}
+        </p>
+      )}
+    </>
   );
 }

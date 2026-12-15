@@ -10,6 +10,13 @@
 export type CoreEvent =
   | {
       /**
+       * UTF-8 file contents.
+       */
+      archive: string;
+      type: 'session_export';
+    }
+  | {
+      /**
        * Core (WASM) build identifier, for diagnostics only.
        */
       core_build: string;
@@ -223,6 +230,20 @@ export type UiRequest =
     }
   | {
       type: 'state_hash';
+    }
+  | {
+      type: 'export_session';
+    }
+  | {
+      /**
+       * Uncompressed VeriMap file, transported separately from small requests.
+       */
+      archive: string;
+      /**
+       * Run the estimator instead of applying committed fixes.
+       */
+      observations: boolean;
+      type: 'import_session';
     };
 
 /**
@@ -462,6 +483,8 @@ export interface IngestStatsDto {
  * via the `definition` "TimelineDto".
  */
 export interface TimelineDto {
+  archive_object_limit: U64String;
+  archive_objects: U64String;
   journal_events: U64String;
   journal_limit: U64String;
   live_sequence: U64String;

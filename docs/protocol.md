@@ -9,7 +9,7 @@ files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 ## Transport
 
 The UI starts a dedicated module worker (`web/src/worker/core.worker.ts`).
-The worker loads the WASM core and passes each message to `Core.handle` as a
+The worker loads the WASM core and passes each small message to `Core.handle` as a
 JSON string. Each request produces exactly one event, and events come back
 in request order. The worker posts the parsed event back to the UI.
 Messages are JSON objects tagged by `type`.
@@ -60,6 +60,8 @@ Requests (UI → core):
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
 | `review_step` | `ticks` (1–100) | review | Moves the review forward through the journal. |
 | `go_live` | — | either | Leaves review. |
+| `export_session` | none | either | Download the full live journal, including events beyond the review cursor. |
+| `import_session` | `archive`, `observations` | either | Stage and validate a session, then replace the live view and leave review. |
 | `state_hash` | — | either | Canonical state hash of the current view. |
 
 Events (core → UI):
@@ -69,6 +71,7 @@ Events (core → UI):
 | `recovering` | `done`, `total` | Nothing; progress before `ready` (above). Committed events checked so far, of those saved. |
 | `ready` | `protocol`, `core_build`, `site`, `session`, `scene` | `hello` accepted. `scene` is a complete (replacing) view. |
 | `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. The UI terminates the worker. |
+| `session_export` | `archive` | Successful export as UTF-8 text. |
 | `scene` | `update` | Every request that changes or switches the view. |
 | `entity_detail` | `detail` | `inspect_entity`. |
 | `state_hash` | `tick`, `sequence`, `hash` | `state_hash`. |
@@ -93,7 +96,9 @@ it.
   text `ix,iy`. Unknown cells (`known: false`, height 0, occupancy 0) are
   not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
-  sequence, and the journal's size and bound.
+  sequence, the journal's size and bound, and the live session's track and
+  marker records (tombstones included) against the session file limit
+  (`archive_objects`, `archive_object_limit`).
 - `stats`: the live session's observation counts. `received` counts every
   delivered report and equals `accepted + duplicates + late + rejected +
   unresolved + poses`. `unresolved` counts image-only camera reports without
@@ -234,3 +239,60 @@ records the protocol version. `web/scripts/gen-types.mjs` converts it with
 that sit beside a `$ref`, so each shared definition becomes one TypeScript
 type rather than numbered copies. It also appends the `PROTOCOL_VERSION`
 constant.
+
+## Portable demo sessions
+
+The worker passes bulk `import_session` data directly to `Core.import_session`.
+The 64 KiB limit still applies to normal JSON requests. The UI admits one file
+transfer at a time and checks the 32 MiB file limit before reading. The core
+checks it again before parsing. Compression and external assets are unsupported.
+
+A v2 `.verimap` file starts with a single UTF-8 manifest line (`VeriMap/2`)
+followed by LF and the exact bytes of the sole asset, `session.jsonl`. The
+importer reconstructs the manifest and requires byte equality. This pins every
+version, demo seed, asset name, length and SHA-256 digest. The digest detects
+corruption. It cannot establish authorship. No path is opened or content
+evaluated. v1 files (vehicle-only records) are rejected.
+
+Each JSON line has at most 512 bytes and one fixed-shape record. Clock,
+Fix, Remove, Marker and Delete records are committed in order from sequence
+1 in epoch 1. Each Clock advances one tick. Following Delivery lines encode
+the detector's source sequence, acquisition tick, entity class, raw IEEE 754
+metre and sigma bits, and confidence. Fix lines carry the same class with the
+track id. The enclosing tick is the delivery time. Remaining source metadata
+and ground-plane marker placement are fixed by the demo version. Export
+regenerates deliveries from the deterministic simulator. Import checks them
+against the pinned source while restoring its pending deliveries. Platform
+poses (simulator version 2) are not archived: they never enter the journal,
+and import regenerates them from the pinned simulator and applies them through
+the live ingest path in both modes, restoring pose counts and the bounded pose
+log. Event mode applies recorded track assignments and millimetre fixes without
+association. Observation mode runs normalization and association and requires
+the resulting journal to match. Both restore operator edits.
+
+The limit is 200,000 events and 4,096 total track and marker records including
+tombstones. Markers have one point and at most 128 UTF-8 label bytes. No
+variable geometry or file-specified queue sizes are supported. Failures
+discard staging and preserve the current session and review cursor.
+
+The live session does not enforce the 4,096-record limit: tracks and markers
+keep committing past it, and export then fails. Every scene update reports the
+count and the limit, and the Session panel shows them, warning once fewer than
+10 % remain and again when export is no longer possible.
+
+Demo files do not hold surface chunks. A chunk is 1,024 cells and does not
+fit the 512-byte record bound, so supporting it needs a new record layout and
+format version. Export of a journal with a `ChunkReplaced` or `ChunkDeleted`
+event fails with `rejected` ("Demo session files cannot hold surface chunk
+edits") before any file is produced, and the importer has no chunk record, so a
+file cannot introduce one. The UI has no chunk command yet, so a live demo
+session never contains such events today.
+
+Demo files also refuse a line or polygon. A path is more than one point;
+export returns `rejected` ("Demo session files cannot hold line or polygon
+annotations") instead of storing the first vertex as a marker. Operator
+commands on this build only place markers. `Annotation::is_marker` is false
+when further vertices exist, and export fails closed on that predicate. The
+worker still passes `import_session` straight to `Core.import_session`. That
+bulk path is not the 64 KiB `parse_request` limit, which applies only to
+`Core.handle` JSON.

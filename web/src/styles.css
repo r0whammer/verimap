@@ -219,6 +219,39 @@ input[type='text'] {
   min-width: 0;
 }
 
+/* A labelled control on its own row: text above, full-width control below. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+}
+
+/* The native file picker keeps its keyboard access and accessible name (the
+   label); only its size and look change to meet the touch target. */
+input[type='file'] {
+  max-width: 100%;
+  min-height: var(--target);
+  font: inherit;
+  color: var(--text);
+}
+
+input[type='file']::file-selector-button {
+  min-height: var(--target);
+  margin-right: 10px;
+  padding: 0 14px;
+  font: inherit;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.warning {
+  color: var(--warn);
+}
+
 input:focus-visible,
 select:focus-visible {
   outline: 3px solid var(--focus);

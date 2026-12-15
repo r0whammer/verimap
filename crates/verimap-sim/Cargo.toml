@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 verimap-geometry = { path = "../verimap-geometry" }
 verimap-domain.workspace = true
 
@@ -14,4 +17,4 @@ verimap-domain.workspace = true
 workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+proptest = "1"

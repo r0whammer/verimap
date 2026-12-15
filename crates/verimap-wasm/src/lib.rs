@@ -29,6 +29,18 @@ impl Core {
         }
     }
 
+    /// Bulk transfer avoids JSON escaping the archive and keeps the normal
+    /// request size limit unchanged.
+    pub fn import_session(&mut self, archive: String, observations: bool) -> String {
+        let event = self
+            .session
+            .handle(verimap_protocol::bridge::UiRequest::ImportSession {
+                archive,
+                observations,
+            });
+        serde_json::to_string(&event).unwrap_or_default()
+    }
+
     /// Handles one JSON `UiRequest`; always returns one JSON `CoreEvent`.
     pub fn handle(&mut self, request_json: &str) -> String {
         self.session.handle_json(request_json)
@@ -61,6 +73,10 @@ mod tests {
             PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor
         );
         let out = core.handle(&hello);
+        assert!(
+            core.import_session(String::new(), false)
+                .contains("rejected")
+        );
         assert!(out.contains("\"type\":\"ready\""), "{out}");
     }
 }

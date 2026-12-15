@@ -131,6 +131,9 @@ impl Annotation {
     }
 
     /// Whether this annotation is a single pin.
+    ///
+    /// False when `remaining` is non-empty. Demo export must use this and
+    /// refuse the rest: [`Self::position`] is only the first vertex of a path.
     pub fn is_marker(&self) -> bool {
         self.remaining.is_empty()
     }

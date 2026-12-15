@@ -162,6 +162,17 @@ off the local server.
   shows it; startup fails only if recovery makes no progress for 15 s.
   Checkpoints accelerate review seeks in memory; they are not stored in
   IndexedDB yet.
+- **Portable sessions (M3, #16).** Export the live demo and import it in
+  either replay mode from the Session panel. See docs/protocol.md for file
+  limits and versioning. A successful import replaces the IndexedDB journal
+  in one transaction so reload recovers the imported session. Tests cover
+  archive parsing, continued simulation, interrupted import and state
+  hashes across a browser reload. The 4,096 track and marker limit applies
+  only to files: a live session can exceed it, and the Session panel shows
+  the count and warns before export stops working. Journals with surface
+  chunk events cannot be exported yet (typed refusal, no partial file).
+  Line and polygon annotations are refused the same way, before any marker
+  line is written.
 - **Annotation height is assumed.** Markers and every line or polygon
   vertex sit on the ground plane at z = 0. Polygons render as outlines,
   not fills, and a path edit replaces the whole vertex list.
@@ -278,8 +289,8 @@ the CI job summary, not a PR comment.
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
-| Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
-| Pose source: known platform path with noise, gaps and delivery delay; pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal. Known motion is assumed; no SLAM |
+| Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 (0.4 adds session files) | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
+| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
 | Simulated camera (#5): image-space detections for every visible truth object, optional depth, unresolved history (simulator version 3, scene version 3) | done, tested | `crates/verimap-sim/src/camera.rs`, replay fixture and WASM inspector tests |
 
 The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses

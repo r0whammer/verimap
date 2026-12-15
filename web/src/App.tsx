@@ -129,7 +129,7 @@ export function App() {
   const { playing, play, pause, step, goLive } = session;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (session.transferring || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Escape') {
         if (placing) setPlacing(null);
         else setSelection(null);
@@ -158,6 +158,7 @@ export function App() {
     };
   }, [
     controlsDisabled,
+    session.transferring,
     map,
     requestMode,
     placing,
@@ -240,7 +241,7 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" inert={session.transferring} aria-busy={session.transferring}>
       <main className="map-area">
         <MapView
           key={mapKey}
@@ -342,6 +343,7 @@ export function App() {
         problems={problems}
         onSelect={setSelection}
         onClearSelection={() => {
+          setPlacing(null);
           setSelection(null);
         }}
         onRestartMap={restartMap}
