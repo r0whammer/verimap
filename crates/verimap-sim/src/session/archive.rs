@@ -100,6 +100,11 @@ fn delivery(e: &ObservationEnvelope) -> Option<Record> {
     ))
 }
 
+/// Detection envelopes become archive lines; anything else is corrupt input.
+fn must_delivery(e: &ObservationEnvelope) -> ResultOf<Record> {
+    delivery(e).ok_or(INVALID)
+}
+
 fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
     let id = |i: &ObjectId| i.as_str().to_owned();
     Ok(match &event.payload {
@@ -215,9 +220,8 @@ impl LocalSession {
                 for item in sim.deliver() {
                     if let crate::Delivery::Frame(frame) = item
                         && let Some(envelope) = &frame.fix
-                        && let Some(r) = delivery(envelope)
                     {
-                        append(&mut body, r)?;
+                        append(&mut body, must_delivery(envelope)?)?;
                     }
                 }
             }
@@ -267,17 +271,14 @@ impl LocalSession {
                             crate::Delivery::Pose(envelope) => {
                                 // Poses take the live path in both modes; they
                                 // change only counts and the bounded pose log.
-                                match stage.ingest_bounded(&envelope, MAX_OBJECTS) {
-                                    Ok(_) | Err(CommandError::JournalFull { .. }) => {}
-                                    Err(_) => return Err(LIMIT),
-                                }
+                                // Pose ingest returns Ok (accepted or counted
+                                // reject); it does not surface CommandError.
+                                let _ = stage.ingest_bounded(&envelope, MAX_OBJECTS);
                             }
                             crate::Delivery::Frame(frame) => {
                                 if let Some(envelope) = frame.fix {
-                                    let detection = delivery(&envelope);
-                                    if let Some(expected) = &detection
-                                        && parse(lines.next().ok_or(INVALID)?)? != *expected
-                                    {
+                                    let expected = must_delivery(&envelope)?;
+                                    if parse(lines.next().ok_or(INVALID)?)? != expected {
                                         return Err(INVALID);
                                     }
                                     if observations {
@@ -295,12 +296,10 @@ impl LocalSession {
                                             Err(_) => return Err(LIMIT),
                                         }
                                     } else {
+                                        // Delivery already matched the pinned
+                                        // source; count without re-normalizing.
                                         detections += 1;
                                         stage.stats.received += 1;
-                                        stage
-                                            .normalizer
-                                            .normalize(&envelope)
-                                            .map_err(|_| INVALID)?;
                                     }
                                     envelopes.push(envelope);
                                 } else {
@@ -577,6 +576,39 @@ mod tests {
         }
         let message = ArchiveError::SurfaceChunks.to_string();
         assert!(message.contains("surface chunk"), "{message}");
+    }
+
+    #[test]
+    fn only_detection_envelopes_become_delivery_records() {
+        let pose = ObservationEnvelope {
+            source_id: DETECTOR_SOURCE_ID.into(),
+            source_session: 1,
+            sequence: 1,
+            acquired_tick: 0,
+            clock_domain: SCENE_CLOCK_DOMAIN.into(),
+            received_tick: 0,
+            frame_id: verimap_domain::SCENE_FRAME_ID.into(),
+            transform_version: 1,
+            payload: ObservationPayload::Pose {
+                position_m: [0.0, 0.0, 0.0],
+                sigma_m: 1.0,
+            },
+        };
+        assert_eq!(delivery(&pose), None);
+        assert_eq!(must_delivery(&pose), Err(INVALID));
+        let detection = ObservationEnvelope {
+            payload: ObservationPayload::Detection {
+                class: EntityClass::Vehicle,
+                position_m: [1.0, 2.0, 0.0],
+                sigma_m: 1.5,
+                confidence_bp: 8_000,
+            },
+            ..pose
+        };
+        assert!(matches!(
+            must_delivery(&detection),
+            Ok(Record::Delivery(1, 0, ref class, _, _, 8_000)) if class == "vehicle"
+        ));
     }
 
     #[test]
