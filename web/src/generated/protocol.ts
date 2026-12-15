@@ -167,6 +167,14 @@ export type UiRequest =
   | {
       base_revision: U64String;
       /**
+       * Original annotation ID.
+       */
+      id: string;
+      type: 'undo_annotation';
+    }
+  | {
+      base_revision: U64String;
+      /**
        * Track ID.
        */
       id: string;

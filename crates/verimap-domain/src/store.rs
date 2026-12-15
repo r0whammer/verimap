@@ -139,6 +139,12 @@ pub enum ApplyError {
         /// Chunk id.
         id: ChunkId,
     },
+    /// A restore whose source is not tombstoned at the named deletion, or
+    /// whose deletion was already restored.
+    NotRestorable {
+        /// The deleted annotation's ID.
+        id: ObjectId,
+    },
 }
 
 impl core::fmt::Display for ApplyError {
@@ -186,6 +192,9 @@ impl core::fmt::Display for ApplyError {
             }
             Self::ChunkOutsideSite { id } => {
                 write!(f, "chunk {},{}: outside the site", id.ix(), id.iy())
+            }
+            Self::NotRestorable { id } => {
+                write!(f, "{id}: deletion cannot be restored (again)")
             }
         }
     }
@@ -236,6 +245,9 @@ pub struct SceneStore {
     entities: Records<Entity>,
     annotations: Records<Annotation>,
     chunks: BTreeMap<ChunkId, Record<SurfaceChunk>>,
+    // Deleted annotations whose deletion a committed restore compensated.
+    // Derived only from `AnnotationRestored` events, so replay rebuilds it.
+    restored: BTreeSet<ObjectId>,
 }
 
 /// A validated change, ready to commit.
@@ -249,6 +261,11 @@ enum Plan {
         record: Record<Entity>,
     },
     Annotation {
+        id: ObjectId,
+        record: Record<Annotation>,
+    },
+    Restore {
+        from: ObjectId,
         id: ObjectId,
         record: Record<Annotation>,
     },
@@ -269,6 +286,7 @@ impl SceneStore {
             entities: BTreeMap::new(),
             annotations: BTreeMap::new(),
             chunks: BTreeMap::new(),
+            restored: BTreeSet::new(),
         }
     }
 
@@ -333,6 +351,17 @@ impl SceneStore {
         self.annotations.len()
     }
 
+    /// Whether a committed restore already compensated this deleted
+    /// annotation. Each deletion can be restored at most once per epoch.
+    pub fn is_restored(&self, id: &ObjectId) -> bool {
+        self.restored.contains(id)
+    }
+
+    /// Deleted annotations already restored, in ID order.
+    pub(crate) fn restored(&self) -> &BTreeSet<ObjectId> {
+        &self.restored
+    }
+
     pub(crate) fn records(&self) -> (&Records<Entity>, &Records<Annotation>) {
         (&self.entities, &self.annotations)
     }
@@ -377,6 +406,11 @@ impl SceneStore {
             Plan::Annotation { id, record } => {
                 changes.annotations.insert(id.clone());
                 self.annotations.insert(id, record);
+            }
+            Plan::Restore { from, id, record } => {
+                changes.annotations.insert(id.clone());
+                self.annotations.insert(id, record);
+                self.restored.insert(from);
             }
             Plan::Chunk { id, record } => {
                 changes.chunks.insert(id);
@@ -484,6 +518,38 @@ impl SceneStore {
                 let t = slot_upsert(Record::slot(current), seq, same_content);
                 let revision = applied(id, t.decision, t.slot)?;
                 Ok(Plan::Annotation {
+                    id: id.clone(),
+                    record: Record::Live {
+                        revision,
+                        value: annotation.clone(),
+                    },
+                })
+            }
+            (
+                EventPayload::AnnotationRestored {
+                    annotation,
+                    from,
+                    deletion,
+                },
+                Provenance::Operator,
+            ) => {
+                self.check_time(event, self.tick)?;
+                let source = Record::slot(self.annotations.get(from));
+                let tombstoned =
+                    matches!(source, Slot::Deleted { revision } if revision == *deletion);
+                if !tombstoned || self.restored.contains(from) {
+                    return Err(ApplyError::NotRestorable { id: from.clone() });
+                }
+                let id = annotation.id();
+                self.check_inside(id, annotation.position())?;
+                // The copy takes an ID this epoch has never used.
+                if self.annotations.contains_key(id) {
+                    return Err(refused(id, Decision::Conflict));
+                }
+                let t = slot_upsert(Slot::Vacant, seq, false);
+                let revision = applied(id, t.decision, t.slot)?;
+                Ok(Plan::Restore {
+                    from: from.clone(),
                     id: id.clone(),
                     record: Record::Live {
                         revision,
@@ -915,6 +981,7 @@ pub(crate) mod tests {
             ApplyError::ChunkOutsideSite {
                 id: crate::ChunkId::new(1, -1).unwrap(),
             },
+            ApplyError::NotRestorable { id: id("op:1") },
         ];
         for e in samples {
             assert!(!e.to_string().is_empty(), "{e:?}");
@@ -1025,5 +1092,118 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(store.last_sequence(), 0);
+    }
+
+    fn marker(key: &str, x_mm: i64) -> Annotation {
+        Annotation::marker(
+            id(key),
+            "Gate",
+            ScenePoint::new(x_mm, 0, 0).unwrap(),
+            Placement::GroundPlane,
+        )
+        .unwrap()
+    }
+
+    fn operator(sequence: u64, payload: EventPayload) -> CommittedEvent {
+        CommittedEvent {
+            epoch: 1,
+            sequence,
+            tick: 0,
+            provenance: Provenance::Operator,
+            payload,
+        }
+    }
+
+    fn restore(sequence: u64, copy: &str, from: &str, deletion: u64) -> CommittedEvent {
+        operator(
+            sequence,
+            EventPayload::AnnotationRestored {
+                annotation: marker(copy, 0),
+                from: id(from),
+                deletion,
+            },
+        )
+    }
+
+    #[test]
+    fn a_deletion_is_restored_at_most_once_and_replay_keeps_that() {
+        let mut store = SceneStore::new(site(), 1);
+        let put = operator(
+            1,
+            EventPayload::AnnotationPut {
+                annotation: marker("op:1", 0),
+            },
+        );
+        store.apply(&put).unwrap();
+        // The source must be tombstoned, at exactly the named deletion.
+        let not_restorable = Err(ApplyError::NotRestorable { id: id("op:1") });
+        assert_eq!(store.apply(&restore(2, "op:2", "op:1", 1)), not_restorable);
+        assert_eq!(
+            store.apply(&restore(2, "op:2", "op:9", 0)),
+            Err(ApplyError::NotRestorable { id: id("op:9") })
+        );
+        let delete = operator(2, EventPayload::AnnotationDeleted { id: id("op:1") });
+        store.apply(&delete).unwrap();
+        assert_eq!(store.apply(&restore(3, "op:2", "op:1", 1)), not_restorable);
+        assert!(!store.is_restored(&id("op:1")));
+
+        // Refusals for the copy itself: wrong time, outside the site, and
+        // an ID already used in this epoch.
+        let mut late = restore(3, "op:2", "op:1", 2);
+        late.tick = 1;
+        assert_eq!(
+            store.apply(&late),
+            Err(ApplyError::WrongTime {
+                expected: 0,
+                found: 1
+            })
+        );
+        let mut outside = restore(3, "op:2", "op:1", 2);
+        outside.payload = EventPayload::AnnotationRestored {
+            annotation: marker("op:2", 200_000),
+            from: id("op:1"),
+            deletion: 2,
+        };
+        assert_eq!(
+            store.apply(&outside),
+            Err(ApplyError::OutsideSite { id: id("op:2") })
+        );
+        assert_eq!(
+            store.apply(&restore(3, "op:1", "op:1", 2)),
+            Err(ApplyError::Refused {
+                id: id("op:1"),
+                refusal: Refusal::Conflict
+            })
+        );
+        let mut observed = restore(3, "op:2", "op:1", 2);
+        observed.provenance = Provenance::Observation(source(1));
+        assert_eq!(store.apply(&observed), Err(ApplyError::ProvenanceMismatch));
+        let unrestored = store.canonical_bytes();
+        assert_eq!(store.last_sequence(), 2);
+
+        let changes = store.apply(&restore(3, "op:2", "op:1", 2)).unwrap();
+        assert_eq!(changes.annotations, BTreeSet::from([id("op:2")]));
+        assert_eq!(store.annotation(&id("op:2")), Some((3, &marker("op:2", 0))));
+        assert!(matches!(
+            store.annotation_slot(&id("op:1")),
+            Slot::Deleted { revision: 2 }
+        ));
+        assert!(store.is_restored(&id("op:1")));
+        assert_eq!(store.restored(), &BTreeSet::from([id("op:1")]));
+        assert_ne!(store.canonical_bytes(), unrestored);
+        assert_eq!(store.apply(&restore(4, "op:3", "op:1", 2)), not_restorable);
+
+        // Rebuilding from the committed events alone keeps the guard.
+        let journal = [put, delete, restore(3, "op:2", "op:1", 2)];
+        let mut rebuilt = SceneStore::new(site(), 1);
+        for event in &journal {
+            rebuilt.apply(event).unwrap();
+        }
+        assert_eq!(rebuilt, store);
+        assert_eq!(rebuilt.state_hash(), store.state_hash());
+        assert_eq!(
+            rebuilt.apply(&restore(4, "op:3", "op:1", 2)),
+            not_restorable
+        );
     }
 }
