@@ -20,6 +20,21 @@ async function playUntil(page: Page, tick: number) {
   await button(page, 'Play').click();
   await expect.poll(() => shownTick(page), { timeout: 60_000 }).toBeGreaterThanOrEqual(tick);
   await button(page, 'Pause').click();
+  // Playback posts one request per interval; Pause only stops the next one.
+  // Wait until an in-flight advance has landed so later exports match shownTick.
+  let last = -1;
+  let stableReads = 0;
+  await expect
+    .poll(async () => {
+      const now = await shownTick(page);
+      if (now === last) stableReads += 1;
+      else {
+        last = now;
+        stableReads = 0;
+      }
+      return stableReads >= 2;
+    })
+    .toBe(true);
 }
 
 test('the simulated detector reveals a track that can be selected from the list or the map', async ({
@@ -227,18 +242,22 @@ test('session file restores both replay sources and rejects an interrupted trans
       .getByLabel('Import session')
       .setInputFiles({ name: 'demo.verimap', mimeType: 'application/octet-stream', buffer });
   for (const mode of ['events', 'observations']) {
+    // After reload the clock is 0, which is already ≠ the exported tick — wait
+    // for this Step so import cannot race an in-flight advance.
+    const before = await shownTick(page);
     await button(page, 'Step').click();
-    await expect.poll(() => shownTick(page)).not.toBe(tick);
+    await expect.poll(() => shownTick(page)).not.toBe(before);
     await page.getByLabel('Replay source').selectOption(mode);
     await load(bytes);
-    await expect.poll(() => shownTick(page)).toBe(tick);
+    // setInputFiles returns before onChange finishes the worker import.
+    await expect.poll(() => shownTick(page), { timeout: 30_000 }).toBe(tick);
     await expect(hash).toHaveCount(0);
     await button(page, 'Compute state hash').click();
     await expect(hash).toHaveText(original);
   }
   await load(bytes.subarray(0, bytes.length - 1));
-  await expect(page.getByText(/integrity check failed/)).toBeVisible();
-  await expect.poll(() => shownTick(page)).toBe(tick);
+  await expect(page.getByText(/integrity check failed/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => shownTick(page), { timeout: 30_000 }).toBe(tick);
   await button(page, 'Compute state hash').click();
   await expect(hash).toHaveText(original);
   expect(seen.errors).toEqual([]);

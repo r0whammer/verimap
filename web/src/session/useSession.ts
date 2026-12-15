@@ -299,10 +299,22 @@ export function useSession(): Session {
     },
     importSession: async (file, observations) => {
       if (transfer.current) return false;
+      setPlaying(false);
+      // Drop queued timeline work, then wait for any in-flight advance/review
+      // so its scene answer cannot land after the imported session.
+      queue.current = [];
+      if (timelineBusy.current) {
+        await new Promise<void>((resolve) => {
+          const start = Date.now();
+          const wait = (): void => {
+            if (!timelineBusy.current || Date.now() - start > 30_000) resolve();
+            else setTimeout(wait, 10);
+          };
+          wait();
+        });
+      }
       transfer.current = true;
       setTransferring(true);
-      setPlaying(false);
-      queue.current = [];
       try {
         const read = await readSessionFile(file);
         if (!read.ok) {
