@@ -65,6 +65,10 @@ enum Record {
     Remove(String),
     Marker(String, String, i64, i64),
     Delete(String),
+    /// Compensating undo of a deletion: source id and the deletion sequence.
+    /// Replay submits [`Command::UndoAnnotation`] so the once-only restore
+    /// flag and fresh copy id match a live undo.
+    Restore(String, u64),
 }
 
 fn class_name(name: &str) -> ResultOf<EntityClass> {
@@ -131,6 +135,14 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
             Record::Marker(id(a.id()), a.label().to_owned(), p.x_mm(), p.y_mm())
         }
         EventPayload::AnnotationDeleted { id: marker } => Record::Delete(id(marker)),
+        EventPayload::AnnotationRestored {
+            annotation,
+            from,
+            deletion,
+        } => {
+            require_point_marker(annotation)?;
+            Record::Restore(id(from), *deletion)
+        }
         EventPayload::ChunkReplaced { .. } | EventPayload::ChunkDeleted { .. } => {
             return Err(ArchiveError::SurfaceChunks);
         }
@@ -353,6 +365,13 @@ impl LocalSession {
                 let (base_revision, _) = store.annotation(&id).ok_or(INVALID)?;
                 Command::DeleteAnnotation { id, base_revision }
             }
+            Record::Restore(from, deletion) => {
+                check_capacity()?;
+                Command::UndoAnnotation {
+                    id: id(from)?,
+                    base_revision: *deletion,
+                }
+            }
             _ => return Err(INVALID),
         };
         self.submit(command).map_err(|_| INVALID)?;
@@ -547,6 +566,31 @@ mod tests {
         s.submit(marker("Gate")).unwrap();
         let archived = record(s.authority.journal().last().unwrap()).unwrap();
         assert!(matches!(archived, Record::Marker(_, _, 1, 2)));
+    }
+
+    #[test]
+    fn undoing_a_deleted_marker_round_trips() {
+        let mut s = demo();
+        s.submit(marker("Gate")).unwrap();
+        let id = ObjectId::parse("id", "op:1").unwrap();
+        s.submit(Command::DeleteAnnotation {
+            id: id.clone(),
+            base_revision: 1,
+        })
+        .unwrap();
+        s.submit(Command::UndoAnnotation {
+            id,
+            base_revision: 2,
+        })
+        .unwrap();
+        let last = record(s.authority.journal().last().unwrap()).unwrap();
+        assert!(matches!(last, Record::Restore(ref from, 2) if from == "op:1"));
+        let archive = s.export_demo().unwrap();
+        for mode in [true, false] {
+            let restored = LocalSession::import_demo(&archive, mode).unwrap();
+            assert_eq!(restored.authority.journal(), s.authority.journal());
+            assert_eq!(restored.export_demo().unwrap(), archive);
+        }
     }
 
     #[test]
