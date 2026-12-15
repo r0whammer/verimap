@@ -44,6 +44,13 @@ import type {
 import { markerPinImage } from './icons.ts';
 import { GROUND_COLOR, siteGroundImage, solidColorImage } from './siteGround.ts';
 
+type XY = [number, number];
+export interface DebugFrame {
+  paths: XY[][];
+  positions: XY[];
+  building: XY[];
+}
+
 export type ViewMode = '2d' | '3d';
 
 /** A selectable scene object. */
@@ -151,6 +158,8 @@ export class CesiumMap {
   // Scene content, keyed by object ID. Collections are created once and
   // reused; individual primitives are added and removed as objects come
   // and go, so stable IDs keep stable render objects.
+  readonly #truthLines = new PolylineCollection();
+  readonly #truthPoints = new PointPrimitiveCollection();
   readonly #entityPoints = new PointPrimitiveCollection();
   readonly #entityLabels = new LabelCollection();
   readonly #rings = new PolylineCollection();
@@ -202,6 +211,8 @@ export class CesiumMap {
     scene.screenSpaceCameraController.minimumZoomDistance = 5;
     for (const collection of [
       this.#rings,
+      this.#truthLines,
+      this.#truthPoints,
       this.#entityPoints,
       this.#entityLabels,
       this.#draftPoints,
@@ -217,6 +228,42 @@ export class CesiumMap {
     // always pans and never places or selects.
     this.#input = new ScreenSpaceEventHandler(scene.canvas);
     this.#input.setInputAction(this.#onClick, ScreenSpaceEventType.LEFT_CLICK);
+  }
+
+  setTruth(frame: DebugFrame | null) {
+    const lines = this.#truthLines,
+      points = this.#truthPoints;
+    const fixed = ([x, y]: XY) => this.#fixed(x, y, 100);
+    if (!frame) {
+      lines.removeAll();
+      points.removeAll();
+    } else {
+      if (!lines.length) {
+        for (const path of [...frame.paths, frame.building]) {
+          lines.add({
+            positions: path.map(fixed),
+            loop: true,
+            width: 2,
+            material: Material.fromType('Color', {
+              color: path === frame.building ? Color.ORANGE : Color.MAGENTA,
+            }),
+          });
+        }
+      }
+      frame.positions.forEach((p, i) => {
+        if (i < points.length) points.get(i).position = fixed(p);
+        else
+          points.add({
+            position: fixed(p),
+            pixelSize: 24,
+            color: Color.TRANSPARENT,
+            outlineColor: Color.MAGENTA,
+            outlineWidth: 3,
+            disableDepthTestDistance: Infinity,
+          });
+      });
+    }
+    this.#widget.scene.requestRender();
   }
 
   /** The mode shown, or the target mode while a switch is in progress. */
@@ -686,8 +733,11 @@ export class CesiumMap {
       this.#events.onPlace(this.#groundPoint(event.position));
       return;
     }
-    const picked: unknown = this.#widget.scene.pick(event.position);
-    this.#events.onPick(pickOf(picked));
+    const scene = this.#widget.scene;
+    const pick = this.#truthPoints.length
+      ? scene.drillPick(event.position).map(pickOf).find(Boolean)
+      : pickOf(scene.pick(event.position));
+    this.#events.onPick(pick ?? null);
   };
 
   /** For asynchronous callbacks that can outlive the widget. */

@@ -324,3 +324,7 @@ M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
 M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
 GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
 `just bench`.
+
+### Debug truth (#9)
+
+The optional debug worker renders the bundled scenario at the displayed tick, including occluded positions. It has no session or journal. The overlay starts off and is never exported.
