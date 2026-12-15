@@ -13,6 +13,14 @@ mod storage;
 pub use session::{CORE_BUILD, CoreSession};
 use wasm_bindgen::prelude::wasm_bindgen;
 
+/// Private debug worker channel, separate from Core requests and events.
+#[wasm_bindgen]
+pub fn debug_truth(tick: u64) -> String {
+    let view = verimap_sim::debug_truth(tick);
+    serde_json::json!({"paths":view.paths,"positions":view.positions,"building":view.building})
+        .to_string()
+}
+
 /// One core session, owned by one worker.
 #[wasm_bindgen]
 pub struct Core {
@@ -63,6 +71,28 @@ pub fn core_build() -> String {
 mod tests {
     use super::*;
     use verimap_protocol::PROTOCOL_VERSION;
+
+    #[test]
+    fn debug_crossing_and_processing_boundary() {
+        let frame: serde_json::Value = serde_json::from_str(&debug_truth(120)).unwrap();
+        assert_eq!(
+            frame["positions"],
+            serde_json::json!([[0, -40000], [0, -40000], [0, -40000], [0, -40000]])
+        );
+        assert_eq!(frame["paths"].as_array().unwrap().len(), 4);
+        assert_eq!(frame["building"][0], serde_json::json!([10000, 30000]));
+        for source in [
+            include_str!("../../verimap-sim/src/session.rs"),
+            include_str!("session.rs"),
+            include_str!("../../verimap-domain/Cargo.toml"),
+        ] {
+            assert!(
+                !source.contains("debug_truth")
+                    && !source.contains("truth::")
+                    && !source.contains("verimap-sim")
+            );
+        }
+    }
 
     #[test]
     fn the_wasm_entry_forwards_json_to_the_session() {

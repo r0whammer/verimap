@@ -1,7 +1,7 @@
 // The worker owns both the speculative Rust session and its durable prefix.
 // Never publish a speculative update or reuse the core after a failed write.
 import type { CoreEvent, UiRequest } from '../generated/protocol.ts';
-import init, { Core } from '../wasm/verimap_core.js';
+import init, { Core, debug_truth } from '../wasm/verimap_core.js';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -303,26 +303,40 @@ async function answer(request: UiRequest): Promise<CoreEvent> {
   return event;
 }
 
-let pending = init()
-  .then(() => {
-    core = new Core();
-  })
-  .catch((error: unknown) => {
-    failure = `Core failed to load: ${String(error)}`;
-  });
+// The debug worker has no session, journal or request queue.
+if (self.name === 'verimap-debug') {
+  const ready = init();
+  self.onmessage = (event: MessageEvent<bigint>) => {
+    void ready
+      .then(() => {
+        self.postMessage(debug_truth(event.data));
+      })
+      .catch(() => {
+        self.postMessage(null);
+      });
+  };
+} else {
+  let pending = init()
+    .then(() => {
+      core = new Core();
+    })
+    .catch((error: unknown) => {
+      failure = `Core failed to load: ${String(error)}`;
+    });
 
-self.onmessage = (event: MessageEvent<UiRequest>) => {
-  pending = pending.then(async () => {
-    if (!failure) {
-      try {
-        self.postMessage(await answer(event.data));
-        return;
-      } catch (error) {
-        journal?.db.close();
-        // code `internal` after hello: the bridge leaves Ready for Failed.
-        failure = `Session stopped. No new changes acknowledged. ${String(error)} Check browser storage and reload.`;
+  self.onmessage = (event: MessageEvent<UiRequest>) => {
+    pending = pending.then(async () => {
+      if (!failure) {
+        try {
+          self.postMessage(await answer(event.data));
+          return;
+        } catch (error) {
+          journal?.db.close();
+          // code `internal` after hello: the bridge leaves Ready for Failed.
+          failure = `Session stopped. No new changes acknowledged. ${String(error)} Check browser storage and reload.`;
+        }
       }
-    }
-    self.postMessage({ type: 'error', code: 'internal', message: failure } satisfies CoreEvent);
-  });
-};
+      self.postMessage({ type: 'error', code: 'internal', message: failure } satisfies CoreEvent);
+    });
+  };
+}

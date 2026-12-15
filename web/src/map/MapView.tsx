@@ -1,9 +1,17 @@
 import { useEffect, useRef } from 'react';
 import type { SiteDto } from '../generated/protocol.ts';
 import type { SceneSnapshot } from '../scene/model.ts';
-import { CesiumMap, type MapEvents, type Pick, type Preview, type Tool } from './CesiumMap.ts';
+import {
+  CesiumMap,
+  type DebugFrame,
+  type MapEvents,
+  type Pick,
+  type Preview,
+  type Tool,
+} from './CesiumMap.ts';
 
 export interface MapViewProps extends MapEvents {
+  truth: boolean;
   site: SiteDto | null;
   scene: SceneSnapshot | null;
   selection: Pick | null;
@@ -18,6 +26,7 @@ export interface MapViewProps extends MapEvents {
  * current props into it. A new adapter (after a remount) is rebuilt from
  * the props alone, so it always matches the authoritative scene. */
 export function MapView({
+  truth,
   site,
   scene,
   selection,
@@ -77,7 +86,7 @@ export function MapView({
       m.fitSite();
       shownSite.current = site;
     }
-    if (scene) m.sync(scene.entities, scene.annotations);
+    if (scene) m.sync(scene.entities, scene.annotations, scene.chunks);
   }, [site, scene]);
 
   useEffect(() => {
@@ -92,5 +101,40 @@ export function MapView({
     map.current?.setPreview(preview);
   }, [preview, site]);
 
+  const debug = useRef<Worker | null>(null);
+  const tick = scene?.timeline.tick;
+  useEffect(() => {
+    const adapter = map.current;
+    if (!truth || !site || !adapter) return;
+    const worker = new Worker(new URL('../worker/core.worker.ts', import.meta.url), {
+      type: 'module',
+      name: 'verimap-debug',
+    });
+    debug.current = worker;
+    const fail = () => {
+      events.current.onRendererProblem('Debug truth unavailable');
+      worker.terminate();
+      debug.current = null;
+    };
+    worker.onerror = fail;
+    worker.onmessage = (event: MessageEvent<string | null>) => {
+      if (event.data === null) {
+        fail();
+        return;
+      }
+      adapter.setTruth(JSON.parse(event.data) as DebugFrame);
+      container.current?.setAttribute('data-debug', 'active');
+    };
+    const element = container.current;
+    return () => {
+      element?.removeAttribute('data-debug');
+      worker.terminate();
+      debug.current = null;
+      if (map.current === adapter) adapter.setTruth(null);
+    };
+  }, [truth, site]);
+  useEffect(() => {
+    if (tick !== undefined) debug.current?.postMessage(BigInt(tick));
+  }, [tick, truth, site]);
   return <div ref={container} className="map" aria-label="Map" role="application" />;
 }

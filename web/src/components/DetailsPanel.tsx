@@ -9,6 +9,8 @@ import type { CoreStatus } from '../worker/bridge.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 export interface DetailsPanelProps {
+  truth: boolean;
+  onTruth: (enabled: boolean) => void;
   session: Session;
   selection: Pick | null;
   /** The selected object's details, or null for none. */
@@ -34,6 +36,8 @@ const CORE_LABEL: Record<CoreStatus['state'], string> = {
 /** Sidebar on wide screens, collapsible bottom sheet on narrow ones. All
  * text from the core (site name, labels, messages) is rendered as text. */
 export function DetailsPanel({
+  truth,
+  onTruth,
   session,
   selection,
   selectionDetails,
@@ -88,6 +92,26 @@ export function DetailsPanel({
           </section>
         )}
 
+        {scene && (
+          <section aria-label="Layers">
+            <label className="layer-toggle">
+              <input
+                type="checkbox"
+                checked={truth}
+                onChange={(e) => {
+                  onTruth(e.target.checked);
+                }}
+              />
+              Debug truth
+            </label>
+            {truth && (
+              <p>
+                Magenta rings and paths show true motion. Orange outlines the building that blocks
+                detections.
+              </p>
+            )}
+          </section>
+        )}
         {scene && (
           <section aria-labelledby={heading('objects')}>
             <h2 id={heading('objects')}>Objects</h2>
@@ -298,6 +322,11 @@ export function DetailsPanel({
 
         <section aria-labelledby={heading('legend')}>
           <h2 id={heading('legend')}>Legend</h2>
+          <p>
+            Surface · {scene?.chunks.size ?? 0} chunks. Dots mark unknown cells, hollow squares
+            observed empty cells, and solid squares known ground with occupancy. Lighter shades
+            indicate higher surfaces. In 2D only the styled footprint is shown.
+          </p>
           <ul className="legend">
             <li>
               <span className="swatch swatch-track" aria-hidden="true" /> Track: detected object,

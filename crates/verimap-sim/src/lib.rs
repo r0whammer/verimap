@@ -17,6 +17,7 @@ mod rng;
 mod sensor;
 mod session;
 mod truth;
+pub use truth::{DebugTruth, debug_truth};
 
 pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};

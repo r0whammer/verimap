@@ -22,6 +22,7 @@ export function App() {
   const session = useSession();
   const { core, scene } = session;
   const [map, setMap] = useState<CesiumMap | null>(null);
+  const [truth, setTruth] = useState(false);
   const [mapKey, setMapKey] = useState(0);
   const [mode, setMode] = useState<ViewMode>('3d');
   const [switching, setSwitching] = useState(false);
@@ -245,6 +246,7 @@ export function App() {
       <main className="map-area">
         <MapView
           key={mapKey}
+          truth={truth}
           site={site}
           scene={scene}
           selection={selection}
@@ -335,6 +337,8 @@ export function App() {
         </div>
       </main>
       <DetailsPanel
+        truth={truth}
+        onTruth={setTruth}
         session={session}
         selection={selection}
         selectionDetails={selectionDetails}
