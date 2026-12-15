@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 3
+    "minor": 4
   },
   "$defs": {
     "AnnotationDto": {
@@ -1133,6 +1133,30 @@
             "type": {
               "type": "string",
               "const": "delete_annotation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id",
+            "base_revision"
+          ]
+        },
+        {
+          "description": "Compensate a live-session annotation edit. Deleted annotations return as new copies.",
+          "type": "object",
+          "properties": {
+            "base_revision": {
+              "description": "Sequence of the edit to compensate.",
+              "$ref": "#/$defs/U64String"
+            },
+            "id": {
+              "description": "Original annotation ID.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "undo_annotation"
             }
           },
           "additionalProperties": false,

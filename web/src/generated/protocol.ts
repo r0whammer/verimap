@@ -160,6 +160,14 @@ export type UiRequest =
   | {
       base_revision: U64String;
       /**
+       * Original annotation ID.
+       */
+      id: string;
+      type: 'undo_annotation';
+    }
+  | {
+      base_revision: U64String;
+      /**
        * Track ID.
        */
       id: string;
@@ -591,4 +599,4 @@ export interface PointMDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 3 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 4 };
