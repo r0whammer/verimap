@@ -138,6 +138,8 @@ export type UiRequest =
       ui_build: string;
     }
   | {
+      camera_fault?: FaultDto;
+      pose_fault?: FaultDto;
       /**
        * Scene ticks to simulate.
        */
@@ -260,6 +262,21 @@ export type UiRequest =
       observations: boolean;
       type: 'import_session';
     };
+/**
+ * Fault applied to one simulated source during a live advance.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "FaultDto".
+ */
+export type FaultDto =
+  | 'off'
+  | 'duplicate'
+  | 'reorder'
+  | 'delay'
+  | 'missing'
+  | 'malformed'
+  | 'burst'
+  | 'missing_transform';
 
 /**
  * Schema root naming every bridge message type, so generated TypeScript
@@ -488,11 +505,41 @@ export interface ProblemDto {
  */
 export interface IngestStatsDto {
   accepted: U64String;
+  camera_faults: U64String;
   detector_health: SourceHealthDto;
   duplicates: U64String;
+  /**
+   * Age in live scene ticks of the freshest retained track, if any.
+   */
+  freshness_ticks?: number | null;
   late: U64String;
+  pose_faults: U64String;
   pose_health: SourceHealthDto;
   poses: U64String;
+  /**
+   * Input overflows and normalization stalls, saturating.
+   */
+  queue_backpressure: number;
+  /**
+   * Source deliveries discarded before ingestion, saturating.
+   */
+  queue_dropped: number;
+  /**
+   * Maximum source deliveries admitted per tick.
+   */
+  queue_input_limit: number;
+  /**
+   * Largest source batch admitted since starting or restoring.
+   */
+  queue_input_peak: number;
+  /**
+   * Maximum batch awaiting ordered application.
+   */
+  queue_normalized_limit: number;
+  /**
+   * Largest batch awaiting ordered application.
+   */
+  queue_normalized_peak: number;
   received: U64String;
   rejected: U64String;
   unresolved: U64String;
@@ -723,4 +770,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 7 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 8 };

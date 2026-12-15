@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.7**.
+The messages between the UI thread and the core worker. Version **0.8**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,7 +23,7 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-The `recovering` event introduced in 0.4 remains part of the 0.7 bridge.
+The `recovering` event introduced in 0.4 remains part of the 0.8 bridge.
 
 After the handshake, an `error` with code `internal` stops the writer. The
 UI sets Failed, terminates the worker, and stays there until reload.
@@ -50,14 +50,41 @@ An advance spanning several captures sends only the newest one. The demo
 produces at most 484 samples per capture. These points have no journal
 identity, persistence, picking target or effect on canonical hashes.
 
-## Messages (0.7)
+## Simulated source faults (0.8)
+
+Each live `advance` accepts independent `camera_fault` and `pose_fault` modes.
+Omission means `off`, including when recovering old requests. The UI resets
+both controls on reload or successful import. Previously injected faults
+replay from the durable request stream, and reports held before a mode
+change still drain. Demo file export refuses affected sessions because the
+file format regenerates clean inputs. Export before testing.
+
+The injector operates on camera fixes and poses before queue admission.
+Image-only evidence bypasses it. The session seed, source salt and sequence
+select about one in four envelopes independently of sensor randomness.
+
+| Mode | Effect |
+| --- | --- |
+| `duplicate` | Repeat a selected envelope immediately. Normalization rejects the second copy as `Duplicate`. |
+| `reorder` | Hold selected reports for 12 ticks. Older fixes matching a newer track count as late. |
+| `delay` | Shift all deliveries by three ticks, preserving acquisition time. |
+| `missing` | Suppress selected reports before ingestion. |
+| `malformed` | Clear selected source IDs, causing `Invalid`. |
+| `burst` | Group all reports at multiples of 20 ticks. The input queue can drop overflow. |
+| `missing_transform` | Use an unregistered frame for selected reports, causing `UnknownFrame`. |
+
+`camera_faults` and `pose_faults` count originals affected since session start,
+including withheld and dropped reports. Ingest outcomes count deliveries
+that reach normalization. The simulator adapter health remains independent.
+
+## Messages (0.8)
 
 Requests (UI → core):
 
 | `type` | Fields | Mode | Effect |
 | --- | --- | --- | --- |
 | `hello` | `protocol`, `ui_build` | before handshake | Opens the session. Must be first. |
-| `advance` | `ticks` (1–100) | live | Runs the simulation and pipeline one tick at a time. |
+| `advance` | `ticks` (1–100), `camera_fault?`, `pose_fault?` | live | Runs the simulation and pipeline one tick at a time. |
 | `put_path` | `target?`, `label`, `vertices`, `closed`, `placement` | live | Creates or replaces a line or polygon. Delete either with `delete_annotation`. |
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
@@ -65,7 +92,7 @@ Requests (UI → core):
 | `put_correction` | `at` (metres), optional `target` (ID and base revision) | live | Creates or revises a 2 × 2 m operator height correction. The picked cell is the southwest cell. All four corners must be inside the site. |
 | `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
-| `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
+| `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 retained unresolved camera observations delivered by the view tick, newest delivery first. Earlier reports can age out of the live 1,024-image history while reviewing an old tick. |
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
 | `review_step` | `ticks` (1–100) | review | Moves the review forward through the journal. |
 | `go_live` | — | either | Leaves review. |
@@ -109,12 +136,22 @@ it.
   marker records (tombstones included) against the session file limit
   (`archive_objects`, `archive_object_limit`).
 - `stats`: the live session's observation counts. `received` counts every
-  delivered report and equals `accepted + duplicates + late + rejected +
+  fully processed report and equals `accepted + duplicates + late + rejected +
   unresolved + poses`. `unresolved` counts image-only camera reports without
   a 3D fix, which appear in history but never change track state. `poses`
   counts accepted platform poses, which are not scene events (0.4).
   In 0.6, `stats.pose_health` and `stats.detector_health` report live
   adapter health (healthy, degraded or missing), including during review.
+  Live queue peaks count deliveries in one clock tick. The source FIFO
+  admits the first 16, counting excess raw reports in `queue_dropped`.
+  After each four normalized results, the authority drains them in order
+  before normalization resumes. `queue_backpressure` counts one per
+  overflowing tick plus one for each such stall. Both queues empty before
+  the next tick. An authority failure returns a problem and all committed
+  changes up to the stop. Peak and pressure metrics reset on archive import.
+  The newest 1,024 unresolved images are retained independently of their
+  lifetime counter. `freshness_ticks` is the live scene clock minus the
+  newest retained track acquisition tick, or null without tracks.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 
@@ -209,7 +246,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.7**. The
+core are built from the same constant. This build speaks **0.8**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

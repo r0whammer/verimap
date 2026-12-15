@@ -92,7 +92,13 @@ export function MapView({
       m.fitSite();
       shownSite.current = site;
     }
-    if (scene) m.sync(scene.entities, scene.annotations, scene.chunks);
+    if (scene) {
+      if (import.meta.env.MODE === 'bench') {
+        const detail = { ...scene };
+        window.dispatchEvent(new CustomEvent('bench-sync', { detail }));
+        m.sync(detail.entities, detail.annotations, detail.chunks);
+      } else m.sync(scene.entities, scene.annotations, scene.chunks);
+    }
   }, [site, scene]);
 
   useEffect(() => {

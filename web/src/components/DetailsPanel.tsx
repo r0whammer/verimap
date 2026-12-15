@@ -1,7 +1,12 @@
 import { useId, useState, type ReactNode } from 'react';
 import { UI_BUILD } from '../build-info.ts';
 import { degrees, metres } from '../format.ts';
-import { PROTOCOL_VERSION, type ProtocolVersion, type TimelineDto } from '../generated/protocol.ts';
+import {
+  PROTOCOL_VERSION,
+  type FaultDto,
+  type ProtocolVersion,
+  type TimelineDto,
+} from '../generated/protocol.ts';
 import { CLASS_LABEL, type Pick, type ViewMode } from '../map/CesiumMap.ts';
 import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
@@ -34,6 +39,17 @@ export interface DetailsPanelProps {
   onClearSelection: () => void;
   onRestartMap: () => void;
 }
+
+const FAULT_LABELS: Record<FaultDto, string> = {
+  off: 'Off',
+  duplicate: 'Duplicate',
+  reorder: 'Reorder',
+  delay: 'Delay',
+  missing: 'Missing',
+  malformed: 'Malformed',
+  burst: 'Burst',
+  missing_transform: 'Missing transform',
+};
 
 const version = (v: ProtocolVersion) => `${v.major}.${v.minor}`;
 
@@ -71,6 +87,8 @@ export function DetailsPanel({
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const { core, scene } = session;
+  const faulted =
+    scene !== null && (scene.stats.camera_faults !== '0' || scene.stats.pose_faults !== '0');
   const toggle = (
     key: 'reference' | 'surface' | 'tracks' | 'annotations' | 'truth',
     label: string,
@@ -178,6 +196,39 @@ export function DetailsPanel({
                 {core.state === 'ready' ? scene.stats.pose_health : 'missing'}
               </dd>
             </dl>
+            <details>
+              <summary>Inject sensor faults</summary>
+              <p className="muted">
+                Applies on the next live tick. Export before testing. Once a fault affects a report,
+                this session can only replay locally.
+              </p>
+              {(['camera_fault', 'pose_fault'] as const).map((source) => (
+                <label key={source} className="field">
+                  {source === 'camera_fault' ? 'Camera fix fault' : 'Platform pose fault'}
+                  <select
+                    disabled={
+                      core.state !== 'ready' ||
+                      scene.timeline.mode !== 'live' ||
+                      session.transferring
+                    }
+                    value={session.faults[source]}
+                    onChange={(e) => {
+                      session.setFaults({ ...session.faults, [source]: e.target.value });
+                    }}
+                  >
+                    {Object.entries(FAULT_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              <p data-testid="fault-counts">
+                Affected since start: {scene.stats.camera_faults} camera fixes,{' '}
+                {scene.stats.pose_faults} poses
+              </p>
+            </details>
           </section>
         )}
         {visible && (
@@ -232,6 +283,25 @@ export function DetailsPanel({
                 {scene.stats.duplicates} duplicate, {scene.stats.late} late, {scene.stats.rejected}{' '}
                 rejected
               </dd>
+              <dt>Live queue peaks</dt>
+              <dd
+                data-testid="queue-stats"
+                data-input-peak={scene.stats.queue_input_peak}
+                data-normalized-peak={scene.stats.queue_normalized_peak}
+                data-dropped={scene.stats.queue_dropped}
+                data-backpressure={scene.stats.queue_backpressure}
+              >
+                Input {scene.stats.queue_input_peak}/{scene.stats.queue_input_limit}, normalized{' '}
+                {scene.stats.queue_normalized_peak}/{scene.stats.queue_normalized_limit} ·{' '}
+                {scene.stats.queue_backpressure} backpressure events, {scene.stats.queue_dropped}{' '}
+                dropped before ingestion
+              </dd>
+              <dt>Freshest live track</dt>
+              <dd>
+                {scene.stats.freshness_ticks == null
+                  ? 'No track yet'
+                  : `${scene.stats.freshness_ticks} ticks old`}
+              </dd>
               <dt>State hash</dt>
               <dd>
                 {session.stateHash ? (
@@ -259,10 +329,18 @@ export function DetailsPanel({
               gives the same hash.
             </p>
             <h3>Session file</h3>
-            <ExportCapacityNote timeline={scene.timeline} />
+            {faulted ? (
+              <p className="warning" role="status">
+                Injected reports are saved in this browser. Demo files cannot replay them, so export
+                is unavailable for this session.
+              </p>
+            ) : (
+              <ExportCapacityNote timeline={scene.timeline} />
+            )}
             <div className="actions">
               <button
                 type="button"
+                disabled={faulted}
                 onClick={() => {
                   void session.exportSession();
                 }}
@@ -271,8 +349,9 @@ export function DetailsPanel({
               </button>
             </div>
             <p className="muted">
-              Import replaces the entire live session. Export first to keep your work. Maximum 32
-              MiB.
+              Import replaces the entire live session.{' '}
+              {faulted ? 'This will discard your local run.' : 'Export first to keep your work.'}{' '}
+              Maximum 32 MiB.
             </p>
             <label className="field">
               Replay source
