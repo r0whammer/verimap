@@ -20,7 +20,6 @@ export interface DetailsPanelProps {
   };
   onLayers: (layers: DetailsPanelProps['layers']) => void;
   visible: Session['scene'];
-  surfaceAvailable: boolean;
   session: Session;
   selection: Pick | null;
   /** The selected object's details, or null for none. */
@@ -49,7 +48,6 @@ export function DetailsPanel({
   layers,
   onLayers,
   visible,
-  surfaceAvailable,
   session,
   selection,
   selectionDetails,
@@ -124,11 +122,6 @@ export function DetailsPanel({
             <h2>Layers</h2>
             {toggle('reference', 'Reference ground')}
             {toggle('surface', 'Reconstructed surface')}
-            {!surfaceAvailable && (
-              <p className="muted">
-                Surface rendering unavailable in this build. Visibility preference only.
-              </p>
-            )}
             {toggle('tracks', 'Entity tracks')}
             {toggle('annotations', 'Operator annotations')}
             {toggle('truth', 'Debug truth')}
@@ -388,6 +381,12 @@ export function DetailsPanel({
 
         <section aria-labelledby={heading('legend')}>
           <h2 id={heading('legend')}>Legend</h2>
+          <p>
+            Surface · {scene?.chunks.size ?? 0} chunks. Dots mark unknown cells, hollow squares
+            observed empty cells, and solid squares known ground with occupancy. Lighter shades
+            indicate higher surfaces. Orange squares with a labelled outline mark operator
+            corrections. In 2D only the styled footprint is shown.
+          </p>
           <ul className="legend">
             <li>Debug truth: magenta rings and routes, orange building outline.</li>
             <li>Reconstructed surface: observed height and occupancy cells.</li>

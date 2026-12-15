@@ -74,6 +74,13 @@ pub enum UiRequest {
         #[schemars(range(min = 1, max = 100))]
         ticks: u32,
     },
+    /// Correct four adjacent cell heights without changing sensor history.
+    PutCorrection {
+        /// ID and revision when editing.
+        target: Option<PathTargetDto>,
+        /// Ground pick and operator height in metres.
+        at: PointMDto,
+    },
     /// Draw or edit a ground-plane line or polygon.
     PutPath {
         /// Existing annotation and revision when editing.

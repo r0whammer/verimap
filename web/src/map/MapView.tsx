@@ -90,16 +90,14 @@ export function MapView({
       m.fitSite();
       shownSite.current = site;
     }
-    if (scene) m.sync(scene.entities, scene.annotations);
+    if (scene) m.sync(scene.entities, scene.annotations, scene.chunks);
   }, [site, scene]);
 
   useEffect(() => {
     const adapter = map.current;
     if (!adapter || !site) return;
     adapter.setReferenceVisible(reference);
-    // #6 adds this capability to the same adapter.
-    const renderer: CesiumMap & { setSurfaceVisible?(visible: boolean): void } = adapter;
-    renderer.setSurfaceVisible?.(surface);
+    adapter.setSurfaceVisible(surface);
   }, [site, reference, surface]);
 
   useEffect(() => {

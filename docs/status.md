@@ -77,7 +77,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.5: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.6: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -315,8 +315,14 @@ that association, or one whose class no longer matches, stays unassigned.
 Review filters by delivery tick. Raw image history requires the running
 session or seeded simulation replay.
 
-Camera-driven chunk fill (#65), surface rendering (#6–#7), and the rest of
-M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
+Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
+views (#6). The browser test supplies a chunk fixture on a worker tick.
+The live **Correct surface** tool (#8, protocol 0.5) places an operator-entered
+height over a 2 × 2 m patch. Select the correction to revise or delete it.
+Corrections are journaled and recoverable locally. The marker-only demo file
+format rejects histories with corrections, as it does for other polygons.
+
+Camera-driven chunk fill (#65) and M2 issues #7 and #9–#13 remain. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started
@@ -331,4 +337,4 @@ The optional debug worker renders the bundled scenario at the displayed tick, in
 
 ### Layers and live sources (#12)
 
-The details panel filters map objects and list rows together and preserves visibility through mode switches. Live pose and camera health remain live during review. Surface visibility is a preference until the renderer from #6 provides setSurfaceVisible.
+The details panel filters map objects and list rows together and preserves visibility through mode switches. Live pose and camera health remain live during review. The surface toggle hides and restores the Cesium chunk collection without changing the scene.

@@ -15,6 +15,13 @@ export interface PathDraft {
 export type Placing =
   | PathDraft
   | {
+      kind: 'correction';
+      target: PathTargetDto | null;
+      point: { x_m: number; y_m: number } | null;
+      height: string;
+      missed: boolean;
+    }
+  | {
       readonly kind: 'add';
       readonly point: { x_m: number; y_m: number } | null;
       readonly label: string;
@@ -33,6 +40,7 @@ export interface PlacementBarProps {
   busy: boolean;
   onPoint: (point: { x_m: number; y_m: number }) => void;
   onPath: (draft: PathDraft) => void;
+  onHeight: (height: string) => void;
   onLabel: (label: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -45,6 +53,7 @@ export function PlacementBar({
   busy,
   onPoint,
   onPath,
+  onHeight,
   onLabel,
   onConfirm,
   onCancel,
@@ -151,6 +160,49 @@ export function PlacementBar({
     );
   }
   const { point } = placing;
+  if (placing.kind === 'correction') {
+    return (
+      <section className="placement" aria-label="Surface correction">
+        <p aria-live="polite">
+          2 × 2 m patch ·{' '}
+          {placing.missed
+            ? 'Pick missed. Try again.'
+            : point
+              ? 'Southwest cell near ' +
+                metres1(point.x_m * 1000) +
+                ' E, ' +
+                metres1(point.y_m * 1000) +
+                ' N.'
+              : 'Tap the southwest cell on the ground plane.'}
+        </p>
+        <form
+          className="placement-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onConfirm();
+          }}
+        >
+          <label htmlFor={labelId}>Height above anchor (m)</label>
+          <input
+            id={labelId}
+            type="number"
+            required
+            step="0.001"
+            value={placing.height}
+            onChange={(e) => {
+              onHeight(e.target.value);
+            }}
+          />
+          <button className="primary" disabled={busy || !point || placing.missed}>
+            Confirm
+          </button>
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        </form>
+      </section>
+    );
+  }
   const title = placing.kind === 'add' ? 'Add marker' : `Move “${placing.label}”`;
   return (
     <section className="placement" aria-label={title}>

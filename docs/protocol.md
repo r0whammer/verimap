@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.5**.
+The messages between the UI thread and the core worker. Version **0.6**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -40,7 +40,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Messages (0.5)
+## Messages (0.6)
 
 Requests (UI → core):
 
@@ -52,6 +52,7 @@ Requests (UI → core):
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker, line, or polygon. |
+| `put_correction` | `at` (metres), optional `target` (ID and base revision) | live | Creates or revises a 2 × 2 m operator height correction. The picked cell is the southwest cell. All four corners must be inside the site. |
 | `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
 | `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
@@ -102,7 +103,7 @@ it.
   unresolved + poses`. `unresolved` counts image-only camera reports without
   a 3D fix, which appear in history but never change track state. `poses`
   counts accepted platform poses, which are not scene events (0.4).
-  In 0.5, `stats.pose_health` and `stats.detector_health` report live
+  In 0.6, `stats.pose_health` and `stats.detector_health` report live
   adapter health (healthy, degraded or missing), including during review.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
@@ -155,6 +156,14 @@ saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 
+Since 0.5, `operator_height` identifies a committed correction. Rust snaps
+the pick down to a metre cell after quantization and returns four corners
+at the entered height above the anchor. Ordinary paths and markers still
+require `ground_plane`. Corrections use operator annotation revisions and
+support deletion and undo. In overlapping cells the display uses the newest
+operator revision. Deleting it exposes any older patch, then the latest
+sensor measurement. The derived chunk is never rewritten.
+
 ### State hash
 
 `state_hash` is the 64-bit FNV-1a of the view's canonical encoding
@@ -190,7 +199,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.5**. The
+core are built from the same constant. This build speaks **0.6**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

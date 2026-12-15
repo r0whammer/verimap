@@ -35,12 +35,14 @@ import {
 } from 'cesium';
 import type {
   AnnotationDto,
+  ChunkDto,
   EntityClassDto,
   EntityDto,
   FreshnessDto,
   PointMmDto,
   SiteDto,
 } from '../generated/protocol.ts';
+import { SurfaceLayer } from './surface.ts';
 import { markerPinImage } from './icons.ts';
 import { GROUND_COLOR, siteGroundImage, solidColorImage } from './siteGround.ts';
 
@@ -147,6 +149,7 @@ interface ViewOfInterest {
 }
 
 export class CesiumMap {
+  readonly #surface = new SurfaceLayer();
   readonly #widget: CesiumWidget;
   readonly #events: MapEvents;
   readonly #input: ScreenSpaceEventHandler;
@@ -204,6 +207,7 @@ export class CesiumMap {
     };
     renderWhenReady(baseLayer);
     scene.imageryLayers.layerAdded.addEventListener(renderWhenReady);
+    scene.primitives.add(this.#surface.collection);
     scene.globe.baseColor = Color.fromCssColorString(GROUND_COLOR);
     scene.globe.showGroundAtmosphere = false;
     scene.backgroundColor = Color.fromCssColorString('#0d1117');
@@ -299,6 +303,7 @@ export class CesiumMap {
       anchor.ellipsoidal_height_m,
     );
     const enuToFixed = Transforms.eastNorthUpToFixedFrame(origin);
+    this.#surface.clear();
     this.#frame = {
       enuToFixed,
       fixedToEnu: Matrix4.inverseTransformation(enuToFixed, new Matrix4()),
@@ -382,14 +387,21 @@ export class CesiumMap {
     scene.requestRender();
   }
 
+  setSurfaceVisible(visible: boolean) {
+    this.#surface.collection.show = visible;
+    this.#widget.scene.requestRender();
+  }
+
   /** Makes the drawn tracks and markers match these maps. Objects whose
    * DTO is the same object as last time are left alone, so only changed
    * objects are touched. Requires `setSite` first. */
   sync(
     entities: ReadonlyMap<string, EntityDto>,
     annotations: ReadonlyMap<string, AnnotationDto>,
+    chunks: ReadonlyMap<string, ChunkDto>,
   ): void {
     if (!this.#frame) return;
+    this.#surface.sync(chunks, this.#frame.enuToFixed, annotations);
     for (const [id, g] of this.#entities) {
       if (!entities.has(id)) {
         this.#entityPoints.remove(g.point);

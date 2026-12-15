@@ -99,7 +99,13 @@ export function ObjectList({ entities, annotations, selection, onSelect }: Objec
                 }}
               >
                 <span>
-                  {a.closed ? 'Polygon - ' : a.vertices.length ? 'Line - ' : ''}
+                  {a.placement === 'operator_height'
+                    ? ''
+                    : a.closed
+                      ? 'Polygon - '
+                      : a.vertices.length
+                        ? 'Line - '
+                        : ''}
                   {a.label}
                 </span>
                 <span className="row-status mono">{a.id}</span>
