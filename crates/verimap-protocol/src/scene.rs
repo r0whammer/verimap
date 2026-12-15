@@ -306,7 +306,8 @@ pub struct TimelineDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatsDto {
-    /// Delivered by sources, resolved or not: the sum of the other counts.
+    /// Delivered by sources. Equals accepted + rejected + duplicates + late
+    /// + unresolved + poses.
     pub received: U64String,
     /// Image-only reports without a 3D fix; in history, not in state.
     pub unresolved: U64String,
@@ -318,6 +319,8 @@ pub struct IngestStatsDto {
     pub duplicates: U64String,
     /// Older than the matched track's latest fix; not applied.
     pub late: U64String,
+    /// Accepted platform poses. They are not scene events.
+    pub poses: U64String,
 }
 
 /// One reconstructed cell. Unknown cells have `known: false`, height 0, and

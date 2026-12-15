@@ -359,6 +359,7 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
         rejected: s.rejected.into(),
         duplicates: s.duplicates.into(),
         late: s.late.into(),
+        poses: s.poses.into(),
     }
 }
 
@@ -552,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn advancing_reveals_the_vehicle_and_matches_the_native_fixture() {
+    fn advancing_reveals_four_tracks_and_matches_the_native_fixture() {
         let mut s = ready();
         let mut seen = Vec::new();
         for _ in 0..3 {
@@ -560,7 +561,9 @@ mod tests {
             assert!(!u.replace && u.problem.is_none());
             seen.extend(u.entities.into_iter().map(|e| e.id));
         }
-        assert!(seen.iter().all(|id| id == "trk:1"), "{seen:?}");
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen, ["trk:1", "trk:2", "trk:3", "trk:4"]);
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../../fixtures/replay/demo-seed-1.json"))
                 .unwrap();
@@ -665,9 +668,10 @@ mod tests {
     #[test]
     fn unresolved_history_respects_delivery_without_changing_the_fix() {
         let mut s = ready();
-        let stats = update(send(&mut s, r#"{"type":"advance","ticks":40}"#)).stats;
-        // Image-only reports are counted as received, not dropped.
+        let stats = update(send(&mut s, r#"{"type":"advance","ticks":80}"#)).stats;
+        // Image-only reports and poses are counted as received, not dropped.
         assert!(stats.unresolved.0 > 0);
+        assert!(stats.poses.0 > 0);
         assert_eq!(
             stats.received.0,
             stats.accepted.0
@@ -675,40 +679,60 @@ mod tests {
                 + stats.late.0
                 + stats.rejected.0
                 + stats.unresolved.0
+                + stats.poses.0
         );
-        let CoreEvent::EntityDetail { detail } =
-            send(&mut s, r#"{"type":"inspect_entity","id":"trk:1"}"#)
-        else {
-            panic!("missing detail")
-        };
-        let report = detail
-            .unresolved
-            .first()
-            .expect("expected camera depth dropout");
-        assert_eq!(report.source_id, verimap_sim::DETECTOR_SOURCE_ID);
-        assert_eq!((report.acquired_tick.0, report.received_tick.0), (24, 27));
-        assert!(
-            detail
-                .history
-                .iter()
-                .all(|fix| fix.acquired_tick != report.acquired_tick)
-        );
-        let before = report.received_tick.0 - 1;
+        let mut found = None;
+        for id in ["trk:1", "trk:2", "trk:3", "trk:4"] {
+            let CoreEvent::EntityDetail { detail } = send(
+                &mut s,
+                &format!(r#"{{"type":"inspect_entity","id":"{id}"}}"#),
+            ) else {
+                panic!("missing detail")
+            };
+            if let Some(report) = detail.unresolved.first() {
+                assert_eq!(report.source_id, verimap_sim::DETECTOR_SOURCE_ID);
+                assert!(
+                    detail
+                        .history
+                        .iter()
+                        .all(|fix| fix.acquired_tick != report.acquired_tick)
+                );
+                found = Some((
+                    id.to_owned(),
+                    report.received_tick.0,
+                    report.acquired_tick.0,
+                ));
+                break;
+            }
+        }
+        let (id, received, acquired) = found.expect("a bound unresolved report");
+        assert!(received > 0);
+        let before = received - 1;
         update(send(
             &mut s,
             &format!(r#"{{"type":"review","tick":"{before}"}}"#),
         ));
-        let CoreEvent::EntityDetail { detail } =
-            send(&mut s, r#"{"type":"inspect_entity","id":"trk:1"}"#)
-        else {
-            panic!("missing reviewed detail")
-        };
-        assert!(
-            detail
-                .unresolved
-                .iter()
-                .all(|o| o.received_tick.0 <= before)
-        );
+        match send(
+            &mut s,
+            &format!(r#"{{"type":"inspect_entity","id":"{id}"}}"#),
+        ) {
+            CoreEvent::EntityDetail { detail } => {
+                assert!(
+                    detail
+                        .unresolved
+                        .iter()
+                        .all(|o| o.received_tick.0 <= before)
+                );
+                assert!(
+                    detail
+                        .unresolved
+                        .iter()
+                        .all(|o| o.acquired_tick.0 != acquired || o.received_tick.0 != received)
+                );
+            }
+            CoreEvent::Error { .. } => {}
+            other => panic!("unexpected review inspect: {other:?}"),
+        }
     }
 
     #[test]

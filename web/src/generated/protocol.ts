@@ -407,6 +407,7 @@ export interface IngestStatsDto {
   accepted: U64String;
   duplicates: U64String;
   late: U64String;
+  poses: U64String;
   received: U64String;
   rejected: U64String;
   unresolved: U64String;

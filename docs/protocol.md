@@ -75,8 +75,9 @@ it.
   sequence, and the journal's size and bound.
 - `stats`: the live session's observation counts. `received` counts every
   delivered report and equals `accepted + duplicates + late + rejected +
-  unresolved`; `unresolved` counts image-only camera reports without a 3D
-  fix, which appear in history but never change track state (0.4).
+  unresolved + poses`. `unresolved` counts image-only camera reports without
+  a 3D fix, which appear in history but never change track state. `poses`
+  counts accepted platform poses, which are not scene events (0.4).
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 

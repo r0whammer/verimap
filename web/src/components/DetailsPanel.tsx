@@ -113,8 +113,9 @@ export function DetailsPanel({
               <dt>Detections</dt>
               <dd data-testid="ingest-stats">
                 {scene.stats.received} received: {scene.stats.accepted} accepted,{' '}
-                {scene.stats.unresolved} unresolved (image only), {scene.stats.duplicates}{' '}
-                duplicate, {scene.stats.late} late, {scene.stats.rejected} rejected
+                {scene.stats.unresolved} unresolved (image only), {scene.stats.poses} poses,{' '}
+                {scene.stats.duplicates} duplicate, {scene.stats.late} late, {scene.stats.rejected}{' '}
+                rejected
               </dd>
               <dt>State hash</dt>
               <dd>

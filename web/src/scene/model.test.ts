@@ -45,6 +45,7 @@ function update(partial: Partial<SceneUpdateDto>): SceneUpdateDto {
       rejected: '0',
       duplicates: '0',
       late: '0',
+      poses: '0',
     },
     entities: [],
     removed_entities: [],

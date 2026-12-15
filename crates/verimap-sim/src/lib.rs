@@ -12,24 +12,32 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+mod pose;
 mod rng;
 mod sensor;
 mod session;
 mod truth;
 
+pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
 pub use session::{Advanced, IngestStats, LocalSession, Unresolved};
 use verimap_domain::{
-    DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SiteFrame, SiteId,
+    DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,
 };
 
 /// Version of the bundled synthetic scene definitions. Bump it whenever a
 /// scene changes, so recorded sessions can tell which scene they used.
-pub const SCENE_VERSION: u32 = 2;
+pub const SCENE_VERSION: u32 = 3;
 
 /// Version of the simulator's behavior (sensors, noise, delivery). Bump it
 /// whenever the same seed would produce different observations.
-pub const SIMULATOR_VERSION: u32 = 2;
+///
+/// 2: a pose source reports the known platform path. Pose samples are not
+/// journaled as scene state.
+/// 3: the detector emits a pinhole image for every visible truth object.
+/// Depth resolves to a scene fix; a depth dropout is an unresolved image
+/// report and does not update a track.
+pub const SIMULATOR_VERSION: u32 = 3;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;
@@ -50,6 +58,15 @@ pub fn demo_site() -> Result<SiteFrame, DomainError> {
     )
 }
 
+/// One item delivered on a simulation tick.
+#[derive(Debug, Clone)]
+pub(crate) enum Delivery {
+    /// Platform pose. It is not a scene event.
+    Pose(ObservationEnvelope),
+    /// Camera frame. `fix` is set when depth resolves.
+    Frame(camera::Frame),
+}
+
 /// The demo scenario's truth and sensors, stepped one tick at a time.
 #[derive(Debug, Clone)]
 pub struct Simulator {
@@ -57,18 +74,25 @@ pub struct Simulator {
     rng: rng::SplitMix64,
     truth: truth::Truth,
     detector: sensor::Detector,
+    pose: pose::PoseSource,
     /// Observations taken but not yet delivered, with delivery ticks.
-    in_flight: Vec<(u64, camera::Frame)>,
+    in_flight: Vec<(u64, Delivery)>,
 }
 
 impl Simulator {
     /// The demo scenario at tick 0.
     pub fn new(seed: u64) -> Self {
+        Self::with_pose_effects(seed, PoseEffects::DEMO)
+    }
+
+    /// Run the same scenario with independently selectable pose effects.
+    pub fn with_pose_effects(seed: u64, effects: PoseEffects) -> Self {
         Self {
             tick: 0,
             rng: rng::SplitMix64::new(seed),
             truth: truth::Truth::demo(),
             detector: sensor::Detector::demo(),
+            pose: pose::PoseSource::new(seed, effects),
             in_flight: Vec::new(),
         }
     }
@@ -78,20 +102,32 @@ impl Simulator {
         self.tick
     }
 
-    /// Advances one tick and returns the observations delivered at the new
-    /// tick, in (delivery tick, source sequence) order. Delivery order can
-    /// differ from acquisition order.
+    /// Health of the pose adapter.
+    pub fn pose_health(&self) -> verimap_domain::SourceHealth {
+        self.pose.health()
+    }
+
+    /// Advances one tick and returns the pose samples and resolved fixes
+    /// delivered at the new tick. Delivery order can differ from acquisition
+    /// order. Unresolved image reports are omitted; [`Self::deliver`] keeps them.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
-        self.frames()
+        self.deliver()
             .into_iter()
-            .filter_map(|frame| frame.fix)
+            .filter_map(|delivery| match delivery {
+                Delivery::Pose(envelope) => Some(envelope),
+                Delivery::Frame(frame) => frame.fix,
+            })
             .collect()
     }
 
-    fn frames(&mut self) -> Vec<camera::Frame> {
+    /// Advances one tick and returns poses and camera frames delivered now.
+    pub(crate) fn deliver(&mut self) -> Vec<Delivery> {
         self.tick += 1;
-        if let Some(taken) = self.detector.sense(&self.truth, self.tick, &mut self.rng) {
-            self.in_flight.push(taken);
+        for taken in self.detector.sense(&self.truth, self.tick, &mut self.rng) {
+            self.in_flight.push((taken.0, Delivery::Frame(taken.1)));
+        }
+        if let Some(taken) = self.pose.acquire(&self.truth, self.tick) {
+            self.in_flight.push((taken.0, Delivery::Pose(taken.1)));
         }
         let now = self.tick;
         let (mut due, waiting): (Vec<_>, Vec<_>) = self
@@ -99,8 +135,30 @@ impl Simulator {
             .drain(..)
             .partition(|(deliver, _)| *deliver <= now);
         self.in_flight = waiting;
-        due.sort_by_key(|(deliver, e)| (*deliver, e.acquired_tick));
-        due.into_iter().map(|(_, e)| e).collect()
+        due.sort_by(|a, b| delivery_key(a).cmp(&delivery_key(b)));
+        due.into_iter().map(|(_, delivery)| delivery).collect()
+    }
+}
+
+/// Sort by delivery tick, source, then sequence, matching the pose-era
+/// envelope order. Unresolved frames have no sequence and sort first within
+/// their source; they are not scene events, so they do not reorder fixes.
+fn delivery_key(item: &(u64, Delivery)) -> (u64, &str, u64, u64, u32) {
+    match &item.1 {
+        Delivery::Pose(env) => (
+            item.0,
+            env.source_id.as_str(),
+            env.sequence,
+            env.acquired_tick,
+            0,
+        ),
+        Delivery::Frame(frame) => (
+            item.0,
+            frame.image.track.source.as_str(),
+            frame.fix.as_ref().map(|env| env.sequence).unwrap_or(0),
+            frame.acquired_tick,
+            frame.image.track.local,
+        ),
     }
 }
 
@@ -115,6 +173,35 @@ mod tests {
         assert_eq!(b.x().max() - b.x().min(), 200_000);
         assert_eq!(b.y().max() - b.y().min(), 200_000);
         assert_eq!(site.anchor().ellipsoidal_height_m(), 0.0);
+    }
+
+    #[test]
+    fn clean_poses_arrive_every_tick_without_changing_detections() {
+        let mut clean = Simulator::with_pose_effects(1, PoseEffects::default());
+        let mut demo = Simulator::new(1);
+        for tick in 1..=100 {
+            let (poses, detections): (Vec<_>, Vec<_>) = clean
+                .step()
+                .into_iter()
+                .partition(|e| e.source_id == POSE_SOURCE_ID);
+            assert_eq!(poses.len(), 1);
+            assert_eq!(
+                (poses[0].acquired_tick, poses[0].received_tick),
+                (tick, tick)
+            );
+            let verimap_domain::ObservationPayload::Pose { position_m, .. } = poses[0].payload
+            else {
+                panic!("expected platform pose");
+            };
+            assert_eq!(position_m[2], 0.0);
+            assert_eq!(
+                detections,
+                demo.step()
+                    .into_iter()
+                    .filter(|e| e.source_id == DETECTOR_SOURCE_ID)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

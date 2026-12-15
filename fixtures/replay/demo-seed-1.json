@@ -1,28 +1,28 @@
 {
   "checkpoints": [
     {
-      "last_sequence": 144,
-      "state_hash": "08417174edbe0259",
+      "last_sequence": 276,
+      "state_hash": "a9e927b5abcb490e",
       "tick": 100
     },
     {
-      "last_sequence": 429,
-      "state_hash": "e50a3b2c297ad748",
+      "last_sequence": 826,
+      "state_hash": "a3d03f97b8b509c1",
       "tick": 300
     },
     {
-      "last_sequence": 818,
-      "state_hash": "f4884cf650d730fa",
+      "last_sequence": 1607,
+      "state_hash": "487d0ad37a656ed4",
       "tick": 600
     },
     {
-      "last_sequence": 2218,
-      "state_hash": "bf32a9c80e7ebb17",
+      "last_sequence": 4307,
+      "state_hash": "d49519ddeea19783",
       "tick": 1600
     }
   ],
   "description": "Native state hashes of the demo session; see crates/verimap-sim/tests/replay.rs",
-  "scene_version": 2,
+  "scene_version": 3,
   "seed": 1,
-  "simulator_version": 2
+  "simulator_version": 3
 }
