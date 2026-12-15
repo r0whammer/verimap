@@ -38,7 +38,9 @@ export function App() {
   const placing =
     editable &&
     placingState !== null &&
-    (placingState.kind === 'add' || scene.annotations.has(placingState.id))
+    (placingState.kind === 'path'
+      ? !placingState.target || scene.annotations.has(placingState.target.id)
+      : placingState.kind === 'add' || scene.annotations.has(placingState.id))
       ? placingState
       : null;
   const detail = useEntityDetail(session, selection?.kind === 'entity' ? selection.id : null);
@@ -51,7 +53,17 @@ export function App() {
     setProblems((p) => [...p.slice(1 - MAX_PROBLEMS), message]);
   }, []);
   const onPlace = useCallback((point: { x_m: number; y_m: number } | null) => {
-    setPlacing((p) => p && (point ? { ...p, point, missed: false } : { ...p, missed: true }));
+    setPlacing((p) => {
+      if (!p || !point) return p && { ...p, missed: true };
+      if (p.kind !== 'path') return { ...p, point, missed: false };
+      const vertices =
+        p.selected === null
+          ? p.vertices.length < 256
+            ? [...p.vertices, point]
+            : p.vertices
+          : p.vertices.map((v, i) => (i === p.selected ? point : v));
+      return { ...p, vertices, missed: false };
+    });
   }, []);
   const requestMode = useCallback(
     (m: ViewMode) => {
@@ -78,6 +90,23 @@ export function App() {
 
   const confirmPlacement = async () => {
     const p = placing;
+    if (p?.kind === 'path') {
+      const id = await run(() =>
+        session.putPath({
+          type: 'put_path',
+          target: p.target,
+          label: p.label.trim(),
+          closed: p.closed,
+          placement: 'ground_plane',
+          vertices: p.vertices.map((v) => ({ ...v, z_m: 0 })),
+        }),
+      );
+      if (id !== null) {
+        setPlacing(null);
+        setSelection({ kind: 'annotation', id });
+      }
+      return;
+    }
     if (!p?.point || !scene) return;
     const at = {
       placement: 'ground_plane' as const,
@@ -116,7 +145,7 @@ export function App() {
         else play();
       } else if (core.state === 'ready' && key === '.') step();
       else if (core.state === 'ready' && key === 'l') goLive();
-      else if (editable && key === 'm') startAdd();
+      else if (editable && !placing && key === 'm') startAdd();
       else if (controlsDisabled) return;
       else if (key === '2') requestMode('2d');
       else if (key === '3') requestMode('3d');
@@ -172,13 +201,28 @@ export function App() {
           <MarkerDetails
             key={`${marker.id}@${marker.revision}`}
             marker={marker}
-            editable={editable}
+            editable={editable && !placing}
             busy={busy}
             onRename={(label) => {
               void run(() => session.editMarker(marker.id, marker.revision, { label }));
             }}
             onCenter={center}
             onMove={() => {
+              if (marker.vertices.length) {
+                setPlacing({
+                  kind: 'path',
+                  target: { id: marker.id, base_revision: marker.revision },
+                  closed: marker.closed,
+                  label: marker.label,
+                  vertices: marker.vertices.map((v) => ({
+                    x_m: v.x_mm / 1000,
+                    y_m: v.y_mm / 1000,
+                  })),
+                  selected: 0,
+                  missed: false,
+                });
+                return;
+              }
               setPlacing({
                 kind: 'move',
                 id: marker.id,
@@ -205,7 +249,7 @@ export function App() {
           scene={scene}
           selection={selection}
           tool={placing ? 'place' : 'navigate'}
-          preview={placing?.point ?? null}
+          preview={placing?.kind === 'path' ? placing : (placing?.point ?? null)}
           onMap={setMap}
           onModeChange={onModeChange}
           onRendererProblem={onRendererProblem}
@@ -235,6 +279,17 @@ export function App() {
             onMode={requestMode}
             onHome={() => map?.fitSite()}
             onNorthUp={() => map?.northUp()}
+            onDraw={(closed) => {
+              setPlacing({
+                kind: 'path',
+                target: null,
+                label: closed ? 'Polygon' : 'Line',
+                closed,
+                vertices: [],
+                selected: null,
+                missed: false,
+              });
+            }}
             onAddMarker={startAdd}
           />
           {session.notice && (
@@ -250,6 +305,8 @@ export function App() {
           {placing && (
             <PlacementBar
               placing={placing}
+              onPoint={onPlace}
+              onPath={setPlacing}
               busy={busy}
               onLabel={(label) => {
                 setPlacing((p) => (p?.kind === 'add' ? { ...p, label } : p));

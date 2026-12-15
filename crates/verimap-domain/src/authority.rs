@@ -74,6 +74,17 @@ pub enum Command {
         /// New position and placement, if moving.
         position: Option<(ScenePoint, Placement)>,
     },
+    /// Create or replace an operator path on the ground plane.
+    PutPath {
+        /// Existing ID and revision, absent for creation.
+        target: Option<(ObjectId, u64)>,
+        /// Display label.
+        label: String,
+        /// Ordered points.
+        vertices: Vec<ScenePoint>,
+        /// Polygon if true, line otherwise.
+        closed: bool,
+    },
     /// Delete an annotation, if it is unchanged since `base_revision`.
     DeleteAnnotation {
         /// Annotation ID.
@@ -364,6 +375,38 @@ impl Authority {
                     EventPayload::EntityRemoved { id },
                 )
             }
+            Command::PutPath {
+                target,
+                label,
+                vertices,
+                closed,
+            } => {
+                let id = if let Some((id, base)) = target {
+                    check_base(&id, store.annotation_slot(&id), base)?;
+                    id
+                } else {
+                    allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
+                        store.annotation_slot(id)
+                    })?
+                };
+                let annotation = Annotation::path(id, &label, vertices, closed)?;
+                if let Some((_, old)) = store.annotation(annotation.id()) {
+                    if old.is_marker() || old.closed() != closed {
+                        return Err(DomainError::OutOfRange {
+                            field: "annotation kind",
+                        }
+                        .into());
+                    }
+                    if old == &annotation {
+                        return Err(CommandError::NothingToChange);
+                    }
+                }
+                (
+                    tick,
+                    Provenance::Operator,
+                    EventPayload::AnnotationPut { annotation },
+                )
+            }
             Command::AddMarker {
                 label,
                 position,
@@ -392,6 +435,12 @@ impl Authority {
                 let (_, current) = store
                     .annotation(&id)
                     .expect("base revision matched a live annotation");
+                if !current.is_marker() {
+                    return Err(DomainError::OutOfRange {
+                        field: "annotation kind",
+                    }
+                    .into());
+                }
                 let label = label.unwrap_or_else(|| current.label().to_owned());
                 let (position, placement) =
                     position.unwrap_or((*current.position(), current.placement()));
@@ -640,6 +689,49 @@ mod tests {
         );
         // Full replay stops at the first event that does not apply.
         assert!(replay(site(), 2, a.journal()).is_err());
+    }
+
+    #[test]
+    fn path_edits_preserve_kind_and_reject_noops() {
+        let mut a = Authority::new(site(), 1, 4);
+        let id = ObjectId::parse("id", "op:1").unwrap();
+        let put = |target, closed| Command::PutPath {
+            target,
+            label: "Path".into(),
+            vertices: vec![
+                ScenePoint::new(0, 0, 0).unwrap(),
+                ScenePoint::new(1, 0, 0).unwrap(),
+                ScenePoint::new(0, 1, 0).unwrap(),
+            ],
+            closed,
+        };
+        a.submit(put(None, true)).unwrap();
+        let target = Some((id.clone(), 1));
+        assert_eq!(
+            a.submit(put(target.clone(), true)),
+            Err(CommandError::NothingToChange)
+        );
+        assert!(a.submit(put(target, false)).is_err());
+        assert!(
+            a.submit(Command::EditMarker {
+                id,
+                base_revision: 1,
+                label: None,
+                position: None
+            })
+            .is_err()
+        );
+        a.submit(Command::AddMarker {
+            label: "Pin".into(),
+            position: ScenePoint::new(0, 0, 0).unwrap(),
+            placement: Placement::GroundPlane,
+        })
+        .unwrap();
+        assert!(
+            a.submit(put(Some((ObjectId::parse("id", "op:2").unwrap(), 2)), true))
+                .is_err()
+        );
+        assert_ne!(a.store().state_hash(), 0);
     }
 
     #[test]

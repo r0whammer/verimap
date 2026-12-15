@@ -107,8 +107,26 @@ body {
   border-radius: 8px;
 }
 
+.placement summary {
+  min-height: var(--target);
+  cursor: pointer;
+  padding: 10px 0;
+}
+
+.placement select {
+  width: 145px;
+  min-height: 44px;
+}
+.placement input {
+  min-width: 0;
+  flex: 1 1 110px;
+}
 .placement p {
   margin: 0 0 8px;
+}
+
+.placement .placement-row {
+  flex-wrap: wrap;
 }
 
 .placement-row,
@@ -185,6 +203,7 @@ body {
 
 input[type='text'],
 input[type='search'],
+input[type='number'],
 select {
   min-height: var(--target);
   padding: 0 10px;
@@ -598,6 +617,8 @@ ul.problem {
   .placement {
     align-self: stretch;
     max-width: none;
+    max-height: 45dvh;
+    overflow-y: auto;
   }
 
   .panel {

@@ -413,6 +413,44 @@ fn edits_require_the_current_revision() {
 }
 
 #[test]
+fn path_bounds_revisions_and_replay() {
+    let mut a = authority();
+    let put = |base: Option<u64>, x, closed| Command::PutPath {
+        target: base.map(|r| (id("op:1"), r)),
+        label: "Boundary".into(),
+        closed,
+        vertices: vec![point(0, 0), point(0, 1), point(x, 0)],
+    };
+    assert_rejected(&mut a, put(None, 101, true));
+    a.submit(put(None, 1, true)).unwrap();
+    let hash = a.store().state_hash();
+    assert_rejected(&mut a, put(Some(1), 1, true));
+    assert_rejected(&mut a, put(Some(1), 1, false));
+    assert_rejected(
+        &mut a,
+        Command::EditMarker {
+            id: id("op:1"),
+            base_revision: 1,
+            label: Some("A".into()),
+            position: None,
+        },
+    );
+    a.submit(put(Some(1), 2, true)).unwrap();
+    assert_ne!(hash, a.store().state_hash());
+    assert!(matches!(
+        assert_rejected(&mut a, put(Some(1), 3, true)),
+        CommandError::PreconditionFailed { .. }
+    ));
+    assert_eq!(&replay(site(), 1, a.journal()).unwrap(), a.store());
+    a.submit(Command::DeleteAnnotation {
+        id: id("op:1"),
+        base_revision: 2,
+    })
+    .unwrap();
+    assert_rejected(&mut a, put(Some(2), 3, true));
+}
+
+#[test]
 fn markers_outside_the_site_are_rejected() {
     let mut a = authority();
     assert_eq!(

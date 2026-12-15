@@ -50,9 +50,10 @@ Requests (UI → core):
 | --- | --- | --- | --- |
 | `hello` | `protocol`, `ui_build` | before handshake | Opens the session. Must be first. |
 | `advance` | `ticks` (1–100) | live | Runs the simulation and pipeline one tick at a time. |
+| `put_path` | `target?`, `label`, `vertices`, `closed`, `placement` | live | Creates or replaces a line or polygon. Delete either with `delete_annotation`. |
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
-| `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
+| `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker, line, or polygon. |
 | `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
 | `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
@@ -131,6 +132,15 @@ deletions name the `base_revision` the operator saw. If the object has
 changed since then, the edit fails with `precondition_failed`, and a
 deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
+
+For `put_path`, omit `target` or send null to create. To edit, send
+`{id, base_revision}` captured at the start of editing. The kind cannot
+change. The ordered metre coordinates are quantized to millimetres and
+placed on the ground plane. Lines require 2 to 256 distinct vertices.
+Polygons (`closed: true`) require 3 to 256 and a simple boundary. Omit the
+repeated closing vertex. The store checks every point against the site.
+In scene updates `position` is the pin or first vertex, and `vertices`
+contains the entire path in millimetres or an empty list for a marker.
 
 Undo is a new compensating event, never a journal rewrite. Undoing a
 deletion commits an `AnnotationRestored` event (committed-event schema 3)

@@ -614,14 +614,15 @@ mod tests {
     #[test]
     fn path_annotations_are_refused_before_any_marker_line() {
         use verimap_domain::Annotation;
-        let path = Annotation::marker(
+        let path = Annotation::path(
             ObjectId::parse("id", "op:9").unwrap(),
             "Route",
-            ScenePoint::new(1_000, 2_000, 0).unwrap(),
-            Placement::GroundPlane,
+            vec![
+                ScenePoint::new(1_000, 2_000, 0).unwrap(),
+                ScenePoint::new(3_000, 4_000, 500).unwrap(),
+            ],
+            false,
         )
-        .unwrap()
-        .with_extra_vertex(ScenePoint::new(3_000, 4_000, 500).unwrap())
         .unwrap();
         assert!(!path.is_marker());
         assert_eq!(

@@ -138,6 +138,28 @@ export type UiRequest =
       type: 'advance';
     }
   | {
+      /**
+       * Closure is implicit for polygons.
+       */
+      closed: boolean;
+      /**
+       * Display label.
+       */
+      label: string;
+      placement: PlacementDto;
+      /**
+       * Existing annotation and revision when editing.
+       */
+      target?: PathTargetDto | null;
+      type: 'put_path';
+      /**
+       * Ground-plane vertices in order.
+       *
+       * @maxItems 256
+       */
+      vertices: PointMDto[];
+    }
+  | {
       at: PlacedPointDto;
       /**
        * Label, 1–128 bytes of UTF-8 without control characters.
@@ -300,6 +322,10 @@ export interface SceneUpdateDto {
  */
 export interface AnnotationDto {
   /**
+   * Whether this path is a polygon.
+   */
+  closed: boolean;
+  /**
    * Stable ID, `namespace:local`.
    */
   id: string;
@@ -310,6 +336,10 @@ export interface AnnotationDto {
   placement: PlacementDto;
   position: PointMmDto;
   revision: U64String;
+  /**
+   * Ordered vertices for paths, empty for markers.
+   */
+  vertices: PointMmDto[];
 }
 /**
  * A scene position in integer millimetres (ENU from the anchor). Values
@@ -627,14 +657,17 @@ export interface UnresolvedDto {
   source_session: number;
 }
 /**
- * A picked position and where its height came from.
+ * Revision captured when opening the vertex editor.
  *
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
- * via the `definition` "PlacedPointDto".
+ * via the `definition` "PathTargetDto".
  */
-export interface PlacedPointDto {
-  placement: PlacementDto;
-  position: PointMDto;
+export interface PathTargetDto {
+  base_revision: U64String;
+  /**
+   * Existing path.
+   */
+  id: string;
 }
 /**
  * A position the UI picked, in scene-frame metres. The core quantizes it
@@ -656,6 +689,16 @@ export interface PointMDto {
    * Up, metres.
    */
   z_m: number;
+}
+/**
+ * A picked position and where its height came from.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "PlacedPointDto".
+ */
+export interface PlacedPointDto {
+  placement: PlacementDto;
+  position: PointMDto;
 }
 
 /** Protocol version of the Rust core these types were generated from. */

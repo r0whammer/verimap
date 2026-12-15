@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { SiteDto } from '../generated/protocol.ts';
 import type { SceneSnapshot } from '../scene/model.ts';
-import { CesiumMap, type MapEvents, type Pick, type Tool } from './CesiumMap.ts';
+import { CesiumMap, type MapEvents, type Pick, type Preview, type Tool } from './CesiumMap.ts';
 
 export interface MapViewProps extends MapEvents {
   site: SiteDto | null;
@@ -9,7 +9,7 @@ export interface MapViewProps extends MapEvents {
   selection: Pick | null;
   tool: Tool;
   /** An uncommitted placement to preview, scene metres. */
-  preview: { x_m: number; y_m: number } | null;
+  preview: Preview;
   /** Receives the adapter once created, and `null` when it is destroyed. */
   onMap: (map: CesiumMap | null) => void;
 }

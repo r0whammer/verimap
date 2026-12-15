@@ -12,6 +12,7 @@ export interface ToolbarProps {
   onMode: (mode: ViewMode) => void;
   onHome: () => void;
   onNorthUp: () => void;
+  onDraw: (closed: boolean) => void;
   onAddMarker: () => void;
 }
 
@@ -28,6 +29,7 @@ export function Toolbar({
   onMode,
   onHome,
   onNorthUp,
+  onDraw,
   onAddMarker,
 }: ToolbarProps) {
   return (
@@ -64,9 +66,20 @@ export function Toolbar({
       >
         North up
       </button>
+      {['Line', 'Polygon'].map((name) => (
+        <button
+          type="button"
+          key={name}
+          disabled={disabled || !editable || placing}
+          onClick={() => {
+            onDraw(name === 'Polygon');
+          }}
+        >
+          Draw {name.toLowerCase()}
+        </button>
+      ))}
       <button
         type="button"
-        aria-pressed={placing}
         disabled={disabled || !editable || placing}
         onClick={onAddMarker}
         title={editable ? 'Add a marker (key M)' : 'Return to live to edit'}
