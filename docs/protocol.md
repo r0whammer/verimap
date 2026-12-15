@@ -53,6 +53,7 @@ Requests (UI → core):
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
+| `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
 | `inspect_entity` | `id` | either | A track's details and history in the current view. |
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
@@ -122,8 +123,16 @@ changed since then, the edit fails with `precondition_failed`, and a
 deleted object reports `deleted`. Deletions leave tombstones, so a deleted
 ID is never reused or resurrected in the session.
 
+Undo is a new compensating event, never a journal rewrite. Undoing a
+deletion commits an `AnnotationRestored` event (committed-event schema 3)
+that names the deleted ID and the sequence of the deletion it compensates.
+The scene store records each restored deletion as part of its state, and
+the canonical encoding (v3) includes that set, so a store rebuilt by
+replaying the journal refuses to restore the same deletion again, as the
+live store does.
+
 Marker positions arrive as `PlacedPointDto`: metres plus a `placement`
-saying where the height came from. In 0.2 the only placement is
+saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 

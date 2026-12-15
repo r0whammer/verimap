@@ -183,6 +183,16 @@ fn handle_negotiated(
                 .map_err(command_error)?;
             Ok(scene(delta_update(live, None, &changes)))
         }
+        UiRequest::UndoAnnotation { id, base_revision } => {
+            require_live(review)?;
+            let changes = live
+                .submit(Command::UndoAnnotation {
+                    id: object_id(&id)?,
+                    base_revision: base_revision.0,
+                })
+                .map_err(command_error)?;
+            Ok(scene(delta_update(live, None, &changes)))
+        }
         UiRequest::RemoveEntity { id, base_revision } => {
             require_live(review)?;
             let changes = live
@@ -607,6 +617,24 @@ mod tests {
             )),
             ErrorCode::InvalidField
         );
+    }
+
+    #[test]
+    fn undo_is_live_only_and_replays_the_compensation() {
+        let mut s = ready();
+        let add = r#"{"type":"add_marker","label":"Gate","at":{"position":{"x_m":1,"y_m":2,"z_m":0},"placement":"ground_plane"}}"#;
+        update(send(&mut s, add));
+        let undo = r#"{"type":"undo_annotation","id":"op:1","base_revision":"1"}"#;
+        let u = update(send(&mut s, undo));
+        assert_eq!(u.removed_annotations, ["op:1"]);
+        assert_eq!(
+            error_code(send(&mut s, undo)),
+            ErrorCode::PreconditionFailed
+        );
+        let hash = state_hash(&mut s);
+        update(send(&mut s, r#"{"type":"review","tick":"0"}"#));
+        assert_eq!(error_code(send(&mut s, undo)), ErrorCode::WrongMode);
+        assert_eq!(state_hash(&mut s), hash);
     }
 
     #[test]

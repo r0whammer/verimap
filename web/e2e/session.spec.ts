@@ -97,6 +97,13 @@ test('markers are placed, renamed, moved, and deleted with explicit confirmation
   await expect(title).toHaveText('Marker “Gate B”');
   await expect(markers.getByRole('button', { name: /Gate B/ })).toBeVisible();
 
+  await button(page, 'Undo').click();
+  await expect(markers.getByRole('button', { name: /Gate A/ })).toBeVisible();
+  await expect(button(page, 'Undo')).toBeDisabled();
+  await page.getByLabel('Label', { exact: true }).fill('Gate B');
+  await button(page, 'Save label').click();
+  await expect(markers.getByRole('button', { name: /Gate B/ })).toBeVisible();
+
   const position = page.getByRole('region', { name: 'Selected' }).getByText(/ E, .* N$/);
   const before = await position.innerText();
   await button(page, 'Move').click();
@@ -112,6 +119,9 @@ test('markers are placed, renamed, moved, and deleted with explicit confirmation
   await button(page, 'Delete').click();
   await expect(markers).toHaveCount(0);
   await expect(page.getByText('No markers.', { exact: false })).toBeVisible();
+  await button(page, 'Undo delete as copy').click();
+  await expect(markers.getByRole('button', { name: /Gate B/ })).toBeVisible();
+  await expect(position).not.toHaveText(before);
 
   expect(seen.external).toEqual([]);
   expect(seen.errors).toEqual([]);
