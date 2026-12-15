@@ -168,10 +168,14 @@ export function MarkerDetails({
   return (
     <>
       <p className="selection-title" data-testid="selection-title">
-        Marker “{marker.label}”
+        {marker.closed ? 'Polygon' : marker.vertices.length ? 'Line' : 'Marker'} “{marker.label}”
       </p>
       <dl>
-        <dt>Position</dt>
+        <dt>
+          {marker.vertices.length
+            ? String(marker.vertices.length) + ' vertices, first'
+            : 'Position'}
+        </dt>
         <dd>
           {metres1(marker.position.x_mm)} E, {metres1(marker.position.y_mm)} N
         </dd>
@@ -186,34 +190,36 @@ export function MarkerDetails({
         <dt>Revision</dt>
         <dd className="mono">{marker.revision}</dd>
       </dl>
-      <form
-        className="rename"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (changed) onRename(label);
-        }}
-      >
-        <label htmlFor={labelId}>Label</label>
-        <input
-          id={labelId}
-          type="text"
-          value={label}
-          maxLength={128}
-          disabled={!editable}
-          onChange={(e) => {
-            setLabel(e.target.value);
+      {marker.vertices.length === 0 && (
+        <form
+          className="rename"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (changed) onRename(label);
           }}
-        />
-        <button type="submit" disabled={!editable || busy || !changed}>
-          Save label
-        </button>
-      </form>
+        >
+          <label htmlFor={labelId}>Label</label>
+          <input
+            id={labelId}
+            type="text"
+            value={label}
+            maxLength={128}
+            disabled={!editable}
+            onChange={(e) => {
+              setLabel(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={!editable || busy || !changed}>
+            Save label
+          </button>
+        </form>
+      )}
       <div className="actions">
         <button type="button" onClick={onCenter}>
           Center on map
         </button>
         <button type="button" disabled={!editable || busy} onClick={onMove}>
-          Move
+          {marker.vertices.length ? 'Edit vertices' : 'Move'}
         </button>
         <button type="button" className="danger" disabled={!editable || busy} onClick={onDelete}>
           Delete

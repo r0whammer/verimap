@@ -143,6 +143,32 @@ fn handle_negotiated(
             update.problem = problem;
             Ok(scene(update))
         }
+        UiRequest::PutPath {
+            target,
+            label,
+            vertices,
+            closed,
+            placement,
+        } => {
+            require_live(review)?;
+            let verimap_protocol::scene::PlacementDto::GroundPlane = placement;
+            let target = target
+                .map(|t| object_id(&t.id).map(|id| (id, t.base_revision.0)))
+                .transpose()?;
+            let vertices = vertices
+                .into_iter()
+                .map(|p| ScenePoint::from_metres(p.x_m, p.y_m, p.z_m).map_err(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            let changes = live
+                .submit(Command::PutPath {
+                    target,
+                    label,
+                    vertices,
+                    closed,
+                })
+                .map_err(command_error)?;
+            Ok(scene(delta_update(live, None, &changes)))
+        }
         UiRequest::AddMarker { label, at } => {
             require_live(review)?;
             let (position, placement) = placed(&at)?;
@@ -593,6 +619,33 @@ mod tests {
             .find(|c| c["tick"] == 300)
             .unwrap();
         assert_eq!(state_hash(&mut s), at_300["state_hash"].as_str().unwrap());
+    }
+
+    #[test]
+    fn path_round_trip() {
+        let mut s = ready();
+        let draw = r#"{"type":"put_path","label":"A","closed":false,"placement":"ground_plane","vertices":[{"x_m":0,"y_m":0,"z_m":5},{"x_m":2,"y_m":3,"z_m":0}]}"#;
+        let first = update(send(&mut s, draw));
+        let a = &first.annotations[0];
+        assert_eq!(a.vertices[0].z_mm, 0);
+        let change = draw.replace(
+            r#""label":"A""#,
+            &format!(
+                r#""label":"B","target":{{"id":"op:1","base_revision":"{}"}}"#,
+                a.revision.0
+            ),
+        );
+        for bad in [
+            change.replace("op:1", "bad id"),
+            draw.replace(r#""x_m":2"#, r#""x_m":200000"#),
+        ] {
+            assert_eq!(error_code(send(&mut s, &bad)), ErrorCode::InvalidField);
+        }
+        assert_eq!(update(send(&mut s, &change)).annotations[0].label, "B");
+        assert_eq!(
+            error_code(send(&mut s, &change)),
+            ErrorCode::PreconditionFailed
+        );
     }
 
     #[test]

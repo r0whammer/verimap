@@ -46,6 +46,16 @@ pub struct PlacedPointDto {
     pub placement: PlacementDto,
 }
 
+/// Revision captured when opening the vertex editor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PathTargetDto {
+    /// Existing path.
+    pub id: String,
+    /// Revision the operator saw.
+    pub base_revision: U64String,
+}
+
 /// A request from the UI thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -63,6 +73,20 @@ pub enum UiRequest {
         /// Scene ticks to simulate.
         #[schemars(range(min = 1, max = 100))]
         ticks: u32,
+    },
+    /// Draw or edit a ground-plane line or polygon.
+    PutPath {
+        /// Existing annotation and revision when editing.
+        target: Option<PathTargetDto>,
+        /// Display label.
+        label: String,
+        /// Ground-plane vertices in order.
+        #[schemars(length(max = 256))]
+        vertices: Vec<PointMDto>,
+        /// Closure is implicit for polygons.
+        closed: bool,
+        /// Selected plane.
+        placement: PlacementDto,
     },
     /// Place a marker. Live mode only.
     AddMarker {

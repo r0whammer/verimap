@@ -23,12 +23,14 @@ impl Placement {
     }
 }
 
-/// An operator-placed marker.
+/// An operator annotation. A marker has no additional vertices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Annotation {
     id: ObjectId,
     label: String,
     position: ScenePoint,
+    remaining: Vec<ScenePoint>,
+    closed: bool,
     placement: Placement,
 }
 
@@ -51,6 +53,8 @@ impl Annotation {
             id,
             label: label.to_owned(),
             position,
+            remaining: Vec::new(),
+            closed: false,
             placement,
         })
     }
@@ -69,7 +73,69 @@ impl Annotation {
         &self.label
     }
 
-    /// Marker position.
+    /// An open line or simple polygon, implicitly closed on the ground plane.
+    pub fn path(
+        id: ObjectId,
+        label: &str,
+        mut vertices: Vec<ScenePoint>,
+        closed: bool,
+    ) -> Result<Self, DomainError> {
+        if !(if closed { 3 } else { 2 }..=256).contains(&vertices.len()) {
+            return Err(DomainError::OutOfRange {
+                field: "vertex count (line 2-256, polygon 3-256)",
+            });
+        }
+        for p in &mut vertices {
+            *p = p.with_z(0)?;
+        }
+        let invalid = DomainError::OutOfRange {
+            field: "geometry (use distinct vertices and a simple polygon)",
+        };
+        for (i, p) in vertices.iter().enumerate() {
+            if vertices.iter().take(i).any(|q| p == q) {
+                return Err(invalid);
+            }
+        }
+        if closed {
+            let edges = vertices.iter().zip(vertices.iter().cycle().skip(1));
+            for (i, (a, b)) in edges.clone().enumerate() {
+                for (c, d) in edges.clone().skip(i + 1) {
+                    if b == c || a == d {
+                        // Adjacent edges may share only their endpoint.
+                        let (x, y, z) = if b == c { (a, b, d) } else { (b, a, c) };
+                        if turn(x, y, z) == 0 && (between(x, y, z) || between(y, z, x)) {
+                            return Err(invalid);
+                        }
+                    } else if intersects(a, b, c, d) {
+                        return Err(invalid);
+                    }
+                }
+            }
+        }
+        // The length check guarantees a first vertex.
+        let first = vertices.remove(0);
+        let mut annotation = Self::marker(id, label, first, Placement::GroundPlane)?;
+        annotation.remaining = vertices;
+        annotation.closed = closed;
+        Ok(annotation)
+    }
+
+    /// Ordered vertices, without repeating the closing vertex.
+    pub fn vertices(&self) -> impl Iterator<Item = &ScenePoint> {
+        std::iter::once(&self.position).chain(&self.remaining)
+    }
+
+    /// Whether to connect the final vertex to the first.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether this annotation is a single pin.
+    pub fn is_marker(&self) -> bool {
+        self.remaining.is_empty()
+    }
+
+    /// Marker position or first vertex.
     pub fn position(&self) -> &ScenePoint {
         &self.position
     }
@@ -80,9 +146,63 @@ impl Annotation {
     }
 }
 
+// Coordinate differences are at most 200 million mm, so cross products fit i64.
+fn turn(a: &ScenePoint, b: &ScenePoint, c: &ScenePoint) -> i64 {
+    ((b.x_mm() - a.x_mm()) * (c.y_mm() - a.y_mm()) - (b.y_mm() - a.y_mm()) * (c.x_mm() - a.x_mm()))
+        .signum()
+}
+
+fn between(a: &ScenePoint, b: &ScenePoint, p: &ScenePoint) -> bool {
+    (a.x_mm().min(b.x_mm())..=a.x_mm().max(b.x_mm())).contains(&p.x_mm())
+        && (a.y_mm().min(b.y_mm())..=a.y_mm().max(b.y_mm())).contains(&p.y_mm())
+}
+
+fn intersects(a: &ScenePoint, b: &ScenePoint, c: &ScenePoint, d: &ScenePoint) -> bool {
+    let (u, v, w, t) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+    (u * v < 0 && w * t < 0)
+        || (u == 0 && between(a, b, c))
+        || (v == 0 && between(a, b, d))
+        || (w == 0 && between(c, d, a))
+        || (t == 0 && between(c, d, b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_require_distinct_vertices_and_simple_rings() {
+        let p = |x, y| ScenePoint::new(x, y, 7).unwrap();
+        let (a, b, c, d) = (p(0, 0), p(4, 0), p(4, 4), p(0, 4));
+        let path = |v, closed| {
+            Annotation::path(ObjectId::parse("id", "op:1").unwrap(), "Route", v, closed)
+        };
+        for v in [vec![], vec![a], vec![a, a.with_z(0).unwrap()], vec![a; 257]] {
+            assert!(path(v, false).is_err());
+        }
+        for v in [
+            vec![a, b],
+            vec![a, b, p(2, 0)],
+            vec![a, c, b, d],
+            vec![a, b, c, p(2, 0), d],
+            vec![a, b, c, a],
+        ] {
+            assert!(path(v, true).is_err());
+        }
+        assert!(path(vec![a, p(2, 0), b, c, d], true).is_ok());
+        assert!(path(vec![a, p(2, 0), p(-1, 0), c], true).is_err());
+        let m = p(2, 0);
+        for (x, y, z, t) in [(a, b, m, c), (a, b, c, m), (m, c, a, b), (c, m, a, b)] {
+            assert!(intersects(&x, &y, &z, &t));
+        }
+        let e = p(6, 0);
+        let f = p(8, 0);
+        assert!(!intersects(&a, &b, &e, &f));
+        let polygon = path(vec![a, b, c, p(2, 2), d], true).unwrap();
+        assert!(polygon.closed());
+        assert!(polygon.vertices().all(|v| v.z_mm() == 0));
+        assert!(!path(vec![a, b], false).unwrap().is_marker());
+    }
 
     #[test]
     fn ground_plane_markers_sit_at_zero() {
