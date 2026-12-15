@@ -204,26 +204,28 @@ The 64 KiB limit still applies to normal JSON requests. The UI admits one file
 transfer at a time and checks the 32 MiB file limit before reading. The core
 checks it again before parsing. Compression and external assets are unsupported.
 
-A v1 `.verimap` file starts with a single UTF-8 manifest line followed by LF
-and the exact bytes of the sole asset, `session.jsonl`. The importer reconstructs
-the manifest and requires byte equality. This pins every version, demo seed,
-asset name, length and SHA-256 digest. The digest detects corruption. It
-cannot establish authorship. No path is opened or content evaluated.
+A v2 `.verimap` file starts with a single UTF-8 manifest line (`VeriMap/2`)
+followed by LF and the exact bytes of the sole asset, `session.jsonl`. The
+importer reconstructs the manifest and requires byte equality. This pins every
+version, demo seed, asset name, length and SHA-256 digest. The digest detects
+corruption. It cannot establish authorship. No path is opened or content
+evaluated. v1 files (vehicle-only records) are rejected.
 
 Each JSON line has at most 512 bytes and one fixed-shape record. Clock,
 Fix, Remove, Marker and Delete records are committed in order from sequence
 1 in epoch 1. Each Clock advances one tick. Following Delivery lines encode
-the detector's source sequence, acquisition tick, raw IEEE 754 metre and
-sigma bits, and confidence. The enclosing tick is the delivery time. All
-other source metadata, vehicle class and ground placement are fixed by the
-demo version. Export regenerates deliveries from the deterministic simulator.
-Import checks them against the pinned source while restoring its pending
-deliveries. Platform poses (simulator version 2) are not archived: they never
-enter the journal, and import regenerates them from the pinned simulator and
-applies them through the live ingest path in both modes, restoring pose counts
-and the bounded pose log. Event mode applies recorded track assignments and millimetre
-fixes without association. Observation mode runs normalization and association
-and requires the resulting journal to match. Both restore operator edits.
+the detector's source sequence, acquisition tick, entity class, raw IEEE 754
+metre and sigma bits, and confidence. Fix lines carry the same class with the
+track id. The enclosing tick is the delivery time. Remaining source metadata
+and ground-plane marker placement are fixed by the demo version. Export
+regenerates deliveries from the deterministic simulator. Import checks them
+against the pinned source while restoring its pending deliveries. Platform
+poses (simulator version 2) are not archived: they never enter the journal,
+and import regenerates them from the pinned simulator and applies them through
+the live ingest path in both modes, restoring pose counts and the bounded pose
+log. Event mode applies recorded track assignments and millimetre fixes without
+association. Observation mode runs normalization and association and requires
+the resulting journal to match. Both restore operator edits.
 
 The limit is 200,000 events and 4,096 total track and marker records including
 tombstones. Markers have one point and at most 128 UTF-8 label bytes. No
@@ -235,10 +237,10 @@ keep committing past it, and export then fails. Every scene update reports the
 count and the limit, and the Session panel shows them, warning once fewer than
 10 % remain and again when export is no longer possible.
 
-Demo v1 files do not hold surface chunks. A chunk is 1,024 cells and does not
+Demo files do not hold surface chunks. A chunk is 1,024 cells and does not
 fit the 512-byte record bound, so supporting it needs a new record layout and
 format version. Export of a journal with a `ChunkReplaced` or `ChunkDeleted`
-event fails with `rejected` ("Demo v1 session files cannot hold surface chunk
+event fails with `rejected` ("Demo session files cannot hold surface chunk
 edits") before any file is produced, and the importer has no chunk record, so a
 file cannot introduce one. The UI has no chunk command yet, so a live demo
 session never contains such events today.

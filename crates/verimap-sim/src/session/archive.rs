@@ -1,6 +1,8 @@
-//! Demo v1. One exact manifest and a single uncompressed JSONL asset.
+//! Demo v2. One exact manifest and a single uncompressed JSONL asset.
 //! Sequence is line order (excluding deliveries), tick is the last clock.
-//! The demo has one detector, one class, and ground-plane markers only.
+//! The demo has one detector, detector entity classes, and ground-plane
+//! markers only. v2 records the class on each Delivery and Fix (v1 assumed
+//! vehicle-only, which broke after multi-track crossings landed).
 use super::*;
 use crate::{DEMO_SEED, SCENE_VERSION, SIMULATOR_VERSION};
 use serde::{Deserialize, Serialize};
@@ -29,7 +31,7 @@ pub enum ArchiveError {
     Limit,
     /// The manifest is unsupported or the integrity digest does not match.
     Manifest,
-    /// The journal holds surface chunk events, which demo v1 files cannot hold.
+    /// The journal holds surface chunk events, which demo files cannot hold.
     SurfaceChunks,
 }
 
@@ -39,7 +41,7 @@ impl core::fmt::Display for ArchiveError {
             Self::Invalid => "Invalid or incomplete demo session",
             Self::Limit => "Session exceeds the file, journal or object limit",
             Self::Manifest => "Unsupported session manifest or integrity check failed",
-            Self::SurfaceChunks => "Demo v1 session files cannot hold surface chunk edits",
+            Self::SurfaceChunks => "Demo session files cannot hold surface chunk edits",
         })
     }
 }
@@ -53,23 +55,30 @@ fn object_records(store: &verimap_domain::SceneStore) -> usize {
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 enum Record {
     Clock(u64),
-    // Source sequence, acquisition tick, exact IEEE metre and sigma bits, confidence.
-    Delivery(u64, u64, [u64; 3], u64, u16),
-    // Track, source sequence, acquisition tick, millimetres, sigma, confidence.
-    Fix(String, u64, u64, [i64; 3], u32, u16),
+    // Source sequence, acquisition tick, class, exact IEEE metre and sigma bits, confidence.
+    Delivery(u64, u64, String, [u64; 3], u64, u16),
+    // Track, class, source sequence, acquisition tick, millimetres, sigma, confidence.
+    Fix(String, String, u64, u64, [i64; 3], u32, u16),
     Remove(String),
     Marker(String, String, i64, i64),
     Delete(String),
+}
+
+fn class_name(name: &str) -> ResultOf<EntityClass> {
+    EntityClass::ALL
+        .into_iter()
+        .find(|c| c.as_str() == name)
+        .ok_or(INVALID)
 }
 
 /// The archived form of a detection. Poses are not archived: they never
 /// reach the journal and the pinned simulator regenerates them exactly.
 fn delivery(e: &ObservationEnvelope) -> Option<Record> {
     let ObservationPayload::Detection {
+        class,
         position_m,
         sigma_m,
         confidence_bp,
-        ..
     } = e.payload
     else {
         return None;
@@ -77,6 +86,7 @@ fn delivery(e: &ObservationEnvelope) -> Option<Record> {
     Some(Record::Delivery(
         e.sequence,
         e.acquired_tick,
+        class.as_str().to_owned(),
         position_m.map(f64::to_bits),
         sigma_m.to_bits(),
         confidence_bp,
@@ -95,12 +105,13 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
             let Provenance::Observation(source) = &event.provenance else {
                 return Err(INVALID);
             };
-            if *class != EntityClass::Vehicle || source.source.as_str() != DETECTOR_SOURCE_ID {
+            if source.source.as_str() != DETECTOR_SOURCE_ID {
                 return Err(INVALID);
             }
             let p = fix.position;
             Record::Fix(
                 id(track),
+                class.as_str().to_owned(),
                 source.sequence,
                 fix.acquired_tick,
                 [p.x_mm(), p.y_mm(), p.z_mm()],
@@ -124,7 +135,7 @@ fn record(event: &verimap_domain::CommittedEvent) -> ResultOf<Record> {
 
 fn manifest(body: &str) -> String {
     format!(
-        "VeriMap/1 scene={SCENE_VERSION} seed={DEMO_SEED} simulator={SIMULATOR_VERSION} estimator=1 reducer=1 schema={EVENT_SCHEMA_VERSION} config=1 asset=session.jsonl bytes={} sha256={:x}",
+        "VeriMap/2 scene={SCENE_VERSION} seed={DEMO_SEED} simulator={SIMULATOR_VERSION} estimator=1 reducer=1 schema={EVENT_SCHEMA_VERSION} config=1 asset=session.jsonl bytes={} sha256={:x}",
         body.len(),
         Sha256::digest(body)
     )
@@ -234,7 +245,7 @@ impl LocalSession {
                     pending = delivered.into_iter();
                 }
                 Record::Fix(..) if observations => {} // already committed by ingest
-                Record::Fix(_, seq, tick, ..) => {
+                Record::Fix(_, _, seq, tick, ..) => {
                     pending
                         .find(|e| (e.sequence, e.acquired_tick) == (*seq, *tick))
                         .ok_or(INVALID)?;
@@ -251,7 +262,7 @@ impl LocalSession {
             return Err(INVALID);
         }
         if !observations {
-            // The v1 detector emits only unique, valid detections.
+            // The demo detector emits only unique, valid detections.
             stage.stats.late = detections
                 .checked_sub(stage.stats.accepted)
                 .ok_or(INVALID)?;
@@ -271,7 +282,7 @@ impl LocalSession {
         };
         let placement = Placement::GroundPlane;
         let command = match r {
-            Record::Fix(track, sequence, acquired_tick, [x, y, z], sigma, confidence) => {
+            Record::Fix(track, class, sequence, acquired_tick, [x, y, z], sigma, confidence) => {
                 let id = id(track)?;
                 let target = if store.entity(&id).is_some() {
                     TrackTarget::Existing(id)
@@ -282,7 +293,7 @@ impl LocalSession {
                 self.stats.accepted += 1;
                 Command::ObserveEntity {
                     target,
-                    class: EntityClass::Vehicle,
+                    class: class_name(class)?,
                     source: ObservationRef {
                         source: SourceId::new("source", DETECTOR_SOURCE_ID).map_err(|_| INVALID)?,
                         sequence: *sequence,
@@ -396,13 +407,15 @@ mod tests {
         invalid(&file("bad"));
         invalid(&file(&format!("{}\n", "x".repeat(MAX_RECORD + 1))));
         invalid(&file("{\"Clock\":2}\n"));
-        invalid(&file("{\"Delivery\":[1,2,[0,0,0],0,1]}\n"));
+        invalid(&file("{\"Delivery\":[1,2,\"vehicle\",[0,0,0],0,1]}\n"));
+        invalid(&file("{\"Delivery\":[1,2,[0,0,0],0,1]}\n")); // v1 shape without class
         invalid(&file("{\"Marker\":[\"op:2\",\"X\",1,2]}\n"));
         invalid(&file(&format!(
             "{{\"Marker\":[\"op:1\",\"{}\",1,2]}}\n",
             "x".repeat(129)
         )));
-        invalid(&file("{\"Fix\":[\"trk:1\",1,0,[0,0,0],10,20]}\n"));
+        invalid(&file("{\"Fix\":[\"trk:1\",\"vehicle\",1,0,[0,0,0],10,20]}\n"));
+        invalid(&file("{\"Fix\":[\"trk:1\",1,0,[0,0,0],10,20]}\n")); // v1 shape without class
         let mut s = demo();
         s.advance(40).ok().unwrap();
         let export = s.export_demo().unwrap();
@@ -420,16 +433,24 @@ mod tests {
             .find(|e| matches!(e.payload, EventPayload::EntityObserved { .. }))
             .unwrap()
             .clone();
-        let Provenance::Observation(source) = &mut event.provenance else {
-            panic!()
-        };
-        source.source = SourceId::new("source", "other").unwrap();
+        {
+            let Provenance::Observation(source) = &mut event.provenance else {
+                panic!()
+            };
+            source.source = SourceId::new("source", "other").unwrap();
+        }
         assert!(record(&event).is_err());
+        {
+            let Provenance::Observation(source) = &mut event.provenance else {
+                panic!()
+            };
+            source.source = SourceId::new("source", DETECTOR_SOURCE_ID).unwrap();
+        }
         let EventPayload::EntityObserved { class, .. } = &mut event.payload else {
             panic!()
         };
         *class = EntityClass::Animal;
-        assert!(record(&event).is_err());
+        assert!(record(&event).is_ok());
         event.provenance = Provenance::Clock;
         assert!(record(&event).is_err());
         let altered = body
