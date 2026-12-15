@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 4
+    "minor": 5
   },
   "$defs": {
     "AnnotationDto": {
@@ -861,6 +861,16 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ChunkDto"
+          }
+        },
+        "depth_preview": {
+          "description": "Latest transient scene-mm batch. Omission retains it on deltas.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PointMmDto"
           }
         },
         "entities": {

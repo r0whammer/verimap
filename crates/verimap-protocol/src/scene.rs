@@ -418,6 +418,9 @@ pub struct SceneUpdateDto {
     pub annotations: Vec<AnnotationDto>,
     /// Annotation IDs no longer present.
     pub removed_annotations: Vec<String>,
+    /// Latest transient scene-mm batch. Omission retains it on deltas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_preview: Option<Vec<PointMmDto>>,
     /// Surface chunks added or replaced.
     pub chunks: Vec<ChunkDto>,
     /// Chunk ids no longer present, `ix,iy`.

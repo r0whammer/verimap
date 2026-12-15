@@ -12,12 +12,19 @@ use verimap_domain::{
 pub(super) const SOURCE: &str = "camera-depth";
 
 impl LocalSession {
+    /// Latest depth batch in scene millimetres and its capture tick.
+    pub fn depth_preview(&self) -> (u64, &[ScenePoint]) {
+        (self.depth_tick, &self.depth_preview)
+    }
+
     pub(super) fn capture_depth(&mut self, changes: &mut Changes) -> Result<(), CommandError> {
         let store = self.authority.store();
         let tick = store.tick();
         if !tick.is_multiple_of(10) {
             return Ok(());
         }
+        self.depth_tick = tick;
+        self.depth_preview.clear();
         let Some(pose) = self
             .poses
             .iter()
@@ -37,6 +44,17 @@ impl LocalSession {
                 let p = ScenePoint::new(x * 1000 + 500, y * 1000 + 500, height.into())?;
                 if !store.site().bounds().contains(&p) {
                     continue;
+                }
+                // Four quarter-cell returns on each uniform product tile.
+                // Include revisits even when the persistent cell is unchanged.
+                for dy in [-250, 250] {
+                    for dx in [-250, 250] {
+                        self.depth_preview.push(ScenePoint::new(
+                            p.x_mm() + dx,
+                            p.y_mm() + dy,
+                            p.z_mm(),
+                        )?);
+                    }
                 }
                 let id = ChunkId::containing(p.x_mm(), p.y_mm())?;
                 if matches!(store.chunk_slot(&id), Slot::Deleted { .. }) {

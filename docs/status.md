@@ -323,7 +323,13 @@ regenerates them before processing that tick's deliveries. The simulator
 version change invalidates old demo manifests. Existing scene snapshots and
 deltas carry the resulting chunks.
 
-Surface rendering (#6–#7), and the rest of
+The optional point preview (#7, bridge 0.5) shows the newest live capture
+as one Cesium collection. Each uniform product tile supplies four samples.
+Dense mode caps points at 484 on desktop and 160 on narrow or coarse-pointer
+devices. Sparse mode caps both at 64. The preview starts off and clears
+during review. These are conservative demo limits, not throughput claims.
+
+Surface rendering (#6) and the rest of
 M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 

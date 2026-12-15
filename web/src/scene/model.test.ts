@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AnnotationDto, EntityDto, SceneUpdateDto } from '../generated/protocol.ts';
-import { applyUpdate, replacingUpdate } from './model.ts';
+import { previewPoints, applyUpdate, replacingUpdate } from './model.ts';
 
 function entity(id: string, x_mm: number): EntityDto {
   return {
@@ -63,6 +63,20 @@ function update(partial: Partial<SceneUpdateDto>): SceneUpdateDto {
 }
 
 describe('applyUpdate', () => {
+  it('retains only the latest transient batch and clears it on review', () => {
+    const batch = Array.from({ length: 484 }, (_, x_mm) => ({ x_mm, y_mm: 0, z_mm: 0 }));
+    const live = applyUpdate(null, update({ depth_preview: batch }));
+    expect(applyUpdate(live, update({})).depthPreview).toBe(batch);
+    expect(applyUpdate(live, update({ replace: true })).depthPreview).toEqual([]);
+    expect(applyUpdate(live, update({ depth_preview: [] })).depthPreview).toEqual([]);
+    expect(previewPoints(batch, 0)).toEqual([]);
+    expect(previewPoints(batch, 484)).toBe(batch);
+    for (const cap of [64, 160]) {
+      const points = previewPoints(batch, cap);
+      expect(new Set(points).size).toBe(cap);
+      expect(points.at(-1)?.x_mm).toBeGreaterThan(475);
+    }
+  });
   it('upserts and removes by ID', () => {
     let s = applyUpdate(null, update({ replace: true, entities: [entity('trk:1', 0)] }));
     s = applyUpdate(s, update({ entities: [entity('trk:1', 5), entity('trk:2', 9)] }));

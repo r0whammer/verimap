@@ -9,6 +9,9 @@ import type { CoreStatus } from '../worker/bridge.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 export interface DetailsPanelProps {
+  pointBudget: number;
+  pointCount: number;
+  onPointBudget: (budget: number) => void;
   session: Session;
   selection: Pick | null;
   /** The selected object's details, or null for none. */
@@ -34,6 +37,9 @@ const CORE_LABEL: Record<CoreStatus['state'], string> = {
 /** Sidebar on wide screens, collapsible bottom sheet on narrow ones. All
  * text from the core (site name, labels, messages) is rendered as text. */
 export function DetailsPanel({
+  pointBudget,
+  pointCount,
+  onPointBudget,
   session,
   selection,
   selectionDetails,
@@ -44,6 +50,9 @@ export function DetailsPanel({
   onClearSelection,
   onRestartMap,
 }: DetailsPanelProps) {
+  const [maxPoints] = useState(() =>
+    matchMedia('(pointer: coarse), (max-width: 760px)').matches ? 160 : 484,
+  );
   const [observations, setObservations] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
@@ -103,6 +112,26 @@ export function DetailsPanel({
         {core.state === 'ready' && scene && (
           <section aria-labelledby={heading('session')}>
             <h2 id={heading('session')}>Session</h2>
+            <label>
+              Depth preview{' '}
+              <select
+                value={pointBudget}
+                onChange={(e) => {
+                  onPointBudget(Number(e.target.value));
+                }}
+              >
+                <option value={0}>Off</option>
+                <option value={64}>Sparse (64)</option>
+                <option value={maxPoints}>Dense ({maxPoints})</option>
+              </select>
+            </label>
+            {pointBudget > 0 && (
+              <p className="muted" data-testid="depth-count">
+                {scene.timeline.mode === 'live'
+                  ? `${pointCount} of ${scene.depthPreview.length} points shown · limit ${pointBudget}`
+                  : 'Depth preview is available live only'}
+              </p>
+            )}
             <dl>
               <dt>Simulator</dt>
               <dd>

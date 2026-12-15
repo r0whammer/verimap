@@ -5,6 +5,7 @@ import { CesiumMap, type MapEvents, type Pick, type Preview, type Tool } from '.
 
 export interface MapViewProps extends MapEvents {
   site: SiteDto | null;
+  points: SceneSnapshot['depthPreview'];
   scene: SceneSnapshot | null;
   selection: Pick | null;
   tool: Tool;
@@ -18,6 +19,7 @@ export interface MapViewProps extends MapEvents {
  * current props into it. A new adapter (after a remount) is rebuilt from
  * the props alone, so it always matches the authoritative scene. */
 export function MapView({
+  points,
   site,
   scene,
   selection,
@@ -79,6 +81,10 @@ export function MapView({
     }
     if (scene) m.sync(scene.entities, scene.annotations);
   }, [site, scene]);
+
+  useEffect(() => {
+    if (site) map.current?.setDepthPreview(points);
+  }, [site, points]);
 
   useEffect(() => {
     map.current?.setSelection(selection);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DetailsPanel } from './components/DetailsPanel.tsx';
 import { PlacementBar, type Placing } from './components/PlacementBar.tsx';
 import { EntityDetails, MarkerDetails } from './components/SelectionDetails.tsx';
@@ -6,6 +6,7 @@ import { Timeline } from './components/Timeline.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import type { CesiumMap, Pick, ViewMode } from './map/CesiumMap.ts';
 import { MapView } from './map/MapView.tsx';
+import { previewPoints } from './scene/model.ts';
 import { useEntityDetail, useSession } from './session/useSession.ts';
 
 const MAX_PROBLEMS = 5;
@@ -22,6 +23,9 @@ export function App() {
   const session = useSession();
   const { core, scene } = session;
   const [map, setMap] = useState<CesiumMap | null>(null);
+  const [pointBudget, setPointBudget] = useState(0);
+  const batch = scene?.depthPreview;
+  const points = useMemo(() => previewPoints(batch ?? [], pointBudget), [batch, pointBudget]);
   const [mapKey, setMapKey] = useState(0);
   const [mode, setMode] = useState<ViewMode>('3d');
   const [switching, setSwitching] = useState(false);
@@ -245,6 +249,7 @@ export function App() {
       <main className="map-area">
         <MapView
           key={mapKey}
+          points={points}
           site={site}
           scene={scene}
           selection={selection}
@@ -335,6 +340,9 @@ export function App() {
         </div>
       </main>
       <DetailsPanel
+        pointBudget={pointBudget}
+        pointCount={points.length}
+        onPointBudget={setPointBudget}
         session={session}
         selection={selection}
         selectionDetails={selectionDetails}

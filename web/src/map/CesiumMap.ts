@@ -151,6 +151,7 @@ export class CesiumMap {
   // Scene content, keyed by object ID. Collections are created once and
   // reused; individual primitives are added and removed as objects come
   // and go, so stable IDs keep stable render objects.
+  readonly #depthPoints = new PointPrimitiveCollection();
   readonly #entityPoints = new PointPrimitiveCollection();
   readonly #entityLabels = new LabelCollection();
   readonly #rings = new PolylineCollection();
@@ -202,6 +203,7 @@ export class CesiumMap {
     scene.screenSpaceCameraController.minimumZoomDistance = 5;
     for (const collection of [
       this.#rings,
+      this.#depthPoints,
       this.#entityPoints,
       this.#entityLabels,
       this.#draftPoints,
@@ -487,6 +489,19 @@ export class CesiumMap {
     );
   }
 
+  /** One transient batch, independent of track and annotation graphics. */
+  setDepthPreview(points: readonly PointMmDto[]): void {
+    this.#depthPoints.removeAll();
+    for (const p of points) {
+      this.#depthPoints.add({
+        position: this.#fixed(p.x_mm, p.y_mm, p.z_mm + 50),
+        pixelSize: 3,
+        color: Color.CYAN,
+      });
+    }
+    this.#requestRender();
+  }
+
   #position(p: PointMmDto): Cartesian3 {
     return this.#fixed(p.x_mm, p.y_mm, p.z_mm);
   }
@@ -686,8 +701,14 @@ export class CesiumMap {
       this.#events.onPlace(this.#groundPoint(event.position));
       return;
     }
-    const picked: unknown = this.#widget.scene.pick(event.position);
-    this.#events.onPick(pickOf(picked));
+    // Preview points must never intercept a track or marker tap.
+    this.#depthPoints.show = false;
+    try {
+      const picked: unknown = this.#widget.scene.pick(event.position);
+      this.#events.onPick(pickOf(picked));
+    } finally {
+      this.#depthPoints.show = true;
+    }
   };
 
   /** For asynchronous callbacks that can outlive the widget. */
