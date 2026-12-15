@@ -324,3 +324,5 @@ M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
 M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
 GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
 `just bench`.
+
+Cesium draws authoritative 32 × 32 surface chunks as local meshes in both views. Camera production is tracked separately in #65.

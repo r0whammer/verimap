@@ -298,6 +298,11 @@ export function DetailsPanel({
 
         <section aria-labelledby={heading('legend')}>
           <h2 id={heading('legend')}>Legend</h2>
+          <p>
+            Surface · {scene?.chunks.size ?? 0} chunks. Dots mark unknown cells, hollow squares
+            observed empty cells, and solid squares known ground with occupancy. Lighter shades
+            indicate higher surfaces. In 2D only the styled footprint is shown.
+          </p>
           <ul className="legend">
             <li>
               <span className="swatch swatch-track" aria-hidden="true" /> Track: detected object,
