@@ -836,3 +836,87 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn checkpoint_prefix_matches_full_replay(
+        steps in prop::collection::vec((1u64..10, -99i64..100, any::<bool>()), 260..500),
+        target in 0usize..1000,
+    ) {
+        let mut a = authority();
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+        a.submit(Command::RemoveEntity { id: id("trk:1"), base_revision: 1 }).unwrap();
+        let marker = add_marker(&mut a, "deleted");
+        a.submit(Command::DeleteAnnotation { id: marker, base_revision: 3 }).unwrap();
+        // A chunk tombstone that every later snapshot must carry.
+        a.submit(Command::ReplaceChunk { chunk: unknown_chunk() }).unwrap();
+        a.submit(Command::DeleteChunk { id: ChunkId::new(0, -1).unwrap(), base_revision: 5 })
+            .unwrap();
+        a.submit(observe(TrackTarget::New, 0, 1, 1)).unwrap();
+        let live_chunk = ChunkId::new(-1, 0).unwrap();
+        for (delta, x, resurface) in steps {
+            let tick = a.store().tick() + delta;
+            advance(&mut a, tick);
+            a.submit(observe(TrackTarget::Existing(id("trk:2")), tick, x, 1)).unwrap();
+            if resurface {
+                let mut cells = vec![Cell::unknown(); CELL_COUNT];
+                cells[usize::try_from(x + 99).unwrap()] =
+                    Cell::observed(i32::try_from(x).unwrap() * 10, 5_000).unwrap();
+                let chunk = SurfaceChunk::from_cells(live_chunk, SCENE_FRAME, &cells).unwrap();
+                a.submit(Command::ReplaceChunk { chunk }).unwrap();
+            }
+        }
+        let live = a.store().canonical_bytes();
+        for n in [target.min(a.journal().len()), 512, 257, 256, 255, 0, a.journal().len()] {
+            let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            prop_assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+        }
+        prop_assert_eq!(a.store().canonical_bytes(), live);
+    }
+}
+
+#[test]
+#[ignore = "release-mode seek measurement"]
+fn measure_review_seek() {
+    use std::time::Instant;
+    let mut a = Authority::new(site(), 1, Authority::DEFAULT_JOURNAL_LIMIT);
+    for _ in 0..1000 {
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+    }
+    for tick in 1..=6000 {
+        advance(&mut a, tick);
+        for offset in 0..5 {
+            let track = ((tick - 1) * 5 + offset) % 1000 + 1;
+            a.submit(observe(
+                TrackTarget::Existing(id(&format!("trk:{track}"))),
+                tick,
+                i64::try_from(tick % 100).unwrap(),
+                0,
+            ))
+            .unwrap();
+        }
+    }
+    let mut full = Vec::new();
+    let mut cached = Vec::new();
+    for i in 0..100 {
+        let tick = (i * 37 % 100 + 1) * 60;
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+        full.push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+        cached.push(start.elapsed().as_micros());
+        assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+    }
+    for (method, mut samples) in [("full", full), ("checkpoint", cached)] {
+        samples.sort_unstable();
+        println!(
+            r#"{{"method":"{method}","samples":100,"p50_us":{},"p95_us":{}}}"#,
+            samples[49], samples[94]
+        );
+    }
+}
