@@ -5,7 +5,9 @@
 //! Integer millimetres throughout, so truth is bit-identical on every
 //! platform.
 
-/// A vehicle driving a rectangular loop at constant speed.
+use verimap_domain::EntityClass;
+
+/// An object following a rectangular loop at constant speed.
 #[derive(Debug, Clone)]
 pub(crate) struct LoopPath {
     /// Corners, counter-clockwise, in millimetres.
@@ -30,10 +32,25 @@ impl Occluder {
 #[derive(Debug, Clone)]
 pub(crate) struct Truth {
     pub(crate) vehicle: LoopPath,
+    others: [(EntityClass, LoopPath); 3],
     pub(crate) occluder: Occluder,
 }
 
 impl Truth {
+    /// Known platform position at `tick`, millimetres. The demo platform
+    /// follows the vehicle path; this is an assumption, not an estimate.
+    pub(crate) fn platform_position_mm(&self, tick: u64) -> (i64, i64) {
+        self.vehicle.position(tick)
+    }
+
+    pub(crate) fn positions(&self, tick: u64) -> impl Iterator<Item = (EntityClass, (i64, i64))> {
+        std::iter::once((EntityClass::Vehicle, self.vehicle.position(tick))).chain(
+            self.others
+                .iter()
+                .map(move |(class, path)| (*class, path.position(tick))),
+        )
+    }
+
     /// The bundled scenario: a vehicle lapping a 120 m × 80 m loop at
     /// 5 m/s (80 s per lap), passing behind a building on the north side
     /// for 8 s per lap.
@@ -48,6 +65,45 @@ impl Truth {
                 ],
                 speed_mm_per_tick: 500,
             },
+            // All four paths meet at (0, -40 m) at tick 120.
+            others: [
+                (
+                    EntityClass::Vehicle,
+                    LoopPath {
+                        corners: [
+                            (0, -88_000),
+                            (0, 12_000),
+                            (-40_000, 12_000),
+                            (-40_000, -88_000),
+                        ],
+                        speed_mm_per_tick: 400,
+                    },
+                ),
+                (
+                    EntityClass::Person,
+                    LoopPath {
+                        corners: [
+                            (0, -52_000),
+                            (0, -12_000),
+                            (-20_000, -12_000),
+                            (-20_000, -52_000),
+                        ],
+                        speed_mm_per_tick: 100,
+                    },
+                ),
+                (
+                    EntityClass::Animal,
+                    LoopPath {
+                        corners: [
+                            (0, -16_000),
+                            (0, -76_000),
+                            (20_000, -76_000),
+                            (20_000, -16_000),
+                        ],
+                        speed_mm_per_tick: 200,
+                    },
+                ),
+            ],
             occluder: Occluder {
                 x_mm: (10_000, 50_000),
                 y_mm: (30_000, 55_000),
@@ -89,6 +145,16 @@ impl LoopPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_paths_cross() {
+        let truth = Truth::demo();
+        for tick in [119, 120, 121] {
+            let points: std::collections::BTreeSet<_> =
+                truth.positions(tick).map(|(_, p)| p).collect();
+            assert_eq!(points.len(), if tick == 120 { 1 } else { 4 });
+        }
+    }
 
     #[test]
     fn loop_positions() {

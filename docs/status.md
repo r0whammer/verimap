@@ -53,7 +53,7 @@ console errors or warnings.
 
 ## M1 — Vertical slice (done; CI passing)
 
-One simulated vehicle goes through the whole path: synthetic observation →
+Two vehicles, a person, and an animal go through the whole path: synthetic observation →
 normalization and tracking → command → journal → Rust scene state → Cesium.
 
 | Item | Status | Evidence |
@@ -71,7 +71,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `d8e87ccebb1e48d7` (event 429) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `a3d03f97b8b509c1` (event 826) |
 
 ### What `just verify` checked
 
@@ -104,10 +104,20 @@ off the local server.
 
 ### Known limitations (M1)
 
-- **Baseline tracker only.** It uses nearest-neighbour gating by distance,
-  class, and time. Nothing stops two detections in one frame from matching
-  the same track, so crossing objects can merge (a test records this). The
-  demo has one simulated object. Track IDs are not real-world identities.
+- **Baseline tracker only.** The four demo paths meet at (0, -40 m) on
+  tick 120. Noise, missed detections and delivery delays still apply.
+  Process detections greedily in delivery tick then source sequence order.
+  A frame is an acquisition tick. Skip tracks already updated in that frame,
+  even when delivery is split across ticks. Among live same-class tracks
+  within the coast limit, choose the nearest horizontal fix within
+  7.5 m (demo noise allowance) + 1 m per tick of absolute age. Equal distances go to the smallest
+  track ID. A newer winning fix makes the detection late. If no candidate
+  qualifies, start a new track.
+  In the exact two-vehicle crossing test, the first detection at the
+  origin gets `trk:1`, the second gets `trk:2`, and the same tie-break
+  applies as they separate. With one candidate, a second ambiguous
+  detection starts a new track. Reversing delivery order can swap IDs.
+  This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
   Review replays from the start of the journal, with no checkpoints yet;
   its cost grows with journal length and has not been measured.
@@ -195,8 +205,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2296/2302 lines
-(99.74%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2461/2467 lines
+(99.76%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -230,9 +240,10 @@ the CI job summary, not a PR comment.
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
 | Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
+| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
 
-Pose/camera/LiDAR sources, surface rendering, and the rest of M2 are not
-started. Issues #3–#13.
+Camera/LiDAR sources, surface rendering, and the rest of M2 are not
+started. Issues #4–#13.
 
 ## Not started
 
