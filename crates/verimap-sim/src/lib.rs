@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod camera;
 mod pose;
 mod rng;
 mod sensor;
@@ -19,7 +20,7 @@ mod truth;
 
 pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
-pub use session::{Advanced, IngestStats, LocalSession};
+pub use session::{Advanced, IngestStats, LocalSession, Unresolved};
 use verimap_domain::{
     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,
 };
@@ -32,8 +33,11 @@ pub const SCENE_VERSION: u32 = 3;
 /// whenever the same seed would produce different observations.
 ///
 /// 2: a pose source reports the known platform path. Pose samples are not
-/// journaled as scene state, so committed-event hashes are unchanged.
-pub const SIMULATOR_VERSION: u32 = 2;
+/// journaled as scene state.
+/// 3: the detector emits a pinhole image for every visible truth object.
+/// Depth resolves to a scene fix; a depth dropout is an unresolved image
+/// report and does not update a track.
+pub const SIMULATOR_VERSION: u32 = 3;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;
@@ -54,6 +58,15 @@ pub fn demo_site() -> Result<SiteFrame, DomainError> {
     )
 }
 
+/// One item delivered on a simulation tick.
+#[derive(Debug, Clone)]
+pub(crate) enum Delivery {
+    /// Platform pose. It is not a scene event.
+    Pose(ObservationEnvelope),
+    /// Camera frame. `fix` is set when depth resolves.
+    Frame(camera::Frame),
+}
+
 /// The demo scenario's truth and sensors, stepped one tick at a time.
 #[derive(Debug, Clone)]
 pub struct Simulator {
@@ -63,7 +76,7 @@ pub struct Simulator {
     detector: sensor::Detector,
     pose: pose::PoseSource,
     /// Observations taken but not yet delivered, with delivery ticks.
-    in_flight: Vec<(u64, ObservationEnvelope)>,
+    in_flight: Vec<(u64, Delivery)>,
 }
 
 impl Simulator {
@@ -94,15 +107,27 @@ impl Simulator {
         self.pose.health()
     }
 
-    /// Advances one tick and returns the observations delivered at the new
-    /// tick, in (delivery tick, source ID, source sequence) order. Delivery order can
-    /// differ from acquisition order.
+    /// Advances one tick and returns the pose samples and resolved fixes
+    /// delivered at the new tick. Delivery order can differ from acquisition
+    /// order. Unresolved image reports are omitted; [`Self::deliver`] keeps them.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
+        self.deliver()
+            .into_iter()
+            .filter_map(|delivery| match delivery {
+                Delivery::Pose(envelope) => Some(envelope),
+                Delivery::Frame(frame) => frame.fix,
+            })
+            .collect()
+    }
+
+    /// Advances one tick and returns poses and camera frames delivered now.
+    pub(crate) fn deliver(&mut self) -> Vec<Delivery> {
         self.tick += 1;
-        self.in_flight
-            .extend(self.detector.sense(&self.truth, self.tick, &mut self.rng));
+        for taken in self.detector.sense(&self.truth, self.tick, &mut self.rng) {
+            self.in_flight.push((taken.0, Delivery::Frame(taken.1)));
+        }
         if let Some(taken) = self.pose.acquire(&self.truth, self.tick) {
-            self.in_flight.push(taken);
+            self.in_flight.push((taken.0, Delivery::Pose(taken.1)));
         }
         let now = self.tick;
         let (mut due, waiting): (Vec<_>, Vec<_>) = self
@@ -110,14 +135,30 @@ impl Simulator {
             .drain(..)
             .partition(|(deliver, _)| *deliver <= now);
         self.in_flight = waiting;
-        due.sort_by(|a, b| {
-            (a.0, a.1.source_id.as_str(), a.1.sequence).cmp(&(
-                b.0,
-                b.1.source_id.as_str(),
-                b.1.sequence,
-            ))
-        });
-        due.into_iter().map(|(_, e)| e).collect()
+        due.sort_by(|a, b| delivery_key(a).cmp(&delivery_key(b)));
+        due.into_iter().map(|(_, delivery)| delivery).collect()
+    }
+}
+
+/// Sort by delivery tick, source, then sequence, matching the pose-era
+/// envelope order. Unresolved frames have no sequence and sort first within
+/// their source; they are not scene events, so they do not reorder fixes.
+fn delivery_key(item: &(u64, Delivery)) -> (u64, &str, u64, u64, u32) {
+    match &item.1 {
+        Delivery::Pose(env) => (
+            item.0,
+            env.source_id.as_str(),
+            env.sequence,
+            env.acquired_tick,
+            0,
+        ),
+        Delivery::Frame(frame) => (
+            item.0,
+            frame.image.track.source.as_str(),
+            frame.fix.as_ref().map(|env| env.sequence).unwrap_or(0),
+            frame.acquired_tick,
+            frame.image.track.local,
+        ),
     }
 }
 

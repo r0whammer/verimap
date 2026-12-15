@@ -212,6 +212,24 @@ impl From<&HistoryEntry> for FixDto {
     }
 }
 
+/// Image-only camera evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnresolvedDto {
+    /// Exposure tick.
+    pub acquired_tick: U64String,
+    /// Delivery tick.
+    pub received_tick: U64String,
+    /// Camera identifier.
+    pub source_id: String,
+    /// Camera session.
+    pub source_session: u32,
+    /// Camera-local track number.
+    pub local_track: u32,
+    /// Confidence in basis points.
+    pub confidence_bp: u16,
+}
+
 /// A track with its observation history, for the detail panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -220,6 +238,8 @@ pub struct EntityDetailDto {
     pub entity: EntityDto,
     /// Most recent fixes, oldest first (at most 16).
     pub history: Vec<FixDto>,
+    /// Latest 16 image-only reports, newest delivery first.
+    pub unresolved: Vec<UnresolvedDto>,
 }
 
 /// An operator annotation.
@@ -286,8 +306,11 @@ pub struct TimelineDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatsDto {
-    /// Delivered by sources.
+    /// Delivered by sources. Equals accepted + rejected + duplicates + late
+    /// + unresolved + poses.
     pub received: U64String,
+    /// Image-only reports without a 3D fix; in history, not in state.
+    pub unresolved: U64String,
     /// Committed as track events.
     pub accepted: U64String,
     /// Rejected by validation.
@@ -296,6 +319,8 @@ pub struct IngestStatsDto {
     pub duplicates: U64String,
     /// Older than the matched track's latest fix; not applied.
     pub late: U64String,
+    /// Accepted platform poses. They are not scene events.
+    pub poses: U64String,
 }
 
 /// One reconstructed cell. Unknown cells have `known: false`, height 0, and

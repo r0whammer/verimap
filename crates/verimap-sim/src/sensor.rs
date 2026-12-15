@@ -6,7 +6,9 @@ use verimap_domain::{
     AdapterPhase, ObservationEnvelope, ObservationPayload, SCENE_FRAME_ID, SensorAdapter,
     SourceCapabilities, SourceHealth,
 };
+use verimap_geometry::{Quaternion, RigidTransform};
 
+use crate::camera::{Calibration, CameraTrack, Frame, ImageDetection};
 use crate::rng::SplitMix64;
 use crate::truth::Truth;
 
@@ -15,15 +17,14 @@ pub const DETECTOR_SOURCE_ID: &str = "sim-detector-1";
 /// Clock domain of simulated acquisition times: the scene clock itself.
 pub const SCENE_CLOCK_DOMAIN: &str = "scene";
 
-/// A synthetic "camera with depth" detector: it reports each visible object's
-/// position in the scene frame (known platform pose is an explicit
-/// assumption of this milestone). This is synthetic detection output, not a
-/// vision model.
+/// Fixed nadir camera. It reports an image-space detection for every truth
+/// object that is not behind the occluder. Optional axial depth resolves to
+/// a scene fix; a depth dropout stays image-only.
 #[derive(Debug, Clone)]
 pub(crate) struct Detector {
     /// Ticks between frames.
     pub(crate) period_ticks: u64,
-    /// Probability of missing a visible object, in percent.
+    /// Probability of missing depth for a visible object, in percent.
     pub(crate) dropout_percent: u64,
     /// Horizontal noise is uniform in ±this, millimetres (1.5 m σ × √3).
     pub(crate) horizontal_half_width_mm: u32,
@@ -82,51 +83,93 @@ impl SensorAdapter for Detector {
 }
 
 impl Detector {
-    /// The observation taken at `tick`, if any, and its delivery tick.
-    /// Consumes random numbers in a fixed order whatever the outcome.
+    /// Frames taken at `tick`, each with its delivery tick.
+    ///
+    /// One frame per visible [`Truth::positions`] object. Random draws are
+    /// consumed in a fixed order for every object, including hidden ones, so
+    /// a dropout or occlusion does not shift later noise.
     pub(crate) fn sense(
         &mut self,
         truth: &Truth,
         tick: u64,
         rng: &mut SplitMix64,
-    ) -> Vec<(u64, ObservationEnvelope)> {
+    ) -> Vec<(u64, Frame)> {
         if self.phase != AdapterPhase::Running || !tick.is_multiple_of(self.period_ticks) {
             return Vec::new();
         }
+        let calibration = Calibration {
+            size: [1024, 1024],
+            focal_px: 320.0,
+        };
+        // Optical +X is east and +Z is down: 180° about X from the scene frame.
+        let pose = Quaternion::from_xyzw(1.0, 0.0, 0.0, 0.0)
+            .and_then(|q| RigidTransform::from_parts(q, [0.0, 0.0, 75.0]))
+            .ok();
         truth
             .positions(tick)
-            .filter_map(|(class, (x, y))| {
+            .enumerate()
+            .filter_map(|(index, (class, (x, y)))| {
                 let missed = rng.below(100) < self.dropout_percent;
                 let dx = rng.symmetric(self.horizontal_half_width_mm);
                 let dy = rng.symmetric(self.horizontal_half_width_mm);
                 let dz = rng.symmetric(self.vertical_half_width_mm);
                 let confidence = 7_000 + rng.below(2_501);
                 let delay = rng.below(self.max_delay_ticks + 1);
-                if missed || truth.occluder.hides((x, y)) {
+                if truth.occluder.hides((x, y)) {
                     return None;
                 }
-                let sequence = self.next_sequence;
-                self.next_sequence += 1;
-                let deliver = tick + delay;
-                // Sensors report metres; the normalizer quantizes back to mm.
+                // Demo truth has a handful of objects; confidence is 7000..=9500.
+                #[allow(clippy::cast_possible_truncation)]
+                let local = (index + 1) as u32;
+                #[allow(clippy::cast_possible_truncation)]
+                let confidence_bp = confidence as u16;
                 let m = |mm: i64| mm as f64 / 1000.0;
+                let depth = 75.0 - m(dz);
+                let u = 512.0 + calibration.focal_px * m(x + dx) / depth;
+                let v = 512.0 - calibration.focal_px * m(y + dy) / depth;
+                let image = ImageDetection {
+                    track: CameraTrack {
+                        source: DETECTOR_SOURCE_ID.into(),
+                        session: 1,
+                        local,
+                    },
+                    class,
+                    confidence_bp,
+                    bounds: [u - 8.0, v - 4.0, u + 8.0, v + 4.0],
+                    depth_m: (!missed).then_some(depth),
+                    calibration,
+                };
+                // Invalid image geometry stays an unresolved report, same as a
+                // depth dropout: never drop the frame from received history.
+                let fix = match image.resolve(pose, None) {
+                    Ok(Some(position_m)) => {
+                        let sequence = self.next_sequence;
+                        self.next_sequence += 1;
+                        Some(ObservationEnvelope {
+                            source_id: image.track.source.clone(),
+                            source_session: image.track.session,
+                            sequence,
+                            acquired_tick: tick,
+                            clock_domain: SCENE_CLOCK_DOMAIN.into(),
+                            received_tick: tick + delay,
+                            frame_id: SCENE_FRAME_ID.into(),
+                            transform_version: 1,
+                            payload: ObservationPayload::Detection {
+                                class: image.class,
+                                position_m,
+                                sigma_m: self.reported_sigma_m,
+                                confidence_bp: image.confidence_bp,
+                            },
+                        })
+                    }
+                    Ok(None) | Err(_) => None,
+                };
                 Some((
-                    deliver,
-                    ObservationEnvelope {
-                        source_id: DETECTOR_SOURCE_ID.into(),
-                        source_session: 1,
-                        sequence,
+                    tick + delay,
+                    Frame {
                         acquired_tick: tick,
-                        clock_domain: SCENE_CLOCK_DOMAIN.into(),
-                        received_tick: deliver,
-                        frame_id: SCENE_FRAME_ID.into(),
-                        transform_version: 1,
-                        payload: ObservationPayload::Detection {
-                            class,
-                            position_m: [m(x + dx), m(y + dy), m(dz)],
-                            sigma_m: self.reported_sigma_m,
-                            confidence_bp: u16::try_from(confidence).unwrap_or(u16::MAX),
-                        },
+                        image,
+                        fix,
                     },
                 ))
             })
@@ -137,6 +180,7 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verimap_domain::EntityClass;
 
     #[test]
     fn without_dropout_only_visible_objects_are_reported() {
@@ -151,9 +195,87 @@ mod tests {
                 .filter(|(_, p)| !truth.occluder.hides(*p))
                 .count();
             saw_occlusion |= visible < 4;
-            assert_eq!(detector.sense(&truth, tick, &mut rng).len(), visible);
+            let reported = detector.sense(&truth, tick, &mut rng);
+            assert_eq!(reported.len(), visible);
+            assert!(reported.iter().all(|(_, frame)| frame.fix.is_some()));
         }
         assert!(saw_occlusion);
+    }
+
+    #[test]
+    fn every_visible_object_projects_near_its_truth_position() {
+        let truth = Truth::demo();
+        let mut detector = Detector::demo();
+        detector.dropout_percent = 0;
+        let mut rng = SplitMix64::new(1);
+        let frames = detector.sense(&truth, 2, &mut rng);
+        assert_eq!(frames.len(), 4);
+        for (index, (class, (x, y))) in truth.positions(2).enumerate() {
+            let local = u32::try_from(index).unwrap() + 1;
+            let (_, frame) = frames
+                .iter()
+                .find(|(_, frame)| frame.image.track.local == local)
+                .unwrap();
+            assert_eq!(frame.image.class, class);
+            assert_eq!(frame.image.track.session, 1);
+            let ObservationPayload::Detection { position_m, .. } =
+                frame.fix.as_ref().unwrap().payload
+            else {
+                panic!("expected a detection");
+            };
+            assert!((position_m[0] - x as f64 / 1000.0).abs() < 3.0);
+            assert!((position_m[1] - y as f64 / 1000.0).abs() < 3.0);
+            assert!(position_m[2].abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn missing_depth_stays_an_image_without_a_fix() {
+        let truth = Truth::demo();
+        let mut detector = Detector::demo();
+        detector.dropout_percent = 100;
+        let mut rng = SplitMix64::new(1);
+        let frames = detector.sense(&truth, 2, &mut rng);
+        assert_eq!(frames.len(), 4);
+        assert!(frames.iter().all(|(_, frame)| {
+            frame.image.depth_m.is_none()
+                && frame.fix.is_none()
+                && frame.image.class != EntityClass::Obstacle
+        }));
+        let classes: Vec<_> = frames.iter().map(|(_, frame)| frame.image.class).collect();
+        assert_eq!(
+            classes,
+            [
+                EntityClass::Vehicle,
+                EntityClass::Vehicle,
+                EntityClass::Person,
+                EntityClass::Animal
+            ]
+        );
+    }
+
+    #[test]
+    fn an_out_of_frame_projection_stays_unresolved() {
+        let truth = Truth::demo();
+        let mut detector = Detector::demo();
+        detector.dropout_percent = 0;
+        // Noise large enough that the 16×8 px box leaves the 1024² image.
+        detector.horizontal_half_width_mm = 500_000;
+        let mut rng = SplitMix64::new(1);
+        let frames = detector.sense(&truth, 2, &mut rng);
+        assert!(!frames.is_empty());
+        assert!(
+            frames.iter().any(|(_, frame)| frame.fix.is_none()),
+            "at least one projection must miss the image and stay unresolved"
+        );
+        assert_eq!(
+            frames.len(),
+            truth
+                .positions(2)
+                .filter(|(_, p)| !truth.occluder.hides(*p))
+                .count(),
+            "invalid geometry must not drop the delivered frame"
+        );
     }
 
     #[test]

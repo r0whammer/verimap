@@ -7,7 +7,7 @@ use verimap_protocol::bridge::{
 };
 use verimap_protocol::scene::{
     AnnotationDto, ChunkDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto, ProblemDto,
-    SceneUpdateDto, SessionDto, TimelineDto, ViewModeDto, chunk_key,
+    SceneUpdateDto, SessionDto, TimelineDto, UnresolvedDto, ViewModeDto, chunk_key,
 };
 use verimap_protocol::site::SiteDto;
 use verimap_protocol::{PROTOCOL_VERSION, ProtocolVersion, U64String};
@@ -217,6 +217,23 @@ fn handle_negotiated(
                 detail: EntityDetailDto {
                     entity: EntityDto::new(entity, revision, store.tick()),
                     history: entity.history().map(FixDto::from).collect(),
+                    unresolved: live
+                        .unresolved()
+                        .iter()
+                        .rev()
+                        .filter(|o| {
+                            o.received_tick <= store.tick() && o.entity.as_ref() == Some(&id)
+                        })
+                        .take(16)
+                        .map(|o| UnresolvedDto {
+                            acquired_tick: o.acquired_tick.into(),
+                            received_tick: o.received_tick.into(),
+                            source_id: o.image.track.source.clone(),
+                            source_session: o.image.track.session,
+                            local_track: o.image.track.local,
+                            confidence_bp: o.image.confidence_bp,
+                        })
+                        .collect(),
                 },
             })
         }
@@ -347,10 +364,12 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
     IngestStatsDto {
         received: s.received.into(),
+        unresolved: s.unresolved.into(),
         accepted: s.accepted.into(),
         rejected: s.rejected.into(),
         duplicates: s.duplicates.into(),
         late: s.late.into(),
+        poses: s.poses.into(),
     }
 }
 
@@ -681,6 +700,76 @@ mod tests {
             error_code(send(&mut s, r#"{"type":"review_step","ticks":1}"#)),
             ErrorCode::WrongMode
         );
+    }
+
+    #[test]
+    fn unresolved_history_respects_delivery_without_changing_the_fix() {
+        let mut s = ready();
+        let stats = update(send(&mut s, r#"{"type":"advance","ticks":80}"#)).stats;
+        // Image-only reports and poses are counted as received, not dropped.
+        assert!(stats.unresolved.0 > 0);
+        assert!(stats.poses.0 > 0);
+        assert_eq!(
+            stats.received.0,
+            stats.accepted.0
+                + stats.duplicates.0
+                + stats.late.0
+                + stats.rejected.0
+                + stats.unresolved.0
+                + stats.poses.0
+        );
+        let mut found = None;
+        for id in ["trk:1", "trk:2", "trk:3", "trk:4"] {
+            let CoreEvent::EntityDetail { detail } = send(
+                &mut s,
+                &format!(r#"{{"type":"inspect_entity","id":"{id}"}}"#),
+            ) else {
+                panic!("missing detail")
+            };
+            if let Some(report) = detail.unresolved.first() {
+                assert_eq!(report.source_id, verimap_sim::DETECTOR_SOURCE_ID);
+                assert!(
+                    detail
+                        .history
+                        .iter()
+                        .all(|fix| fix.acquired_tick != report.acquired_tick)
+                );
+                found = Some((
+                    id.to_owned(),
+                    report.received_tick.0,
+                    report.acquired_tick.0,
+                ));
+                break;
+            }
+        }
+        let (id, received, acquired) = found.expect("a bound unresolved report");
+        assert!(received > 0);
+        let before = received - 1;
+        update(send(
+            &mut s,
+            &format!(r#"{{"type":"review","tick":"{before}"}}"#),
+        ));
+        match send(
+            &mut s,
+            &format!(r#"{{"type":"inspect_entity","id":"{id}"}}"#),
+        ) {
+            CoreEvent::EntityDetail { detail } => {
+                assert!(
+                    detail
+                        .unresolved
+                        .iter()
+                        .all(|o| o.received_tick.0 <= before)
+                );
+                assert!(
+                    detail
+                        .unresolved
+                        .iter()
+                        .all(|o| o.acquired_tick.0 != acquired || o.received_tick.0 != received)
+                );
+            }
+            CoreEvent::Error { .. } => {}
+            other => panic!("unexpected review inspect: {other:?}"),
+        }
     }
 
     #[test]

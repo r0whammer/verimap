@@ -4,19 +4,37 @@
 
 use verimap_domain::{
     AcceptedObservation, Association, Authority, Changes, Command, CommandError, DomainError,
-    Normalizer, ObservationEnvelope, ObservationError, PlatformPose, SCENE_FRAME_ID, SourceHealth,
-    SourceId, SourceRegistration, TrackTarget, TrackerConfig, associate,
+    Normalizer, ObjectId, ObservationEnvelope, ObservationError, PlatformPose, SCENE_FRAME_ID,
+    SourceHealth, SourceId, SourceRegistration, TrackTarget, TrackerConfig, associate,
 };
 
-use crate::Simulator;
+use crate::camera::{CameraTrack, ImageDetection};
 use crate::pose::POSE_SOURCE_ID;
 use crate::sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
+use crate::{Delivery, Simulator};
+
+/// Image evidence retained without changing track state.
+#[derive(Clone, Debug)]
+pub struct Unresolved {
+    /// Scene tick of exposure.
+    pub acquired_tick: u64,
+    /// Scene tick of delivery.
+    pub received_tick: u64,
+    /// Original measurement.
+    pub image: ImageDetection,
+    /// Last committed association for this camera track, if one existed
+    /// at delivery and still has the same class.
+    pub entity: Option<ObjectId>,
+}
 
 /// What happened to the observations this session received.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IngestStats {
-    /// Observations delivered by sources.
+    /// Observations delivered by sources, resolved or not. Equals
+    /// `accepted + rejected + duplicates + late + unresolved + poses`.
     pub received: u64,
+    /// Image-only reports without a 3D fix; kept in history, not in state.
+    pub unresolved: u64,
     /// Turned into committed track events.
     pub accepted: u64,
     /// Rejected by normalization (invalid, unknown frame, ...).
@@ -59,6 +77,9 @@ pub struct LocalSession {
     stats: IngestStats,
     /// Accepted poses, oldest first, capped so a long run stays bounded.
     poses: Vec<PlatformPose>,
+    /// Last committed entity for each camera track.
+    bindings: Vec<(CameraTrack, ObjectId)>,
+    unresolved: Vec<Unresolved>,
 }
 
 impl LocalSession {
@@ -104,6 +125,8 @@ impl LocalSession {
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
             poses: Vec::new(),
+            bindings: Vec::new(),
+            unresolved: Vec::new(),
         })
     }
 
@@ -132,6 +155,11 @@ impl LocalSession {
     /// Accepted platform poses still retained, oldest first.
     pub fn poses(&self) -> &[PlatformPose] {
         &self.poses
+    }
+
+    /// Image-only reports in delivery order, including unassociated ones.
+    pub fn unresolved(&self) -> &[Unresolved] {
+        &self.unresolved
     }
 
     /// Health of the simulated pose adapter.
@@ -167,14 +195,58 @@ impl LocalSession {
         if self.authority.journal().len() >= limit {
             return Err(CommandError::JournalFull { limit });
         }
-        let delivered = self.sim.step();
+        let delivered = self.sim.deliver();
         changes.merge(self.authority.submit(Command::AdvanceClock {
             to_tick: self.sim.tick(),
         })?);
-        for envelope in &delivered {
-            changes.merge(self.ingest(envelope)?);
+        for delivery in delivered {
+            match delivery {
+                Delivery::Pose(envelope) => changes.merge(self.ingest(&envelope)?),
+                Delivery::Frame(frame) => {
+                    if let Some(envelope) = frame.fix {
+                        let committed = self.ingest(&envelope)?;
+                        let mut ids = committed.entities.iter();
+                        if let (Some(id), None) = (ids.next(), ids.next()) {
+                            self.remember(frame.image.track.clone(), id.clone());
+                        }
+                        changes.merge(committed);
+                    } else {
+                        self.stats.received += 1;
+                        self.stats.unresolved += 1;
+                        let entity = self.bound_entity(&frame.image);
+                        self.unresolved.push(Unresolved {
+                            acquired_tick: frame.acquired_tick,
+                            received_tick: self.sim.tick(),
+                            image: frame.image,
+                            entity,
+                        });
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    fn remember(&mut self, track: CameraTrack, id: ObjectId) {
+        if let Some(slot) = self.bindings.iter_mut().find(|(key, _)| *key == track) {
+            slot.1 = id;
+        } else {
+            self.bindings.push((track, id));
+        }
+    }
+
+    /// The track last committed for `image`'s camera track, if it is still
+    /// in the store with the same class.
+    fn bound_entity(&self, image: &ImageDetection) -> Option<ObjectId> {
+        self.bindings.iter().find_map(|(key, id)| {
+            (*key == image.track
+                && self
+                    .authority
+                    .store()
+                    .entity(id)
+                    .is_some_and(|(_, entity)| entity.class() == image.class))
+            .then(|| id.clone())
+        })
     }
 
     /// Submits an operator command.
@@ -257,6 +329,18 @@ mod tests {
         }
     }
 
+    fn counters_balance(stats: IngestStats) {
+        assert_eq!(
+            stats.received,
+            stats.accepted
+                + stats.rejected
+                + stats.duplicates
+                + stats.late
+                + stats.unresolved
+                + stats.poses
+        );
+    }
+
     #[test]
     fn ingest_counts_duplicates_rejections_and_reducer_refusals() {
         let mut s = LocalSession::new(1).unwrap();
@@ -277,6 +361,7 @@ mod tests {
         assert!(s.ingest(&future).unwrap().is_empty());
         assert_eq!(s.stats().rejected, 2);
         assert_eq!(s.authority().store().entity_record_count(), 1);
+        counters_balance(s.stats());
     }
 
     #[test]
@@ -330,6 +415,66 @@ mod tests {
             batched.pose_health(),
             verimap_domain::SourceHealth::Degraded
         );
+        counters_balance(batched.stats());
+    }
+
+    #[test]
+    fn a_lap_counts_unresolved_reports_as_received() {
+        // One lap at seed 1 has depth dropouts, delayed (late) fixes that
+        // commit nothing, frames hidden by the building, and pose samples.
+        let mut s = LocalSession::new(1).unwrap();
+        s.advance(800).ok().unwrap();
+        let stats = s.stats();
+        assert!(stats.unresolved > 0);
+        assert!(stats.poses > 0);
+        assert!(stats.late > 0);
+        assert_eq!(stats.unresolved, s.unresolved().len() as u64);
+        counters_balance(stats);
+        assert!(s.unresolved().iter().any(|report| report.entity.is_some()));
+        assert!(s.unresolved().iter().all(|report| {
+            report.entity.as_ref().is_none_or(|id| {
+                s.authority()
+                    .store()
+                    .entity(id)
+                    .is_some_and(|(_, entity)| entity.class() == report.image.class)
+            })
+        }));
+    }
+
+    #[test]
+    fn unresolved_reports_bind_only_to_the_same_camera_track_and_class() {
+        let mut s = LocalSession::new(1).unwrap();
+        s.advance(40).ok().unwrap();
+        let image = s
+            .unresolved()
+            .iter()
+            .find(|report| report.entity.is_some())
+            .expect("a depth dropout after a fix")
+            .image
+            .clone();
+        let bound = s.bound_entity(&image);
+        assert!(bound.is_some());
+
+        // Another source session reusing the local number is unrelated.
+        let mut other = image.clone();
+        other.track.session = 2;
+        assert_eq!(s.bound_entity(&other), None);
+        // A different class from the same camera track is not attached.
+        let mut other_class = image.clone();
+        other_class.class = if image.class == EntityClass::Person {
+            EntityClass::Animal
+        } else {
+            EntityClass::Person
+        };
+        assert_eq!(s.bound_entity(&other_class), None);
+        // Nor is a binding to a track the store does not hold.
+        let track = image.track.clone();
+        s.bindings.retain(|(key, _)| *key != track);
+        s.bindings
+            .push((track, ObjectId::parse("id", "trk:99").unwrap()));
+        assert_eq!(s.bound_entity(&image), None);
+        s.bindings.clear();
+        assert_eq!(s.bound_entity(&image), None);
     }
 
     #[test]

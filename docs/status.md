@@ -7,6 +7,14 @@ issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
 
+## Documentation
+
+The [operator and developer guide](../guide/src/index.md) includes a
+simulated session walkthrough. `just docs-check` builds it, checks local
+links and assets, and requires rustdoc on public workspace library APIs.
+The [code reference](../guide/src/reference.md) links to generated private
+and public items. The [roadmap](../guide/src/roadmap.md) summarizes milestones.
+
 ## M0 — Foundation (done; CI passing)
 
 | Item | Status | Evidence |
@@ -69,7 +77,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.2: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.4: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
@@ -269,12 +277,34 @@ the CI job summary, not a PR comment.
 | --- | --- | --- |
 | Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
 | Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
-| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
+| Pose source: known platform path with noise, gaps and delivery delay; pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal. Known motion is assumed; no SLAM |
+| Simulated camera (#5): image-space detections for every visible truth object, optional depth, unresolved history (simulator version 3, scene version 3) | done, tested | `crates/verimap-sim/src/camera.rs`, replay fixture and WASM inspector tests |
 
-Camera-like detections (#5), camera-driven chunk fill (#65), surface
-rendering (#6–#7), and the rest of M2 (#8–#13) are the next work.
-Phone-path tracking: #63. Simulated LiDAR (#4) is **deferred** (P3 /
-backlog) per ADR 0002—not required for M2.
+The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses
+a 320 px focal length and centred principal point. Each visible object in
+`Truth::positions` gets its own camera-local track, a 16 by 8 px box, and
+optional axial depth. The resolver also accepts a known horizontal surface.
+The demo supplies no surface, so depth dropouts stay unresolved. Only
+resolved reports enter the scene normalizer and tracker. The ingest
+counters count every delivered report: `received` is the sum of accepted,
+duplicate, late, rejected, `unresolved` (image-only reports with no 3D
+fix), and `poses`.
+
+Resolved fixes quantize to the same scene points as the pose-era detector,
+so the committed checkpoint hashes are unchanged. The fixture records
+simulator version 3.
+
+The session retains image-only reports separately from the event journal.
+The journal bound stops the session, which stops that log growing. A
+matching camera, session and local track number link a report to the last
+committed live association of the same class. A report delivered before
+that association, or one whose class no longer matches, stays unassigned.
+Review filters by delivery tick. Raw image history requires the running
+session or seeded simulation replay.
+
+Camera-driven chunk fill (#65), surface rendering (#6–#7), and the rest of
+M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
+(#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started
 
