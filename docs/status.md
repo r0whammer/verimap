@@ -2,7 +2,10 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-10-25.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
+
+**Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
+deferred. M2 no longer requires a LiDAR-like source to exit.
 
 ## M0 — Foundation (done; CI passing)
 
@@ -120,8 +123,12 @@ off the local server.
   detection starts a new track. Reversing delivery order can swap IDs.
   This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
-  Review replays from the start of the journal, with no checkpoints yet;
-  its cost grows with journal length and has not been measured.
+  Review seeks from the nearest compatible in-memory checkpoint and
+  applies the remaining journal prefix. See [seek measurements](review-seek.md)
+  for the retention policy and native reference results (entity load
+  only; not rerun with chunk events). Snapshots clone the whole scene,
+  including chunks, during ingestion; their memory and pause cost are
+  unmeasured, including in the browser.
 - **No persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
@@ -235,10 +242,13 @@ the CI job summary, not a PR comment.
 | Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
 | Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
 
-Camera/LiDAR sources, surface rendering, and the rest of M2 are not
-started. Issues #4–#13.
+Camera-like detections (#5), camera-driven chunk fill (#65), surface
+rendering (#6–#7), and the rest of M2 (#8–#13) are the next work.
+Phone-path tracking: #63. Simulated LiDAR (#4) is **deferred** (P3 /
+backlog) per ADR 0002—not required for M2.
 
 ## Not started
 
-M3 resilient demo, M4 gateway, M5 real data. Unavailable
-recipes: `just demo-lan`, `just bench`.
+M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
+GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
+`just bench`.

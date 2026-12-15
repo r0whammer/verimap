@@ -67,17 +67,6 @@ pub enum Command {
         /// New position and placement, if moving.
         position: Option<(ScenePoint, Placement)>,
     },
-    /// Create or replace an operator path on the ground plane.
-    PutPath {
-        /// Existing ID and revision, absent for creation.
-        target: Option<(ObjectId, u64)>,
-        /// Display label.
-        label: String,
-        /// Ordered points.
-        vertices: Vec<ScenePoint>,
-        /// Polygon if true, line otherwise.
-        closed: bool,
-    },
     /// Delete an annotation, if it is unchanged since `base_revision`.
     DeleteAnnotation {
         /// Annotation ID.
@@ -206,12 +195,27 @@ impl From<DomainError> for CommandError {
     }
 }
 
+// Private, session-local cache. SceneStore owns epoch, sequence, tick,
+// site and every record (including tombstones and observation histories).
+// The event schema also versions reducer semantics.
+const CHECKPOINT_SCHEMA: u16 = 1;
+const MAX_CHECKPOINTS: usize = 16;
+
+#[derive(Debug, Clone)]
+struct Checkpoint {
+    schema: u16,
+    reducer: u16,
+    state: SceneStore,
+}
+
 /// The single writer of a session: the store and its committed journal.
 #[derive(Debug, Clone)]
 pub struct Authority {
     store: SceneStore,
     journal: Vec<CommittedEvent>,
     journal_limit: usize,
+    checkpoints: Vec<Checkpoint>,
+    interval: u64,
 }
 
 /// ID namespace of tracks created by the baseline tracker.
@@ -229,6 +233,8 @@ impl Authority {
             store: SceneStore::new(site, epoch),
             journal: Vec::new(),
             journal_limit,
+            checkpoints: Vec::new(),
+            interval: 256,
         }
     }
 
@@ -293,38 +299,6 @@ impl Authority {
                     EventPayload::EntityRemoved { id },
                 )
             }
-            Command::PutPath {
-                target,
-                label,
-                vertices,
-                closed,
-            } => {
-                let id = if let Some((id, base)) = target {
-                    check_base(&id, store.annotation_slot(&id), base)?;
-                    id
-                } else {
-                    allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
-                        store.annotation_slot(id)
-                    })?
-                };
-                let annotation = Annotation::path(id, &label, vertices, closed)?;
-                if let Some((_, old)) = store.annotation(annotation.id()) {
-                    if old.is_marker() || old.closed() != closed {
-                        return Err(DomainError::OutOfRange {
-                            field: "annotation kind",
-                        }
-                        .into());
-                    }
-                    if old == &annotation {
-                        return Err(CommandError::NothingToChange);
-                    }
-                }
-                (
-                    tick,
-                    Provenance::Operator,
-                    EventPayload::AnnotationPut { annotation },
-                )
-            }
             Command::AddMarker {
                 label,
                 position,
@@ -353,12 +327,6 @@ impl Authority {
                 let (_, current) = store
                     .annotation(&id)
                     .expect("base revision matched a live annotation");
-                if !current.is_marker() {
-                    return Err(DomainError::OutOfRange {
-                        field: "annotation kind",
-                    }
-                    .into());
-                }
                 let label = label.unwrap_or_else(|| current.label().to_owned());
                 let (position, placement) =
                     position.unwrap_or((*current.position(), current.placement()));
@@ -408,21 +376,49 @@ impl Authority {
         };
         let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
         self.journal.push(event);
+        if sequence.is_multiple_of(self.interval) {
+            self.checkpoints.push(Checkpoint {
+                schema: CHECKPOINT_SCHEMA,
+                reducer: crate::EVENT_SCHEMA_VERSION,
+                state: self.store.clone(),
+            });
+            // Thin evenly across the whole timeline, keeping the newest
+            // snapshot. At capacity the sequence is 16 * interval.
+            if self.checkpoints.len() == MAX_CHECKPOINTS {
+                self.interval *= 2;
+                self.checkpoints
+                    .retain(|c| c.state.last_sequence().is_multiple_of(self.interval));
+            }
+        }
         Ok(changes)
     }
 
-    /// The state after the first `sequence` events of this journal,
-    /// rebuilt by replaying them into an empty store. Never touches the
-    /// live state.
+    fn checkpoint_at(&self, sequence: u64) -> Option<&SceneStore> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .find(|c| {
+                c.state.last_sequence() <= sequence
+                    && c.schema == CHECKPOINT_SCHEMA
+                    && c.reducer == crate::EVENT_SCHEMA_VERSION
+                    && c.state.epoch() == self.store.epoch()
+            })
+            .map(|c| &c.state)
+    }
+
+    /// Rebuild the requested prefix (clamped to the journal end) from
+    /// the nearest compatible snapshot. Never touches live state.
     pub fn replay_to(&self, sequence: u64) -> Result<SceneStore, ApplyError> {
-        let n = usize::try_from(sequence)
+        let store = self
+            .checkpoint_at(sequence)
+            .cloned()
+            .unwrap_or_else(|| SceneStore::new(self.store.site().clone(), self.store.epoch()));
+        // Snapshot sequences are lengths of prefixes of this very Vec.
+        let start = usize::try_from(store.last_sequence()).unwrap_or(0);
+        let end = usize::try_from(sequence)
             .unwrap_or(usize::MAX)
             .min(self.journal.len());
-        replay(
-            self.store.site().clone(),
-            self.store.epoch(),
-            self.journal.get(..n).unwrap_or(&[]),
-        )
+        apply_tail(store, self.journal.get(start..end).unwrap_or_default())
     }
 }
 
@@ -433,7 +429,10 @@ pub fn replay(
     epoch: u32,
     events: &[CommittedEvent],
 ) -> Result<SceneStore, ApplyError> {
-    let mut store = SceneStore::new(site, epoch);
+    apply_tail(SceneStore::new(site, epoch), events)
+}
+
+fn apply_tail(mut store: SceneStore, events: &[CommittedEvent]) -> Result<SceneStore, ApplyError> {
     for event in events {
         store.apply(event)?;
     }
@@ -508,6 +507,77 @@ mod tests {
     }
 
     #[test]
+    fn nearest_compatible_checkpoint_survives_thinning() {
+        let mut a = Authority::new(site(), 7, 9000);
+        for to_tick in 1..=9000 {
+            a.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        assert_eq!(a.interval, 1024);
+        assert!(a.checkpoint_at(1023).is_none());
+        assert_eq!(a.checkpoint_at(2047).unwrap().last_sequence(), 1024);
+        assert_eq!(a.checkpoint_at(2048).unwrap().last_sequence(), 2048);
+        a.checkpoints.last_mut().unwrap().schema += 1;
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        a.checkpoints.last_mut().unwrap().schema = CHECKPOINT_SCHEMA;
+        a.checkpoints.last_mut().unwrap().state = SceneStore::new(site(), 8);
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        for c in &mut a.checkpoints {
+            c.reducer += 1;
+        }
+        assert!(a.checkpoint_at(9000).is_none());
+        assert_eq!(&a.replay_to(u64::MAX).unwrap(), a.store());
+    }
+
+    #[test]
+    fn checkpoints_carry_chunks_and_tombstones_into_seek() {
+        use crate::{CELL_COUNT, Cell, SCENE_FRAME};
+        let chunk = |id, height| {
+            let mut cells = vec![Cell::unknown(); CELL_COUNT];
+            cells[0] = Cell::observed(height, 2_500).unwrap();
+            SurfaceChunk::from_cells(id, SCENE_FRAME, &cells).unwrap()
+        };
+        let gone = ChunkId::new(0, 0).unwrap();
+        let kept = ChunkId::new(-1, -1).unwrap();
+        let mut a = Authority::new(site(), 1, 700);
+        a.submit(Command::ReplaceChunk {
+            chunk: chunk(gone, 1),
+        })
+        .unwrap();
+        a.submit(Command::DeleteChunk {
+            id: gone,
+            base_revision: 1,
+        })
+        .unwrap();
+        for height in 0..698 {
+            let command = if height % 2 == 0 {
+                Command::ReplaceChunk {
+                    chunk: chunk(kept, height),
+                }
+            } else {
+                Command::AdvanceClock {
+                    to_tick: u64::try_from(height).unwrap(),
+                }
+            };
+            a.submit(command).unwrap();
+        }
+        let snapshot = a.checkpoint_at(700).unwrap();
+        assert_eq!(snapshot.last_sequence(), 512);
+        assert!(matches!(snapshot.chunk_slot(&gone), Slot::Deleted { .. }));
+        assert_eq!(snapshot.chunk(&kept).unwrap().0, 511);
+        for n in [0, 1, 2, 255, 256, 257, 511, 512, 513, 700] {
+            let full = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let seek = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            assert_eq!(seek.canonical_bytes(), full.canonical_bytes(), "prefix {n}");
+        }
+        assert_eq!(
+            replay(site(), 1, a.journal()).unwrap().canonical_bytes(),
+            a.store().canonical_bytes()
+        );
+        // Full replay stops at the first event that does not apply.
+        assert!(replay(site(), 2, a.journal()).is_err());
+    }
+
+    #[test]
     fn path_edits_preserve_kind_and_reject_noops() {
         let mut a = Authority::new(site(), 1, 4);
         let id = ObjectId::parse("id", "op:1").unwrap();
@@ -550,6 +620,7 @@ mod tests {
         assert_ne!(a.store().state_hash(), 0);
     }
 
+    #[test]
     #[test]
     fn chunk_edits_preserve_canonical_replay_and_reject_invalid_bases() {
         use crate::{CELL_COUNT, Cell, SCENE_FRAME};
