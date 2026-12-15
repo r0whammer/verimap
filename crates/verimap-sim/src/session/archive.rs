@@ -414,7 +414,9 @@ mod tests {
             "{{\"Marker\":[\"op:1\",\"{}\",1,2]}}\n",
             "x".repeat(129)
         )));
-        invalid(&file("{\"Fix\":[\"trk:1\",\"vehicle\",1,0,[0,0,0],10,20]}\n"));
+        invalid(&file(
+            "{\"Fix\":[\"trk:1\",\"vehicle\",1,0,[0,0,0],10,20]}\n",
+        ));
         invalid(&file("{\"Fix\":[\"trk:1\",1,0,[0,0,0],10,20]}\n")); // v1 shape without class
         let mut s = demo();
         s.advance(40).ok().unwrap();
