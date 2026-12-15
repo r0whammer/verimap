@@ -8,9 +8,11 @@
 
 Interactive 2D/3D mapping with incremental, sensor-driven updates. An
 operator explores a scene, inspects detected entities, edits annotations and
-map geometry, and sees what changed, when, and why. The first target is a
-hardware-free proof of concept: deterministic simulation and recorded-data
-replay in the browser, on desktops and touchscreen phones.
+map geometry, and sees what changed, when, and why. The intended real-world
+path is a phone camera (recorded or streamed) plus GPS and motion telemetry;
+LiDAR is deferred. The first target is a hardware-free proof of concept:
+deterministic simulation and recorded-data replay in the browser, on
+desktops and touchscreen phones.
 
 - **Rust** holds the domain behavior: validation, update policies, scene
   state, and simulation. The browser runs it as WebAssembly in a Web Worker.
