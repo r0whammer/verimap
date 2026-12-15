@@ -112,9 +112,7 @@ function handle(core: Core, request: string): CoreEvent {
 function applyBatch(core: Core, batch: Batch): void {
   if (isImportBatch(batch)) {
     // Bulk import bypasses the 64 KiB JSON request limit used by handle().
-    const event = JSON.parse(
-      core.import_session(batch.archive, batch.observations),
-    ) as CoreEvent;
+    const event = JSON.parse(core.import_session(batch.archive, batch.observations)) as CoreEvent;
     if (event.type === 'error') {
       throw new Error(event.message);
     }
@@ -259,11 +257,7 @@ class Journal {
 
   // Import replaces the live journal; the durable prefix must match or a
   // reload would restore the pre-import session.
-  async replaceWithImport(
-    core: Core,
-    archive: string,
-    observations: boolean,
-  ): Promise<void> {
+  async replaceWithImport(core: Core, archive: string, observations: boolean): Promise<void> {
     const events = core.journal_since(0);
     const sequence = core.journal_len();
     const batch: ImportBatch = { archive, observations, events };
