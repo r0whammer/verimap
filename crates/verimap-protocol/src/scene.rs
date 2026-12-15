@@ -93,12 +93,15 @@ impl From<Freshness> for FreshnessDto {
 pub enum PlacementDto {
     /// On the scene's ground plane, z = 0 m: an assumed height.
     GroundPlane,
+    /// Operator correction at an explicit height above the anchor.
+    OperatorHeight,
 }
 
 impl From<Placement> for PlacementDto {
     fn from(p: Placement) -> Self {
         match p {
             Placement::GroundPlane => Self::GroundPlane,
+            Placement::OperatorHeight => Self::OperatorHeight,
         }
     }
 }
@@ -107,6 +110,7 @@ impl From<PlacementDto> for Placement {
     fn from(p: PlacementDto) -> Self {
         match p {
             PlacementDto::GroundPlane => Self::GroundPlane,
+            PlacementDto::OperatorHeight => Self::OperatorHeight,
         }
     }
 }

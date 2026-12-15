@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.5**.
+The messages between the UI thread and the core worker. Version **0.7**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,7 +23,7 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-The `recovering` event introduced in 0.4 remains part of the 0.5 bridge.
+The `recovering` event introduced in 0.4 remains part of the 0.7 bridge.
 
 After the handshake, an `error` with code `internal` stops the writer. The
 UI sets Failed, terminates the worker, and stays there until reload.
@@ -40,7 +40,7 @@ TypeScript types describe the messages but validate nothing at runtime. The
 Rust side parses and validates every request. The UI checks that an event
 has a known `type` and fails the session if it does not.
 
-## Transient point preview (0.5)
+## Transient point preview (0.7)
 
 A scene update can include `depth_preview`, a complete batch of scene-frame
 `PointMmDto` samples. A delta without a batch retains the previous one. An
@@ -50,7 +50,7 @@ An advance spanning several captures sends only the newest one. The demo
 produces at most 484 samples per capture. These points have no journal
 identity, persistence, picking target or effect on canonical hashes.
 
-## Messages (0.5)
+## Messages (0.7)
 
 Requests (UI → core):
 
@@ -62,6 +62,7 @@ Requests (UI → core):
 | `add_marker` | `label`, `at` | live | Commits a new operator marker. |
 | `edit_marker` | `id`, `base_revision`, `label?`, `at?` | live | Relabels and/or moves a marker if it is still at `base_revision`. |
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker, line, or polygon. |
+| `put_correction` | `at` (metres), optional `target` (ID and base revision) | live | Creates or revises a 2 × 2 m operator height correction. The picked cell is the southwest cell. All four corners must be inside the site. |
 | `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
 | `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
@@ -163,6 +164,14 @@ saying where the height came from. In 0.4 the only placement is
 `ground_plane`, which stores the marker at z = 0 m. The UI states that this
 is an assumed height, not a measured surface.
 
+Since 0.5, `operator_height` identifies a committed correction. Rust snaps
+the pick down to a metre cell after quantization and returns four corners
+at the entered height above the anchor. Ordinary paths and markers still
+require `ground_plane`. Corrections use operator annotation revisions and
+support deletion and undo. In overlapping cells the display uses the newest
+operator revision. Deleting it exposes any older patch, then the latest
+sensor measurement. The derived chunk is never rewritten.
+
 ### State hash
 
 `state_hash` is the 64-bit FNV-1a of the view's canonical encoding
@@ -198,7 +207,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.5**. The
+core are built from the same constant. This build speaks **0.7**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

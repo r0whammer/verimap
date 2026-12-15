@@ -148,6 +148,17 @@ fn handle_negotiated(
             update.problem = problem;
             Ok(scene(update))
         }
+        UiRequest::PutCorrection { target, at } => {
+            require_live(review)?;
+            let target = target
+                .map(|t| object_id(&t.id).map(|id| (id, t.base_revision.0)))
+                .transpose()?;
+            let at = ScenePoint::from_metres(at.x_m, at.y_m, at.z_m).map_err(invalid)?;
+            let changes = live
+                .submit(Command::PutCorrection { target, at })
+                .map_err(command_error)?;
+            Ok(scene(delta_update(live, None, &changes)))
+        }
         UiRequest::PutPath {
             target,
             label,
@@ -156,7 +167,12 @@ fn handle_negotiated(
             placement,
         } => {
             require_live(review)?;
-            let verimap_protocol::scene::PlacementDto::GroundPlane = placement;
+            if placement != verimap_protocol::scene::PlacementDto::GroundPlane {
+                return Err(RequestError::new(
+                    ErrorCode::InvalidField,
+                    "paths require ground plane",
+                ));
+            }
             let target = target
                 .map(|t| object_id(&t.id).map(|id| (id, t.base_revision.0)))
                 .transpose()?;
@@ -664,6 +680,50 @@ mod tests {
             .find(|c| c["tick"] == 300)
             .unwrap();
         assert_eq!(state_hash(&mut s), at_300["state_hash"].as_str().unwrap());
+    }
+
+    #[test]
+    fn correction_round_trip_and_kind_guards() {
+        let mut s = ready();
+        let draw = r#"{"type":"put_correction","at":{"x_m":-0.001,"y_m":1,"z_m":3}}"#;
+        let first = update(send(&mut s, draw));
+        let original = state_hash(&mut s);
+        let patch = &first.annotations[0];
+        assert_eq!(patch.position.x_mm, -1000);
+        assert_eq!(patch.position.z_mm, 3000);
+        let target = r#""target":{"id":"op:1","base_revision":"1"}"#;
+        let edit = draw.replace(r#""at""#, &format!(r#"{target},"at""#));
+        let path = r#"{"type":"put_path","label":"A","closed":true,"placement":"ground_plane","vertices":[{"x_m":0,"y_m":0,"z_m":0},{"x_m":2,"y_m":3,"z_m":0},{"x_m":3,"y_m":0,"z_m":0}]}"#;
+        let marker = r#"{"type":"add_marker","label":"Gate","at":{"position":{"x_m":1,"y_m":2,"z_m":3},"placement":"operator_height"}}"#;
+        for bad in [
+            edit.clone(),
+            edit.replace("op:1", "bad id"),
+            draw.replace("-0.001", "200000"),
+            path.replace("ground_plane", "operator_height"),
+            path.replace(r#""label""#, &format!(r#"{target},"label""#)),
+            marker.to_owned(),
+        ] {
+            assert!(matches!(send(&mut s, &bad), CoreEvent::Error { .. }));
+        }
+        assert_eq!(
+            update(send(&mut s, &edit.replace("0.001", "1.001"))).annotations[0]
+                .position
+                .x_mm,
+            -2000
+        );
+        assert_eq!(
+            error_code(send(&mut s, &edit)),
+            ErrorCode::PreconditionFailed
+        );
+        assert_ne!(original, state_hash(&mut s));
+        update(send(&mut s, path));
+        assert!(matches!(
+            send(
+                &mut s,
+                &edit.replace("op:1", "op:2").replace(r#""1""#, r#""3""#)
+            ),
+            CoreEvent::Error { .. }
+        ));
     }
 
     #[test]

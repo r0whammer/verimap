@@ -13,6 +13,7 @@ export interface ToolbarProps {
   onHome: () => void;
   onNorthUp: () => void;
   onDraw: (closed: boolean) => void;
+  onCorrect: () => void;
   onAddMarker: () => void;
 }
 
@@ -30,6 +31,7 @@ export function Toolbar({
   onHome,
   onNorthUp,
   onDraw,
+  onCorrect,
   onAddMarker,
 }: ToolbarProps) {
   return (
@@ -65,6 +67,9 @@ export function Toolbar({
         title="Face north (key N); the 2D view is always north-up"
       >
         North up
+      </button>
+      <button type="button" disabled={disabled || !editable || placing} onClick={onCorrect}>
+        Correct surface
       </button>
       {['Line', 'Polygon'].map((name) => (
         <button

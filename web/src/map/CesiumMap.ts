@@ -393,7 +393,7 @@ export class CesiumMap {
     chunks: ReadonlyMap<string, ChunkDto>,
   ): void {
     if (!this.#frame) return;
-    this.#surface.sync(chunks, this.#frame.enuToFixed);
+    this.#surface.sync(chunks, this.#frame.enuToFixed, annotations);
     for (const [id, g] of this.#entities) {
       if (!entities.has(id)) {
         this.#entityPoints.remove(g.point);
