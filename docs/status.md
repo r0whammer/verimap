@@ -2,7 +2,10 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-10-25.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
+
+**Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
+deferred. M2 no longer requires a LiDAR-like source to exit.
 
 ## M0 — Foundation (done; CI passing)
 
@@ -256,10 +259,12 @@ that association, or one whose class no longer matches, stays unassigned.
 Review filters by delivery tick. Raw image history requires the running
 session or seeded simulation replay.
 
-LiDAR sources, surface rendering, and the rest of M2 are not started.
-Issues #4 and #6–#13.
+Camera-driven chunk fill (#65), surface rendering (#6–#7), and the rest of
+M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
+(#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started
 
-M3 resilient demo, M4 gateway, M5 real data. Unavailable
-recipes: `just demo-lan`, `just bench`.
+M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
+GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
+`just bench`.

@@ -2,7 +2,7 @@
 
 ## 1. Mission and starting assumptions
 
-Build **VeriMap**, a working-name project for interactive 2D/3D mapping with incremental sensor-driven updates. An operator should be able to explore a scene, inspect detected entities, edit annotations and map geometry, and understand what changed, when, and why. The eventual input will come from a drone's cameras, LiDAR, and pose estimates. The first product is a hardware-free proof of concept with deterministic simulation and recorded-data replay.
+Build **VeriMap**, a working-name project for interactive 2D/3D mapping with incremental sensor-driven updates. An operator should be able to explore a scene, inspect detected entities, edit annotations and map geometry, and understand what changed, when, and why. The intended real-world input is a **phone camera** (recorded or streamed video) plus **GPS and motion/IMU telemetry**, with the 2D/3D environment constructed and updated as more observations arrive. LiDAR and other specialty sensors remain optional later adapters, not near-term prerequisites. The first product is a hardware-free proof of concept with deterministic simulation and recorded-data replay.
 
 Use **Rust for domain behavior**, **Charon → Aeneas → Lean 4 for selected correctness properties**, and **Nix Flakes for reproducible development**, following VeriPacket's approach. Add a browser presentation layer to support computers and touchscreen phones without separate native applications.
 
@@ -161,12 +161,13 @@ Do not claim order-independent convergence. The prototype uses a single ordered 
 
 Provide a versioned sensor-adapter interface with lifecycle, capabilities, frame/calibration metadata, bounded observations, and health/error reporting. Simulated and future physical sources must enter the same normalization path. Keep transport-specific parsing outside the domain crate.
 
-Implement these sources incrementally:
+Implement these sources incrementally (phone-camera-first; see ADR 0002):
 
-- **Pose source:** a known platform path, with optional noise, gaps, and delayed poses.
-- **Camera-like source:** synthetic image-space detections with class, bounding box, confidence, calibration, and optional depth. A simple generated image is sufficient. This is synthetic detection output, not an implemented vision model.
-- **LiDAR-like source:** generated scans of simple scene geometry, with finite range, field of view, timestamps, and optional noise/dropout. Transform valid returns using the sensor pose, then update observed chunks.
+- **Pose source:** a known platform path, with optional noise, gaps, and delayed poses. Later, phone GPS and motion/IMU telemetry (or an external VIO pose product) feed the same adapter path.
+- **Camera-like source:** synthetic image-space detections with class, bounding box, confidence, calibration, and optional depth. A simple generated image is sufficient initially. This is synthetic detection output, not an implemented vision model. Prefer this path (and later phone video frames) for revealing surface chunks and entities.
+- **Camera-driven surface updates:** bounded chunk proposals derived from camera-side measurements (optional depth, ray/surface intersection, or an explicit synthetic/external depth or map product tied to pose)—not from marking ground-truth meshes as reconstructed.
 - **Replay source:** the same versioned recorded observations/events from a local session export.
+- **LiDAR-like source (deferred):** optional later adapter for generated or real scans. Do not block M2 or the phone path on it.
 
 Use a seeded generator and explicit integer simulation ticks. Separate acquisition time from delivery time. Fault controls should include duplicate, reordered, delayed, missing, malformed, and bursty observations, plus missing transforms.
 
@@ -174,7 +175,7 @@ Keep true object IDs and perfect poses inside the simulator's truth module. Norm
 
 The mapping demo must reveal the scene from sensor observations, rather than mark a fully known ground-truth mesh as reconstructed. Initially a known platform pose is an explicit assumption. Later SLAM/VIO software can supply corrected pose/map products through an adapter; do not implement SLAM just to animate this UI.
 
-Do not directly attach a ROS or vendor message type to the scene model. Future adapters may accept recorded point clouds, camera detections, or pose messages without changing the UI's entity and chunk contracts.
+Do not directly attach a ROS or vendor message type to the scene model. Future adapters may accept phone video metadata, camera detections, GPS/IMU samples, external VIO/map products, or (later) point clouds, without changing the UI's entity and chunk contracts.
 
 ## 7. Persistence, replay, and bounded streaming
 
@@ -212,7 +213,7 @@ Required interactions:
 - Touch targets at least 44 CSS pixels, keyboard equivalents, visible focus, accessible names, and information beyond color alone. No essential hover-only, right-click-only, or long-press-only action.
 - Explicit editing mode separates dragging geometry from map navigation. Respect safe-area insets, portrait/landscape rotation, and browser zoom outside the map gesture surface.
 
-The Cesium adapter owns creation, incremental updates, and disposal of render objects. React must not own every LiDAR point. Use batched point collections and chunk geometry; group by update frequency. Update only dirty chunks/objects, preserve stable IDs, and release GPU resources when replaced. Profile before adding custom shaders or a second renderer.
+The Cesium adapter owns creation, incremental updates, and disposal of render objects. React must not own every preview point. Use batched point collections and chunk geometry; group by update frequency. Update only dirty chunks/objects, preserve stable IDs, and release GPU resources when replaced. Profile before adding custom shaders or a second renderer.
 
 Use explicit render requests when idle where appropriate; sensor updates, camera gestures, animations, and replay must still request frames. Recover from WebGL context loss by rebuilding from authoritative state. A failed renderer must not destroy the recorded session.
 
@@ -304,14 +305,14 @@ Use property tests and bounded fuzzing for parsers and update transitions. Brows
 | --- | --- |
 | M0 — Foundation | Pinned Nix/Cargo/web setup; WASM worker round trip; synthetic Cesium scene switches 2D/3D; extract one real Rust guard and check one small Lean theorem |
 | M1 — Vertical slice | One moving simulated entity through observation → command → journal → Rust state → renderer; select it on desktop/touch; manual annotation; deterministic pause/replay |
-| M2 — Actual map changes | Pose + camera-like detections + LiDAR-like returns; bounded chunk reconstruction; manual surface edit overlay; uncertainty and provenance; separate debug truth |
+| M2 — Actual map changes | Pose + camera-like detections; camera-driven bounded chunk reconstruction; manual surface edit overlay; uncertainty and provenance; separate debug truth. LiDAR-like returns are out of scope for M2 exit |
 | M3 — Resilient standalone demo | Offline assets, persistence/import/export, fault injection, lifecycle states, bounded queues, proof progression, desktop/mobile reference benchmarks |
 | M4 — Optional shared gateway | Axum adapter, authoritative sequencing, snapshots/reconnect, durable server journal, desktop and phone viewing one scene |
-| M5 — Real-data integration | One recorded real dataset through an adapter; explicit calibration/time assumptions; then one physical source when available |
+| M5 — Real-data integration | Phone-compatible path: recorded (then streamed) camera video plus GPS/motion telemetry or derived pose through an adapter; explicit calibration/time assumptions; optional later specialty sensors (including LiDAR) |
 
 Do not start with the entire target directory tree filled with stubs. Finish a working vertical slice before broadening scope. M0 should validate the difficult toolchain and browser seams early, not consume weeks constructing a general framework.
 
-Defer native mobile wrappers, full volumetric fusion, photogrammetry, SLAM, live video streaming, multiple independent writers/CRDTs, large-area tile hosting, fleet management, and cloud accounts. Keep adapter seams for later work without implementing speculative infrastructure.
+Defer native mobile wrappers, full volumetric fusion, in-domain photogrammetry/SLAM, multiple independent writers/CRDTs, large-area tile hosting, fleet management, and cloud accounts. Keep adapter seams for phone MediaStream/recording ingest and external VIO/depth products without implementing speculative infrastructure inside the domain. Live phone streaming is an M5+ goal after recorded replay works; LiDAR remains deferred behind the phone path.
 
 ## 13. AI development workflow and definition of done
 
