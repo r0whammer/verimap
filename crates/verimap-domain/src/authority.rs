@@ -857,6 +857,8 @@ mod tests {
             store: replay(site(), 1, a.journal()).unwrap(),
             journal: a.journal().to_vec(),
             journal_limit: 64,
+            checkpoints: Vec::new(),
+            interval: 256,
         };
         assert_eq!(rebuilt.store(), a.store());
         assert!(rebuilt.store().is_restored(&op(1)));
