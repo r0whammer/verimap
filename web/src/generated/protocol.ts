@@ -415,8 +415,10 @@ export interface IngestStatsDto {
   accepted: U64String;
   duplicates: U64String;
   late: U64String;
+  poses: U64String;
   received: U64String;
   rejected: U64String;
+  unresolved: U64String;
 }
 /**
  * Where the view is in the session.
@@ -545,6 +547,10 @@ export interface EntityDetailDto {
    * Most recent fixes, oldest first (at most 16).
    */
   history: FixDto[];
+  /**
+   * Latest 16 image-only reports, newest delivery first.
+   */
+  unresolved: UnresolvedDto[];
 }
 /**
  * One past fix in a track's history.
@@ -565,6 +571,32 @@ export interface FixDto {
    */
   sigma_mm: number;
   source: SourceRefDto;
+}
+/**
+ * Image-only camera evidence.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "UnresolvedDto".
+ */
+export interface UnresolvedDto {
+  acquired_tick: U64String;
+  /**
+   * Confidence in basis points.
+   */
+  confidence_bp: number;
+  /**
+   * Camera-local track number.
+   */
+  local_track: number;
+  received_tick: U64String;
+  /**
+   * Camera identifier.
+   */
+  source_id: string;
+  /**
+   * Camera session.
+   */
+  source_session: number;
 }
 /**
  * A picked position and where its height came from.

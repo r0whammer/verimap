@@ -1,7 +1,9 @@
 {
   "$comment": "Coverage scope, read by scripts/coverage_gate.py and web/vite.config.ts. Every exclusion and allowlist entry needs a reason. A PR that adds an entry or narrows a filter fails the coverage-scope check until a reviewer adds the coverage-scope-approved label. See docs/coverage.md.",
   "rust": {
-    "production": ["crates/*/src/**/*.rs"],
+    "production": [
+      "crates/*/src/**/*.rs"
+    ],
     "production_exclude": [],
     "test_module_marker": "#[cfg(test)]",
     "exclude": [],
@@ -39,13 +41,20 @@
     ]
   },
   "web": {
-    "production": ["web/src/**/*.ts", "web/src/**/*.tsx"],
-    "production_exclude": ["web/src/**/*.test.ts", "web/src/**/*.d.ts"],
+    "production": [
+      "web/src/**/*.ts",
+      "web/src/**/*.tsx"
+    ],
+    "production_exclude": [
+      "web/src/**/*.test.ts",
+      "web/src/**/*.d.ts"
+    ],
     "unit": [
       "web/src/format.ts",
       "web/src/scene/model.ts",
       "web/src/worker/bridge.ts",
-      "web/src/components/labels.ts"
+      "web/src/components/labels.ts",
+      "web/src/session/entityDetail.ts"
     ],
     "exclude": [
       {

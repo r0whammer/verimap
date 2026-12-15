@@ -37,7 +37,7 @@ Requests (UI → core):
 | `delete_annotation` | `id`, `base_revision` | live | Deletes (tombstones) a marker. |
 | `undo_annotation` | `id`, `base_revision` | live | Compensates the specified current annotation revision. Creation becomes a deletion, an edit restores the preceding complete value, and a deletion can be copied once to a fresh ID (a second attempt fails with `rejected`). Older revisions fail with `precondition_failed`. Added in 0.4. |
 | `remove_entity` | `id`, `base_revision` | live | Deletes (tombstones) a track. |
-| `inspect_entity` | `id` | either | A track's details and history in the current view. |
+| `inspect_entity` | `id` | either | A track's details and history in the current view. Includes up to 16 unresolved camera observations delivered by the view tick, newest delivery first. |
 | `review` | `tick` | either | Shows the state at `tick` (clamped to the live tick), replayed from the journal. |
 | `review_step` | `ticks` (1–100) | review | Moves the review forward through the journal. |
 | `go_live` | — | either | Leaves review. |
@@ -74,7 +74,11 @@ it.
   not observed-empty cells, and a height grid does not represent overhangs.
 - `timeline`: the view's mode, tick, and last sequence, the live tick and
   sequence, and the journal's size and bound.
-- `stats`: the live session's observation counts.
+- `stats`: the live session's observation counts. `received` counts every
+  delivered report and equals `accepted + duplicates + late + rejected +
+  unresolved + poses`. `unresolved` counts image-only camera reports without
+  a 3D fix, which appear in history but never change track state. `poses`
+  counts accepted platform poses, which are not scene events (0.4).
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 
