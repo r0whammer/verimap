@@ -151,8 +151,18 @@ proof-gate-test:
 check-generated: _nix
     scripts/check-generated.sh
 
+# Build the guide and searchable source reference for every workspace library
+docs:
+    mdbook build guide
+    RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --workspace --lib --no-deps --document-private-items --target-dir target/reference
+    cp -R target/reference/doc/. target/guide/api
+
+# Validate the guide and its links into the generated reference
+docs-check: docs
+    python3 scripts/check_guide.py
+
 # All available required checks
-verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

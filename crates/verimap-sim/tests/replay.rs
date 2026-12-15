@@ -137,8 +137,18 @@ fn one_vehicle_goes_stale_behind_the_building_each_lap() {
     let stats = session.stats();
     assert_eq!(
         stats.received,
-        stats.accepted + stats.rejected + stats.duplicates + stats.late + stats.poses
+        stats.accepted
+            + stats.rejected
+            + stats.duplicates
+            + stats.late
+            + stats.unresolved
+            + stats.poses
     );
+    assert!(
+        stats.unresolved > 0,
+        "depth dropouts produce unresolved reports"
+    );
+    assert!(stats.poses > 0, "the pose source delivers samples");
     assert!(stats.late > 0, "delivery delay produces late observations");
     assert_eq!(stats.rejected, 0);
 }
