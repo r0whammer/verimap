@@ -163,13 +163,23 @@ export class CoreBridge {
       this.#handshake(data);
       return;
     }
-    const resolve = this.#pending.shift();
+    // A durable-write failure and any other post-handshake internal fault
+    // poison the worker. Leave Failed in place; a notice must not restore Ready.
     if (
-      !resolve ||
       data.type === 'ready' ||
       data.type === 'incompatible' ||
-      data.type === 'recovering'
+      data.type === 'recovering' ||
+      (data.type === 'error' && data.code === 'internal')
     ) {
+      const reason =
+        data.type === 'error'
+          ? data.message
+          : `core sent an unexpected ${data.type} event`;
+      this.#fail(reason);
+      return;
+    }
+    const resolve = this.#pending.shift();
+    if (!resolve) {
       this.#fail(`core sent an unexpected ${data.type} event`);
       return;
     }
@@ -216,9 +226,12 @@ export class CoreBridge {
   }
 
   #fail(reason: string): void {
+    // A second fault (for example terminate firing onerror) must not replace
+    // the reason that stopped the writer, or revive a flushed session.
+    if (this.#status.state === 'failed') return;
     clearTimeout(this.#timer);
-    this.#worker.terminate();
     this.#set({ state: 'failed', reason });
+    this.#worker.terminate();
     this.#flush(reason);
   }
 

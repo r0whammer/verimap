@@ -19,6 +19,7 @@ test('reload restores annotations and the live clock, then continues the journal
   page,
 }, info) => {
   await openReady(page);
+  await expect(page.getByTestId('journal')).toContainText('saved in this browser');
   await step(page, 1);
   await page.getByRole('button', { name: 'Add marker' }).click();
   await pressMap(page, info, 30, 20);
@@ -71,8 +72,10 @@ test('a replacement worker recovers without navigating and a stale writer cannot
     { type: 'ready', scene: { timeline: { tick: '1' } } },
     { type: 'scene', update: { timeline: { tick: '51' } } },
   ]);
-  await page.getByRole('button', { name: 'Step' }).click();
-  await expect(page.locator('.notice')).toContainText('another tab');
+  await page.getByRole('button', { name: 'Step', exact: true }).click();
+  await expect(page.getByTestId('core-status')).toHaveText('Failed');
+  await expect(page.getByRole('alert')).toContainText('another tab');
+  await expect(page.getByRole('button', { name: 'Step', exact: true })).toBeDisabled();
   expect(await shownTick(page)).toBe(1);
   await reload(page);
   expect(await shownTick(page)).toBe(51);
@@ -91,9 +94,15 @@ test('quota failure after staging the batch aborts it and stops subsequent write
       throw new DOMException('storage full', 'QuotaExceededError');
     };
   });
-  await page.getByRole('button', { name: 'Step' }).click();
-  await expect(page.locator('.notice')).toContainText('QuotaExceededError');
-  await page.getByRole('button', { name: 'Step' }).click();
+  await page.getByRole('button', { name: 'Step', exact: true }).click();
+  await expect(page.getByTestId('core-status')).toHaveText('Failed');
+  await expect(page.getByRole('alert')).toContainText('QuotaExceededError');
+  await expect(page.getByRole('button', { name: 'Step', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Add marker' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByTestId('core-status')).toHaveText('Failed');
+  await page.keyboard.press('.');
+  await expect(page.getByRole('button', { name: 'Step', exact: true })).toBeDisabled();
   expect(await shownTick(page)).toBe(1);
   await reload(page);
   expect(await shownTick(page)).toBe(1);

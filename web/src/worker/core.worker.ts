@@ -217,6 +217,7 @@ self.onmessage = (event: MessageEvent<UiRequest>) => {
         return;
       } catch (error) {
         journal?.db.close();
+        // code `internal` after hello: the bridge leaves Ready for Failed.
         failure = `Session stopped. No new changes acknowledged. ${String(error)} Check browser storage and reload.`;
       }
     }

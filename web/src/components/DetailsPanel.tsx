@@ -173,9 +173,15 @@ export function DetailsPanel({
             </p>
           )}
           {core.state === 'failed' && (
-            <p className="problem" role="alert">
-              {core.reason}
-            </p>
+            <>
+              <p className="problem" role="alert">
+                {core.reason}
+              </p>
+              <p className="muted">
+                The writer is stopped. New changes are not saved. Reload to open the last committed
+                journal. Dismissing a notice does not resume the session.
+              </p>
+            </>
           )}
           {core.state === 'incompatible' && (
             <p className="problem" role="alert">

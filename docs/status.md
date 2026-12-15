@@ -141,9 +141,12 @@ off the local server.
   Incompatible versions or divergent replay stop startup without resetting data.
 - **History budget.** Stop at 200,000 events or 32 MiB of UTF-8 event and
   request JSON, whichever comes first. IndexedDB keys, metadata and engine
-  overhead are extra. Quota can run out earlier. Free browser storage and
-  reload after a quota error. At the history limit use a separate browser
-  profile for a new session, or clear this site's data only if willing to
+  overhead are extra. Quota can run out earlier. A durable write that fails
+  (quota, an aborted transaction, or a stale tab) stops the writer: status
+  becomes Failed, and playback, Step, and edits stay disabled until reload.
+  Dismissing a notice does not resume the session. Free storage, then reload
+  to open the last committed journal. At the history limit use a separate
+  browser profile for a new session, or clear this site's data only if willing to
   lose the entire existing session. Browser eviction can also erase it.
   Full recovery is linear in history and has not been measured on a
   phone. The worker reports progress at least once a second, and the UI

@@ -256,6 +256,7 @@ export function App() {
             onPlay={play}
             onPause={pause}
             onStep={step}
+            frozen={core.state !== 'ready'}
             onSpeed={session.setSpeed}
             onScrub={session.scrub}
             onLive={goLive}
