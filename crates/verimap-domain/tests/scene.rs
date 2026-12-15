@@ -258,6 +258,74 @@ fn deleted_tracks_stay_deleted_and_ids_are_not_reused() {
 }
 
 #[test]
+fn undo_checks_the_target_revision_and_preserves_sensor_updates() {
+    let mut a = authority();
+    let marker = add_marker(&mut a, "Gate");
+    let original = a.store().annotation(&marker).unwrap().1.clone();
+    let undo = |base_revision| Command::UndoAnnotation {
+        id: marker.clone(),
+        base_revision,
+    };
+    a.submit(Command::EditMarker {
+        id: marker.clone(),
+        base_revision: 1,
+        label: Some("Moved".into()),
+        position: Some((point(5, 6), Placement::GroundPlane)),
+    })
+    .unwrap();
+    let before = a.store().clone();
+    assert_eq!(
+        a.submit(undo(1)),
+        Err(CommandError::PreconditionFailed {
+            id: marker.clone(),
+            base_revision: 1,
+            current: 2,
+        })
+    );
+    assert_eq!(a.store(), &before);
+    assert_eq!(a.journal().len(), 2);
+
+    advance(&mut a, 1);
+    a.submit(observe(TrackTarget::New, 1, 3, 4)).unwrap();
+    let track = id("trk:1");
+    let sensor = a.store().entity(&track).unwrap().1.clone();
+    let prefix = a.journal().to_vec();
+    a.submit(undo(2)).unwrap();
+    assert_eq!(a.store().annotation(&marker), Some((5, &original)));
+    assert_eq!(a.store().entity(&track), Some((4, &sensor)));
+    assert_eq!(&a.journal()[..4], prefix);
+    assert_eq!(a.replay_to(2).unwrap(), before);
+    assert_eq!(&a.replay_to(5).unwrap(), a.store());
+}
+
+#[test]
+fn undo_creation_tombstones_and_undo_deletion_copies_only_once() {
+    let mut a = authority();
+    let marker = add_marker(&mut a, "Gate");
+    let undo = |base_revision| Command::UndoAnnotation {
+        id: marker.clone(),
+        base_revision,
+    };
+    a.submit(undo(1)).unwrap();
+    assert!(a.store().annotation(&marker).is_none());
+    assert!(matches!(
+        a.submit(undo(1)),
+        Err(CommandError::PreconditionFailed { current: 2, .. })
+    ));
+    a.submit(undo(2)).unwrap();
+    assert!(a.store().annotation(&marker).is_none());
+    let copy = a.store().annotation(&id("op:2")).unwrap().1;
+    assert_eq!(copy.label(), "Gate");
+    assert_eq!(copy.position(), &point(1, 2));
+    assert_eq!(a.submit(undo(2)), Err(CommandError::NothingToChange));
+    assert_eq!(a.journal().len(), 3);
+    // The restore is journaled, so a replayed store knows it too.
+    let replayed = a.replay_to(3).unwrap();
+    assert!(replayed.is_restored(&marker));
+    assert_eq!(&replayed, a.store());
+}
+
+#[test]
 fn edits_require_the_current_revision() {
     let mut a = authority();
     let m = add_marker(&mut a, "Gate");
@@ -773,9 +841,9 @@ proptest! {
     }
 }
 
-// Independent v2 layout for a single live marker in an otherwise empty scene.
+// Independent v3 layout for a single live marker in an otherwise empty scene.
 fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
-    let mut bytes = b"verimap-scene-state-v2".to_vec();
+    let mut bytes = b"verimap-scene-state-v3".to_vec();
     let string = |out: &mut Vec<u8>, value: &str| {
         out.extend(u64::try_from(value.len()).unwrap().to_le_bytes());
         out.extend(value.as_bytes());
@@ -795,6 +863,7 @@ fn marker_bytes(revision: u64, x: i64) -> Vec<u8> {
     }
     string(&mut bytes, "ground_plane");
     bytes.extend(0u64.to_le_bytes()); // no surface chunks
+    bytes.extend(0u64.to_le_bytes()); // no restored deletions
     bytes
 }
 
@@ -834,5 +903,89 @@ proptest! {
             prop_assert_eq!(store.last_sequence(), revision);
             prop_assert_eq!(&replay(site(), 1, &accepted).unwrap(), &store);
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn checkpoint_prefix_matches_full_replay(
+        steps in prop::collection::vec((1u64..10, -99i64..100, any::<bool>()), 260..500),
+        target in 0usize..1000,
+    ) {
+        let mut a = authority();
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+        a.submit(Command::RemoveEntity { id: id("trk:1"), base_revision: 1 }).unwrap();
+        let marker = add_marker(&mut a, "deleted");
+        a.submit(Command::DeleteAnnotation { id: marker, base_revision: 3 }).unwrap();
+        // A chunk tombstone that every later snapshot must carry.
+        a.submit(Command::ReplaceChunk { chunk: unknown_chunk() }).unwrap();
+        a.submit(Command::DeleteChunk { id: ChunkId::new(0, -1).unwrap(), base_revision: 5 })
+            .unwrap();
+        a.submit(observe(TrackTarget::New, 0, 1, 1)).unwrap();
+        let live_chunk = ChunkId::new(-1, 0).unwrap();
+        for (delta, x, resurface) in steps {
+            let tick = a.store().tick() + delta;
+            advance(&mut a, tick);
+            a.submit(observe(TrackTarget::Existing(id("trk:2")), tick, x, 1)).unwrap();
+            if resurface {
+                let mut cells = vec![Cell::unknown(); CELL_COUNT];
+                cells[usize::try_from(x + 99).unwrap()] =
+                    Cell::observed(i32::try_from(x).unwrap() * 10, 5_000).unwrap();
+                let chunk = SurfaceChunk::from_cells(live_chunk, SCENE_FRAME, &cells).unwrap();
+                a.submit(Command::ReplaceChunk { chunk }).unwrap();
+            }
+        }
+        let live = a.store().canonical_bytes();
+        for n in [target.min(a.journal().len()), 512, 257, 256, 255, 0, a.journal().len()] {
+            let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            prop_assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+        }
+        prop_assert_eq!(a.store().canonical_bytes(), live);
+    }
+}
+
+#[test]
+#[ignore = "release-mode seek measurement"]
+fn measure_review_seek() {
+    use std::time::Instant;
+    let mut a = Authority::new(site(), 1, Authority::DEFAULT_JOURNAL_LIMIT);
+    for _ in 0..1000 {
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+    }
+    for tick in 1..=6000 {
+        advance(&mut a, tick);
+        for offset in 0..5 {
+            let track = ((tick - 1) * 5 + offset) % 1000 + 1;
+            a.submit(observe(
+                TrackTarget::Existing(id(&format!("trk:{track}"))),
+                tick,
+                i64::try_from(tick % 100).unwrap(),
+                0,
+            ))
+            .unwrap();
+        }
+    }
+    let mut full = Vec::new();
+    let mut cached = Vec::new();
+    for i in 0..100 {
+        let tick = (i * 37 % 100 + 1) * 60;
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+        full.push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+        cached.push(start.elapsed().as_micros());
+        assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+    }
+    for (method, mut samples) in [("full", full), ("checkpoint", cached)] {
+        samples.sort_unstable();
+        println!(
+            r#"{{"method":"{method}","samples":100,"p50_us":{},"p95_us":{}}}"#,
+            samples[49], samples[94]
+        );
     }
 }

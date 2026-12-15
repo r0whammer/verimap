@@ -51,6 +51,8 @@ export interface Session {
   /** Resolves with whether the core accepted the edit. */
   readonly editMarker: (id: string, baseRevision: U64String, edit: MarkerEdit) => Promise<boolean>;
   readonly deleteAnnotation: (id: string, baseRevision: U64String) => Promise<boolean>;
+  readonly undoTarget: { id: string; revision: U64String; deleted: boolean } | null;
+  readonly undo: () => Promise<string | null>;
   readonly removeEntity: (id: string, baseRevision: U64String) => Promise<boolean>;
   /** The entity's detail in the current view; no notice on failure. */
   readonly inspect: (id: string) => Promise<EntityDetailDto | null>;
@@ -191,10 +193,24 @@ export function useSession(): Session {
     };
   }, [playing, ready, speed, tickMs, enqueue]);
 
+  const [undoTarget, setUndoTarget] = useState<Session['undoTarget']>(null);
   const mutate = useCallback(
     async (request: Request): Promise<CoreAnswer> => {
       const answer = await send(request);
-      if (answer.type === 'scene') setNotice(null);
+      if (answer.type === 'scene') {
+        setNotice(null);
+        const { annotations, removed_annotations, timeline } = answer.update;
+        const id = annotations[0]?.id ?? removed_annotations[0];
+        if (request.type === 'undo_annotation') {
+          setUndoTarget(null);
+        } else if (id !== undefined) {
+          setUndoTarget({
+            id,
+            revision: timeline.sequence,
+            deleted: removed_annotations.length > 0,
+          });
+        }
+      }
       return answer;
     },
     [send],
@@ -253,6 +269,16 @@ export function useSession(): Session {
         'scene',
       [mutate],
     ),
+    undoTarget,
+    undo: useCallback(async () => {
+      if (!undoTarget) return null;
+      const answer = await mutate({
+        type: 'undo_annotation',
+        id: undoTarget.id,
+        base_revision: undoTarget.revision,
+      });
+      return answer.type === 'scene' ? (answer.update.annotations[0]?.id ?? null) : null;
+    }, [mutate, undoTarget]),
     removeEntity: useCallback(
       async (id: string, baseRevision: U64String) =>
         (await mutate({ type: 'remove_entity', id, base_revision: baseRevision })).type === 'scene',

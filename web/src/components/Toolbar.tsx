@@ -7,6 +7,8 @@ export interface ToolbarProps {
   /** Whether scene edits are possible (live view, core ready). */
   editable: boolean;
   placing: boolean;
+  undoLabel: string | null;
+  onUndo: () => void;
   onMode: (mode: ViewMode) => void;
   onHome: () => void;
   onNorthUp: () => void;
@@ -21,6 +23,8 @@ export function Toolbar({
   disabled,
   editable,
   placing,
+  undoLabel,
+  onUndo,
   onMode,
   onHome,
   onNorthUp,
@@ -68,6 +72,14 @@ export function Toolbar({
         title={editable ? 'Add a marker (key M)' : 'Return to live to edit'}
       >
         Add marker
+      </button>
+      <button
+        type="button"
+        disabled={disabled || !editable || placing || !undoLabel}
+        onClick={onUndo}
+        title="Undo the last annotation change"
+      >
+        {undoLabel ?? 'Undo'}
       </button>
     </div>
   );

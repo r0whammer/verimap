@@ -74,7 +74,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `a3d03f97b8b509c1` (event 826) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `4a89f97daf393850` (event 826) |
 
 ### What `just verify` checked
 
@@ -122,8 +122,12 @@ off the local server.
   detection starts a new track. Reversing delivery order can swap IDs.
   This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
-  Review replays from the start of the journal, with no checkpoints yet;
-  its cost grows with journal length and has not been measured.
+  Review seeks from the nearest compatible in-memory checkpoint and
+  applies the remaining journal prefix. See [seek measurements](review-seek.md)
+  for the retention policy and native reference results (entity load
+  only; not rerun with chunk events). Snapshots clone the whole scene,
+  including chunks, during ingestion; their memory and pause cost are
+  unmeasured, including in the browser.
 - **No persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
@@ -132,7 +136,16 @@ off the local server.
   height), then projected to the scene frame. The z = 0 plane is tangent at
   the anchor, so the two differ by up to about 2 mm at the site corners.
   There is no surface picking yet.
-- **No undo.** Removing a track is permanent for that ID, and later
+- **Single-level annotation undo.** In live mode, Undo compensates the last
+  successful annotation change. It appends a revision-checked put or deletion.
+  Undo delete as copy allocates a fresh ID and preserves the original
+  tombstone. The copy is a journaled `AnnotationRestored` event naming the
+  deletion it compensates, and the store keeps the set of restored deletions
+  in its canonical state (event schema 3, canonical encoding v3, protocol
+  0.4), so a session rebuilt by replay cannot restore the same deletion
+  twice. Sensor and clock events leave the undo target intact. See the
+  domain unit and scene tests, the WASM session test, and the browser marker
+  test. Removing a track is permanent for that ID, and later
   detections of the object start a new track (tested in
   `crates/verimap-sim/tests/replay.rs`). Lines, polygons, and surface
   edits are not implemented (M2).

@@ -46,6 +46,13 @@ pub enum Command {
         /// Revision the operator saw.
         base_revision: u64,
     },
+    /// Compensate one annotation revision, leaving all other objects intact.
+    UndoAnnotation {
+        /// Original annotation ID.
+        id: ObjectId,
+        /// Sequence of the edit to compensate.
+        base_revision: u64,
+    },
     /// Place a new marker; the authority allocates its ID.
     AddMarker {
         /// Display label.
@@ -195,12 +202,27 @@ impl From<DomainError> for CommandError {
     }
 }
 
+// Private, session-local cache. SceneStore owns epoch, sequence, tick,
+// site and every record (including tombstones and observation histories).
+// The event schema also versions reducer semantics.
+const CHECKPOINT_SCHEMA: u16 = 1;
+const MAX_CHECKPOINTS: usize = 16;
+
+#[derive(Debug, Clone)]
+struct Checkpoint {
+    schema: u16,
+    reducer: u16,
+    state: SceneStore,
+}
+
 /// The single writer of a session: the store and its committed journal.
 #[derive(Debug, Clone)]
 pub struct Authority {
     store: SceneStore,
     journal: Vec<CommittedEvent>,
     journal_limit: usize,
+    checkpoints: Vec<Checkpoint>,
+    interval: u64,
 }
 
 /// ID namespace of tracks created by the baseline tracker.
@@ -218,6 +240,8 @@ impl Authority {
             store: SceneStore::new(site, epoch),
             journal: Vec::new(),
             journal_limit,
+            checkpoints: Vec::new(),
+            interval: 256,
         }
     }
 
@@ -249,6 +273,64 @@ impl Authority {
         let store = &self.store;
         let tick = store.tick();
         let (tick, provenance, payload) = match command {
+            Command::UndoAnnotation { id, base_revision } => {
+                let slot = store.annotation_slot(&id);
+                // A deletion is compensated by a copy, because a restored
+                // copy cannot change its source tombstone. The store records
+                // each restored deletion, so this holds after replay too.
+                let deletion = match slot {
+                    Slot::Deleted { revision } if revision != base_revision => {
+                        return Err(CommandError::PreconditionFailed {
+                            id,
+                            base_revision,
+                            current: revision,
+                        });
+                    }
+                    Slot::Deleted { .. } if store.is_restored(&id) => {
+                        return Err(CommandError::NothingToChange);
+                    }
+                    Slot::Deleted { revision } => Some(revision),
+                    _ => {
+                        check_base(&id, slot, base_revision)?;
+                        None
+                    }
+                };
+                // Every put or restore contains the complete validated
+                // annotation. Skip the target revision and unrelated events,
+                // including sensors.
+                let previous = self
+                    .journal
+                    .iter()
+                    .rev()
+                    .filter(|event| event.sequence < base_revision)
+                    .find_map(|event| match &event.payload {
+                        EventPayload::AnnotationPut { annotation }
+                        | EventPayload::AnnotationRestored { annotation, .. }
+                            if annotation.id() == &id =>
+                        {
+                            Some(annotation.clone())
+                        }
+                        _ => None,
+                    });
+                // A deleted annotation always has an earlier put, so a
+                // deletion never reaches the last arm.
+                let payload = match (previous, deletion) {
+                    (Some(annotation), Some(deletion)) => {
+                        let fresh =
+                            allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
+                                store.annotation_slot(id)
+                            })?;
+                        EventPayload::AnnotationRestored {
+                            annotation: annotation.with_id(fresh),
+                            from: id,
+                            deletion,
+                        }
+                    }
+                    (Some(annotation), None) => EventPayload::AnnotationPut { annotation },
+                    (None, _) => EventPayload::AnnotationDeleted { id },
+                };
+                (tick, Provenance::Operator, payload)
+            }
             Command::AdvanceClock { to_tick } => (
                 to_tick,
                 Provenance::Clock,
@@ -359,21 +441,49 @@ impl Authority {
         };
         let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
         self.journal.push(event);
+        if sequence.is_multiple_of(self.interval) {
+            self.checkpoints.push(Checkpoint {
+                schema: CHECKPOINT_SCHEMA,
+                reducer: crate::EVENT_SCHEMA_VERSION,
+                state: self.store.clone(),
+            });
+            // Thin evenly across the whole timeline, keeping the newest
+            // snapshot. At capacity the sequence is 16 * interval.
+            if self.checkpoints.len() == MAX_CHECKPOINTS {
+                self.interval *= 2;
+                self.checkpoints
+                    .retain(|c| c.state.last_sequence().is_multiple_of(self.interval));
+            }
+        }
         Ok(changes)
     }
 
-    /// The state after the first `sequence` events of this journal,
-    /// rebuilt by replaying them into an empty store. Never touches the
-    /// live state.
+    fn checkpoint_at(&self, sequence: u64) -> Option<&SceneStore> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .find(|c| {
+                c.state.last_sequence() <= sequence
+                    && c.schema == CHECKPOINT_SCHEMA
+                    && c.reducer == crate::EVENT_SCHEMA_VERSION
+                    && c.state.epoch() == self.store.epoch()
+            })
+            .map(|c| &c.state)
+    }
+
+    /// Rebuild the requested prefix (clamped to the journal end) from
+    /// the nearest compatible snapshot. Never touches live state.
     pub fn replay_to(&self, sequence: u64) -> Result<SceneStore, ApplyError> {
-        let n = usize::try_from(sequence)
+        let store = self
+            .checkpoint_at(sequence)
+            .cloned()
+            .unwrap_or_else(|| SceneStore::new(self.store.site().clone(), self.store.epoch()));
+        // Snapshot sequences are lengths of prefixes of this very Vec.
+        let start = usize::try_from(store.last_sequence()).unwrap_or(0);
+        let end = usize::try_from(sequence)
             .unwrap_or(usize::MAX)
             .min(self.journal.len());
-        replay(
-            self.store.site().clone(),
-            self.store.epoch(),
-            self.journal.get(..n).unwrap_or(&[]),
-        )
+        apply_tail(store, self.journal.get(start..end).unwrap_or_default())
     }
 }
 
@@ -384,7 +494,10 @@ pub fn replay(
     epoch: u32,
     events: &[CommittedEvent],
 ) -> Result<SceneStore, ApplyError> {
-    let mut store = SceneStore::new(site, epoch);
+    apply_tail(SceneStore::new(site, epoch), events)
+}
+
+fn apply_tail(mut store: SceneStore, events: &[CommittedEvent]) -> Result<SceneStore, ApplyError> {
     for event in events {
         store.apply(event)?;
     }
@@ -459,6 +572,77 @@ mod tests {
     }
 
     #[test]
+    fn nearest_compatible_checkpoint_survives_thinning() {
+        let mut a = Authority::new(site(), 7, 9000);
+        for to_tick in 1..=9000 {
+            a.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        assert_eq!(a.interval, 1024);
+        assert!(a.checkpoint_at(1023).is_none());
+        assert_eq!(a.checkpoint_at(2047).unwrap().last_sequence(), 1024);
+        assert_eq!(a.checkpoint_at(2048).unwrap().last_sequence(), 2048);
+        a.checkpoints.last_mut().unwrap().schema += 1;
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        a.checkpoints.last_mut().unwrap().schema = CHECKPOINT_SCHEMA;
+        a.checkpoints.last_mut().unwrap().state = SceneStore::new(site(), 8);
+        assert_eq!(a.checkpoint_at(9000).unwrap().last_sequence(), 7168);
+        for c in &mut a.checkpoints {
+            c.reducer += 1;
+        }
+        assert!(a.checkpoint_at(9000).is_none());
+        assert_eq!(&a.replay_to(u64::MAX).unwrap(), a.store());
+    }
+
+    #[test]
+    fn checkpoints_carry_chunks_and_tombstones_into_seek() {
+        use crate::{CELL_COUNT, Cell, SCENE_FRAME};
+        let chunk = |id, height| {
+            let mut cells = vec![Cell::unknown(); CELL_COUNT];
+            cells[0] = Cell::observed(height, 2_500).unwrap();
+            SurfaceChunk::from_cells(id, SCENE_FRAME, &cells).unwrap()
+        };
+        let gone = ChunkId::new(0, 0).unwrap();
+        let kept = ChunkId::new(-1, -1).unwrap();
+        let mut a = Authority::new(site(), 1, 700);
+        a.submit(Command::ReplaceChunk {
+            chunk: chunk(gone, 1),
+        })
+        .unwrap();
+        a.submit(Command::DeleteChunk {
+            id: gone,
+            base_revision: 1,
+        })
+        .unwrap();
+        for height in 0..698 {
+            let command = if height % 2 == 0 {
+                Command::ReplaceChunk {
+                    chunk: chunk(kept, height),
+                }
+            } else {
+                Command::AdvanceClock {
+                    to_tick: u64::try_from(height).unwrap(),
+                }
+            };
+            a.submit(command).unwrap();
+        }
+        let snapshot = a.checkpoint_at(700).unwrap();
+        assert_eq!(snapshot.last_sequence(), 512);
+        assert!(matches!(snapshot.chunk_slot(&gone), Slot::Deleted { .. }));
+        assert_eq!(snapshot.chunk(&kept).unwrap().0, 511);
+        for n in [0, 1, 2, 255, 256, 257, 511, 512, 513, 700] {
+            let full = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let seek = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            assert_eq!(seek.canonical_bytes(), full.canonical_bytes(), "prefix {n}");
+        }
+        assert_eq!(
+            replay(site(), 1, a.journal()).unwrap().canonical_bytes(),
+            a.store().canonical_bytes()
+        );
+        // Full replay stops at the first event that does not apply.
+        assert!(replay(site(), 2, a.journal()).is_err());
+    }
+
+    #[test]
     fn chunk_edits_preserve_canonical_replay_and_reject_invalid_bases() {
         use crate::{CELL_COUNT, Cell, SCENE_FRAME};
         let mut a = Authority::new(site(), 1, 8);
@@ -503,6 +687,190 @@ mod tests {
         assert_eq!(a.journal().len(), 2);
         assert_eq!(a.replay_to(1).unwrap().canonical_bytes(), live);
         assert_eq!(a.replay_to(2).unwrap().canonical_bytes(), deleted);
+    }
+
+    fn op(n: u32) -> ObjectId {
+        ObjectId::parse("id", &format!("op:{n}")).unwrap()
+    }
+
+    fn at(x_mm: i64) -> ScenePoint {
+        ScenePoint::new(x_mm, 0, 0).unwrap()
+    }
+
+    fn add(a: &mut Authority, label: &str) {
+        a.submit(Command::AddMarker {
+            label: label.into(),
+            position: at(1_000),
+            placement: Placement::GroundPlane,
+        })
+        .unwrap();
+    }
+
+    fn undo(a: &mut Authority, n: u32, base_revision: u64) -> Result<Changes, CommandError> {
+        a.submit(Command::UndoAnnotation {
+            id: op(n),
+            base_revision,
+        })
+    }
+
+    fn sensor_and_clock(a: &mut Authority) {
+        let tick = a.store().tick() + 1;
+        a.submit(Command::AdvanceClock { to_tick: tick }).unwrap();
+        a.submit(Command::ObserveEntity {
+            target: TrackTarget::New,
+            class: EntityClass::Person,
+            fix: TrackFix {
+                acquired_tick: tick,
+                position: at(500),
+                uncertainty: crate::Uncertainty::new(500).unwrap(),
+                confidence: crate::Confidence::new(9_000).unwrap(),
+            },
+            source: ObservationRef {
+                source: crate::SourceId::new("source", "cam").unwrap(),
+                sequence: tick,
+            },
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn undo_checks_the_base_revision_before_compensating() {
+        let mut a = Authority::new(site(), 1, 64);
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::NotFound { id: op(1) })
+        );
+        add(&mut a, "Gate");
+        a.submit(Command::EditMarker {
+            id: op(1),
+            base_revision: 1,
+            label: Some("Moved".into()),
+            position: None,
+        })
+        .unwrap();
+        // A stale base revision changes nothing.
+        let before = a.store().clone();
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::PreconditionFailed {
+                id: op(1),
+                base_revision: 1,
+                current: 2
+            })
+        );
+        assert_eq!(a.store(), &before);
+        assert_eq!(a.journal().len(), 2);
+
+        // Sensor and clock events between the edit and the undo are skipped
+        // when finding the previous value, and survive the undo.
+        sensor_and_clock(&mut a);
+        let track = a.store().entities().next().map(|(r, e)| (r, e.clone()));
+        undo(&mut a, 1, 2).unwrap();
+        let (revision, restored) = a.store().annotation(&op(1)).unwrap();
+        assert_eq!((revision, restored.label()), (5, "Gate"));
+        assert_eq!(
+            a.store().entities().next().map(|(r, e)| (r, e.clone())),
+            track
+        );
+        // Repeating the same undo is stale: the annotation moved on.
+        assert!(matches!(
+            undo(&mut a, 1, 2),
+            Err(CommandError::PreconditionFailed { current: 5, .. })
+        ));
+        // Undoing the undo re-applies the edit, a new compensating put.
+        undo(&mut a, 1, 5).unwrap();
+        assert_eq!(a.store().annotation(&op(1)).unwrap().1.label(), "Moved");
+        assert_eq!(&a.replay_to(6).unwrap(), a.store());
+    }
+
+    #[test]
+    fn undo_of_creation_deletes_and_undo_of_deletion_restores_a_copy_once() {
+        let mut a = Authority::new(site(), 1, 64);
+        add(&mut a, "Gate");
+        undo(&mut a, 1, 1).unwrap();
+        assert!(matches!(
+            a.store().annotation_slot(&op(1)),
+            Slot::Deleted { revision: 2 }
+        ));
+        assert_eq!(
+            undo(&mut a, 1, 1),
+            Err(CommandError::PreconditionFailed {
+                id: op(1),
+                base_revision: 1,
+                current: 2
+            })
+        );
+        sensor_and_clock(&mut a);
+        let changes = undo(&mut a, 1, 2).unwrap();
+        assert_eq!(changes.annotations, [op(2)].into());
+        let copy = a.store().annotation(&op(2)).unwrap().1;
+        assert_eq!((copy.label(), copy.position()), ("Gate", &at(1_000)));
+        assert_eq!(
+            a.journal().last().map(|e| &e.payload),
+            Some(&EventPayload::AnnotationRestored {
+                annotation: copy.clone(),
+                from: op(1),
+                deletion: 2,
+            })
+        );
+        assert!(a.store().is_restored(&op(1)));
+        let len = a.journal().len();
+        assert_eq!(undo(&mut a, 1, 2), Err(CommandError::NothingToChange));
+        assert_eq!(a.journal().len(), len);
+
+        // A copy is an annotation like any other: undoing its edit returns
+        // the copied value, and deleting and restoring it copies it again.
+        a.submit(Command::EditMarker {
+            id: op(2),
+            base_revision: 5,
+            label: Some("Copy".into()),
+            position: None,
+        })
+        .unwrap();
+        undo(&mut a, 2, 6).unwrap();
+        assert_eq!(a.store().annotation(&op(2)).unwrap().1.label(), "Gate");
+        a.submit(Command::DeleteAnnotation {
+            id: op(2),
+            base_revision: 7,
+        })
+        .unwrap();
+        undo(&mut a, 2, 8).unwrap();
+        assert_eq!(a.store().annotation(&op(3)).unwrap().1.label(), "Gate");
+        // Undoing the restore itself deletes the copy.
+        undo(&mut a, 3, 9).unwrap();
+        assert!(a.store().annotation(&op(3)).is_none());
+    }
+
+    #[test]
+    fn a_rebuilt_authority_still_refuses_a_second_restore() {
+        let mut a = Authority::new(site(), 1, 64);
+        add(&mut a, "Gate");
+        a.submit(Command::DeleteAnnotation {
+            id: op(1),
+            base_revision: 1,
+        })
+        .unwrap();
+        undo(&mut a, 1, 2).unwrap();
+        // Rebuild from the committed journal alone, as replay, import, or
+        // recovery would.
+        let mut rebuilt = Authority {
+            store: replay(site(), 1, a.journal()).unwrap(),
+            journal: a.journal().to_vec(),
+            journal_limit: 64,
+            checkpoints: Vec::new(),
+            interval: 256,
+        };
+        assert_eq!(rebuilt.store(), a.store());
+        assert!(rebuilt.store().is_restored(&op(1)));
+        assert_eq!(undo(&mut rebuilt, 1, 2), Err(CommandError::NothingToChange));
+        assert_eq!(rebuilt.journal().len(), 3);
+        // The reducer refuses a duplicate restore event too.
+        let mut again = a.journal()[2].clone();
+        again.sequence = 4;
+        assert_eq!(
+            rebuilt.store.apply(&again),
+            Err(ApplyError::NotRestorable { id: op(1) })
+        );
     }
 
     #[test]
