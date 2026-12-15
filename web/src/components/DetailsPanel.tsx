@@ -24,6 +24,7 @@ const version = (v: ProtocolVersion) => `${v.major}.${v.minor}`;
 
 const CORE_LABEL: Record<CoreStatus['state'], string> = {
   starting: 'Starting…',
+  recovering: 'Recovering…',
   ready: 'Ready',
   incompatible: 'Incompatible — reload needed',
   failed: 'Failed',
@@ -107,8 +108,8 @@ export function DetailsPanel({
               </dd>
               <dt>Journal</dt>
               <dd data-testid="journal">
-                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events (not saved
-                across reloads)
+                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events (saved in
+                this browser)
               </dd>
               <dt>Detections</dt>
               <dd data-testid="ingest-stats">
@@ -167,10 +168,21 @@ export function DetailsPanel({
               {core.state === 'ready' && ` · core ${core.coreBuild}`}
             </dd>
           </dl>
-          {core.state === 'failed' && (
-            <p className="problem" role="alert">
-              {core.reason}
+          {core.state === 'recovering' && (
+            <p className="muted" data-testid="recovery-progress">
+              Replaying and checking the saved session: {core.done} of {core.total} events.
             </p>
+          )}
+          {core.state === 'failed' && (
+            <>
+              <p className="problem" role="alert">
+                {core.reason}
+              </p>
+              <p className="muted">
+                The writer is stopped. New changes are not saved. Reload to open the last committed
+                journal. Dismissing a notice does not resume the session.
+              </p>
+            </>
           )}
           {core.state === 'incompatible' && (
             <p className="problem" role="alert">

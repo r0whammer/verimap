@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { openReady, pressMap, shownTick, watch } from './support.ts';
@@ -225,7 +226,8 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   const before = await hash.innerText();
 
   const canvas = page.locator('.map canvas');
-  await canvas.evaluate((element: MapCanvas) => {
+  await canvas.evaluate((element) => {
+    if (!(element instanceof HTMLCanvasElement)) throw new Error('map is not a canvas');
     const loss = element.getContext('webgl2')?.getExtension('WEBGL_lose_context');
     if (!loss) throw new Error('WEBGL_lose_context unavailable');
     loss.loseContext();
@@ -235,7 +237,12 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   await button(page, 'Restart map').click();
   await expect(problems).toHaveCount(0);
   await expect
-    .poll(() => canvas.evaluate((el: MapCanvas) => el.getContext('webgl2')?.isContextLost()))
+    .poll(() =>
+      canvas.evaluate((el) => {
+        if (!(el instanceof HTMLCanvasElement)) throw new Error('map is not a canvas');
+        return el.getContext('webgl2')?.isContextLost();
+      }),
+    )
     .toBe(false);
 
   // Lists alone would still work even if the new renderer started empty.

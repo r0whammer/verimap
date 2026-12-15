@@ -13,6 +13,8 @@ export interface TimelineProps {
   onSpeed: (speed: Speed) => void;
   onScrub: (tick: U64String) => void;
   onLive: () => void;
+  /** The core is not accepting commands (starting, recovering, or failed). */
+  frozen?: boolean;
 }
 
 /** A tick as a slider position, or null beyond what a slider can hold. */
@@ -34,8 +36,9 @@ export function Timeline({
   onSpeed,
   onScrub,
   onLive,
+  frozen = false,
 }: TimelineProps) {
-  const disabled = timeline === null;
+  const disabled = timeline === null || frozen;
   const reviewing = timeline?.mode === 'review';
   const atLive = timeline !== null && timeline.tick === timeline.live_tick;
   const value = timeline ? sliderValue(timeline.tick) : null;
@@ -81,7 +84,12 @@ export function Timeline({
           {reviewing ? 'Reviewing history' : 'Live'}
         </span>
         {reviewing && (
-          <button type="button" onClick={onLive} title="Return to the live session (L)">
+          <button
+            type="button"
+            disabled={frozen}
+            onClick={onLive}
+            title="Return to the live session (L)"
+          >
             Return to live
           </button>
         )}

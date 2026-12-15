@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod session;
+mod storage;
 
 pub use session::{CORE_BUILD, CoreSession};
 use wasm_bindgen::prelude::wasm_bindgen;
