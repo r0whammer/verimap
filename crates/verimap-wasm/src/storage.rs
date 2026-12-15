@@ -50,6 +50,16 @@ fn record(event: &CommittedEvent) -> Value {
             json!(["put", AnnotationDto::new(annotation, event.sequence)])
         }
         EventPayload::AnnotationDeleted { id } => json!(["delete", id.as_str()]),
+        EventPayload::AnnotationRestored {
+            annotation,
+            from,
+            deletion,
+        } => json!([
+            "restore",
+            AnnotationDto::new(annotation, event.sequence),
+            from.as_str(),
+            deletion.to_string()
+        ]),
         EventPayload::ChunkReplaced { chunk } => {
             json!(["chunk", ChunkDto::new(chunk, event.sequence)])
         }
@@ -83,11 +93,20 @@ mod tests {
         );
         core.handle(r#"{"type":"add_marker","label":"Gate","at":{"position":{"x_m":1,"y_m":2,"z_m":0},"placement":"ground_plane"}}"#);
         core.handle(&json!({"type":"delete_annotation","id":"op:1","base_revision":(batch.len()+2).to_string()}).to_string());
-        assert_eq!(core.journal_len(), batch.len() + 3);
+        core.handle(
+            &json!({"type":"undo_annotation","id":"op:1","base_revision":(batch.len()+3).to_string()})
+                .to_string(),
+        );
+        assert_eq!(core.journal_len(), batch.len() + 4);
         let tail: Vec<Value> = serde_json::from_str(&core.journal_since(batch.len())).unwrap();
         assert_eq!(tail[0][4], json!(["remove", "trk:1"]));
         assert_eq!(tail[1][4][1]["label"], "Gate");
         assert_eq!(tail[2][4], json!(["delete", "op:1"]));
+        assert_eq!(tail[3][4][0], "restore");
+        assert_eq!(tail[3][4][1]["id"], "op:2");
+        assert_eq!(tail[3][4][1]["label"], "Gate");
+        assert_eq!(tail[3][4][2], "op:1");
+        assert_eq!(tail[3][4][3], (batch.len() + 3).to_string());
     }
 
     #[test]
