@@ -149,6 +149,15 @@ pub enum CoreEvent {
         /// The complete initial view.
         scene: SceneUpdateDto,
     },
+    /// Startup progress before `ready`: the worker is replaying and checking
+    /// the saved session. The worker sends it, not `Core::handle`, and it
+    /// answers no request. Each one restarts the UI's handshake deadline.
+    Recovering {
+        /// Committed events replayed and checked so far.
+        done: U64String,
+        /// Committed events in the saved session.
+        total: U64String,
+    },
     /// What the view shows changed (or, for a request that changed nothing,
     /// the unchanged timeline).
     Scene {
@@ -306,6 +315,20 @@ mod tests {
 
     fn code(json: &str) -> Option<ErrorCode> {
         parse_request(json).err().map(|e| e.code)
+    }
+
+    #[test]
+    fn recovery_progress_round_trips_lossless_counts() {
+        let event = CoreEvent::Recovering {
+            done: u64::MAX.into(),
+            total: 200_000.into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"recovering","done":"18446744073709551615","total":"200000"}"#
+        );
+        assert_eq!(serde_json::from_str::<CoreEvent>(&json).unwrap(), event);
     }
 
     #[test]

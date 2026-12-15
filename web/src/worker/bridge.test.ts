@@ -212,6 +212,129 @@ describe('CoreBridge', () => {
     }
   });
 
+  it('keeps waiting while a long recovery reports progress beyond the deadline', async () => {
+    const { worker, bridge, seen } = start();
+    const step = HANDSHAKE_TIMEOUT_MS - 1;
+    const total = 200_000;
+    let done = 0;
+    while (done < total) {
+      vi.advanceTimersByTime(step);
+      worker.reply({ type: 'recovering', done: String(done), total: String(total) });
+      expect(bridge.status).toEqual({
+        state: 'recovering',
+        done: String(done),
+        total: String(total),
+      });
+      done += 50_000;
+    }
+    // Far beyond one deadline in total, yet still alive.
+    expect(4 * step).toBeGreaterThan(3 * HANDSHAKE_TIMEOUT_MS);
+    expect(await bridge.request({ type: 'go_live' })).toMatchObject({
+      code: 'internal',
+      message: 'core is recovering',
+    });
+    expect(worker.sent).toHaveLength(1);
+    vi.advanceTimersByTime(step);
+    worker.reply(ready);
+    expect(bridge.status.state).toBe('ready');
+    expect(seen.map((s) => s.state)).toEqual([
+      'recovering',
+      'recovering',
+      'recovering',
+      'recovering',
+      'ready',
+    ]);
+    vi.advanceTimersByTime(10 * HANDSHAKE_TIMEOUT_MS);
+    expect(bridge.status.state).toBe('ready');
+    expect(worker.terminated).toBe(false);
+  });
+
+  it('fails a recovery that stops making progress', async () => {
+    const { worker, bridge } = start();
+    worker.reply({ type: 'recovering', done: '0', total: '10' });
+    vi.advanceTimersByTime(HANDSHAKE_TIMEOUT_MS - 1);
+    worker.reply({ type: 'recovering', done: '5', total: '10' });
+    vi.advanceTimersByTime(HANDSHAKE_TIMEOUT_MS - 1);
+    expect(bridge.status.state).toBe('recovering');
+    vi.advanceTimersByTime(1);
+    expect(bridge.status).toEqual({
+      state: 'failed',
+      reason: `saved session recovery stalled for ${HANDSHAKE_TIMEOUT_MS / 1000} s`,
+    });
+    expect(worker.terminated).toBe(true);
+    // A late ready from a stalled worker does not revive the session.
+    worker.reply(ready);
+    expect(bridge.status.state).toBe('failed');
+    expect(await bridge.request({ type: 'go_live' })).toMatchObject({ code: 'internal' });
+  });
+
+  it('fails on recovery progress after the handshake', async () => {
+    const { worker, bridge } = start();
+    worker.reply(ready);
+    const pending = bridge.request({ type: 'go_live' });
+    worker.reply({ type: 'recovering', done: '1', total: '1' });
+    expect(bridge.status).toEqual({
+      state: 'failed',
+      reason: 'core sent an unexpected recovering event',
+    });
+    expect(await pending).toMatchObject({ type: 'error', code: 'internal' });
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('stops the writer on an internal error after ready and ignores a later event', async () => {
+    const { worker, bridge } = start();
+    worker.reply(ready);
+    const pending = bridge.request({ type: 'advance', ticks: 1 });
+    const message = 'Session stopped. No new changes acknowledged. QuotaExceededError';
+    worker.reply({ type: 'error', code: 'internal', message });
+    expect(bridge.status).toEqual({ state: 'failed', reason: message });
+    expect(worker.terminated).toBe(true);
+    expect(await pending).toMatchObject({
+      type: 'error',
+      code: 'internal',
+      message,
+    });
+    worker.reply({ type: 'scene', update: { ...emptyScene, replace: false } });
+    worker.onerror?.({ message: 'terminated' } as ErrorEvent);
+    expect(bridge.status).toEqual({ state: 'failed', reason: message });
+    expect(await bridge.request({ type: 'advance', ticks: 1 })).toMatchObject({
+      code: 'internal',
+      message: 'core is failed',
+    });
+    expect(worker.sent.filter((m) => m.type === 'advance')).toHaveLength(1);
+  });
+
+  it('keeps a refused command dismissible while the core stays ready', async () => {
+    const { worker, bridge } = start();
+    worker.reply(ready);
+    const pending = bridge.request({ type: 'advance', ticks: 1 });
+    worker.reply({ type: 'error', code: 'rejected', message: 'outside the site' });
+    expect(await pending).toEqual({
+      type: 'error',
+      code: 'rejected',
+      message: 'outside the site',
+    });
+    expect(bridge.status.state).toBe('ready');
+    expect(worker.terminated).toBe(false);
+  });
+
+  it('fails when the core repeats the handshake after ready', async () => {
+    const { worker, bridge } = start();
+    worker.reply(ready);
+    const pending = bridge.request({ type: 'go_live' });
+    worker.reply({
+      type: 'incompatible',
+      core_protocol: PROTOCOL_VERSION,
+      ui_protocol: PROTOCOL_VERSION,
+    });
+    expect(bridge.status).toEqual({
+      state: 'failed',
+      reason: 'core sent an unexpected incompatible event',
+    });
+    expect(worker.terminated).toBe(true);
+    expect(await pending).toMatchObject({ type: 'error', code: 'internal' });
+  });
+
   it('dispose terminates the worker and silences listeners', () => {
     const { worker, bridge, seen } = start();
     bridge.dispose();

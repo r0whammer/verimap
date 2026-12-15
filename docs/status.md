@@ -136,9 +136,31 @@ off the local server.
   only; not rerun with chunk events). Snapshots clone the whole scene,
   including chunks, during ingestion; their memory and pause cost are
   unmeasured, including in the browser.
-- **No persistence.** The journal lives in memory, and a reload starts a
-  new session (M3). When the journal reaches its bound, ingestion stops
-  with a message.
+- **Local persistence (M3, #14).** One demo session per browser origin
+  lives in IndexedDB (`verimap` v1, `journal` store). Reload or a new
+  worker opens the paused live view. Review position and selection are
+  temporary. Each request's committed events, replay input and head
+  (sequence, byte count, format and scenario) commit together before the
+  worker replies. That holds for every request that commits events,
+  whatever its answer, including surface-chunk events (stored as full
+  32 × 32 chunks). A stale tab must reload before writing again.
+  Recovery regenerates simulator and ingestion state from the inputs and
+  checks every event against the stored batch before returning Ready.
+  Incompatible versions or divergent replay stop startup without resetting data.
+- **History budget.** Stop at 200,000 events or 32 MiB of UTF-8 event and
+  request JSON, whichever comes first. IndexedDB keys, metadata and engine
+  overhead are extra. Quota can run out earlier. A durable write that fails
+  (quota, an aborted transaction, or a stale tab) stops the writer: status
+  becomes Failed, and playback, Step, and edits stay disabled until reload.
+  Dismissing a notice does not resume the session. Free storage, then reload
+  to open the last committed journal. At the history limit use a separate
+  browser profile for a new session, or clear this site's data only if willing to
+  lose the entire existing session. Browser eviction can also erase it.
+  Full recovery is linear in history and has not been measured on a
+  phone. The worker reports progress at least once a second, and the UI
+  shows it; startup fails only if recovery makes no progress for 15 s.
+  Checkpoints accelerate review seeks in memory; they are not stored in
+  IndexedDB yet.
 - **Marker height is assumed.** Markers sit on the ground plane at z = 0.
   A tap is picked on the WGS84 ellipsoid (the anchor is at 0 m ellipsoidal
   height), then projected to the scene frame. The z = 0 plane is tangent at
