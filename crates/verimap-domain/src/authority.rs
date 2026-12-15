@@ -67,6 +67,17 @@ pub enum Command {
         /// New position and placement, if moving.
         position: Option<(ScenePoint, Placement)>,
     },
+    /// Create or replace an operator path on the ground plane.
+    PutPath {
+        /// Existing ID and revision, absent for creation.
+        target: Option<(ObjectId, u64)>,
+        /// Display label.
+        label: String,
+        /// Ordered points.
+        vertices: Vec<ScenePoint>,
+        /// Polygon if true, line otherwise.
+        closed: bool,
+    },
     /// Delete an annotation, if it is unchanged since `base_revision`.
     DeleteAnnotation {
         /// Annotation ID.
@@ -299,6 +310,38 @@ impl Authority {
                     EventPayload::EntityRemoved { id },
                 )
             }
+            Command::PutPath {
+                target,
+                label,
+                vertices,
+                closed,
+            } => {
+                let id = if let Some((id, base)) = target {
+                    check_base(&id, store.annotation_slot(&id), base)?;
+                    id
+                } else {
+                    allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
+                        store.annotation_slot(id)
+                    })?
+                };
+                let annotation = Annotation::path(id, &label, vertices, closed)?;
+                if let Some((_, old)) = store.annotation(annotation.id()) {
+                    if old.is_marker() || old.closed() != closed {
+                        return Err(DomainError::OutOfRange {
+                            field: "annotation kind",
+                        }
+                        .into());
+                    }
+                    if old == &annotation {
+                        return Err(CommandError::NothingToChange);
+                    }
+                }
+                (
+                    tick,
+                    Provenance::Operator,
+                    EventPayload::AnnotationPut { annotation },
+                )
+            }
             Command::AddMarker {
                 label,
                 position,
@@ -327,6 +370,12 @@ impl Authority {
                 let (_, current) = store
                     .annotation(&id)
                     .expect("base revision matched a live annotation");
+                if !current.is_marker() {
+                    return Err(DomainError::OutOfRange {
+                        field: "annotation kind",
+                    }
+                    .into());
+                }
                 let label = label.unwrap_or_else(|| current.label().to_owned());
                 let (position, placement) =
                     position.unwrap_or((*current.position(), current.placement()));
