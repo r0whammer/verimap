@@ -151,8 +151,17 @@ proof-gate-test:
 check-generated: _nix
     scripts/check-generated.sh
 
+# Build the offline operator and developer guide
+docs:
+    mdbook build guide
+
+# Check rendered links and require rustdoc on the kernel and domain public API
+docs-check: docs
+    python3 scripts/check_guide.py
+    RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc --locked --no-deps -p verimap-kernel -p verimap-domain
+
 # All available required checks
-verify: toolchain-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:
