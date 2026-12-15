@@ -118,12 +118,9 @@ impl Detector {
                 if truth.occluder.hides((x, y)) {
                     return None;
                 }
-                let Ok(local) = u32::try_from(index.saturating_add(1)) else {
-                    return None;
-                };
-                let Ok(confidence_bp) = u16::try_from(confidence) else {
-                    return None;
-                };
+                // Demo truth has a handful of objects; confidence is 7000..=9500.
+                let local = (index + 1) as u32;
+                let confidence_bp = confidence as u16;
                 let m = |mm: i64| mm as f64 / 1000.0;
                 let depth = 75.0 - m(dz);
                 let u = 512.0 + calibration.focal_px * m(x + dx) / depth;
@@ -140,6 +137,8 @@ impl Detector {
                     depth_m: (!missed).then_some(depth),
                     calibration,
                 };
+                // Invalid image geometry stays an unresolved report, same as a
+                // depth dropout: never drop the frame from received history.
                 let fix = match image.resolve(pose, None) {
                     Ok(Some(position_m)) => {
                         let sequence = self.next_sequence;
@@ -161,8 +160,7 @@ impl Detector {
                             },
                         })
                     }
-                    Ok(None) => None,
-                    Err(_) => return None,
+                    Ok(None) | Err(_) => None,
                 };
                 Some((
                     tick + delay,
@@ -251,6 +249,30 @@ mod tests {
                 EntityClass::Person,
                 EntityClass::Animal
             ]
+        );
+    }
+
+    #[test]
+    fn an_out_of_frame_projection_stays_unresolved() {
+        let truth = Truth::demo();
+        let mut detector = Detector::demo();
+        detector.dropout_percent = 0;
+        // Noise large enough that the 16×8 px box leaves the 1024² image.
+        detector.horizontal_half_width_mm = 500_000;
+        let mut rng = SplitMix64::new(1);
+        let frames = detector.sense(&truth, 2, &mut rng);
+        assert!(!frames.is_empty());
+        assert!(
+            frames.iter().any(|(_, frame)| frame.fix.is_none()),
+            "at least one projection must miss the image and stay unresolved"
+        );
+        assert_eq!(
+            frames.len(),
+            truth
+                .positions(2)
+                .filter(|(_, p)| !truth.occluder.hides(*p))
+                .count(),
+            "invalid geometry must not drop the delivered frame"
         );
     }
 
