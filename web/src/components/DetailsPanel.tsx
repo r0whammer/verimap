@@ -108,8 +108,8 @@ export function DetailsPanel({
               </dd>
               <dt>Journal</dt>
               <dd data-testid="journal">
-                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events (not saved
-                across reloads)
+                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events (saved in
+                this browser)
               </dd>
               <dt>Detections</dt>
               <dd>
