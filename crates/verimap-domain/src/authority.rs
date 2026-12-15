@@ -74,6 +74,13 @@ pub enum Command {
         /// New position and placement, if moving.
         position: Option<(ScenePoint, Placement)>,
     },
+    /// Create or revise an operator surface correction.
+    PutCorrection {
+        /// Existing ID and revision for replacement.
+        target: Option<(ObjectId, u64)>,
+        /// Selected ground cell and explicitly specified height.
+        at: ScenePoint,
+    },
     /// Create or replace an operator path on the ground plane.
     PutPath {
         /// Existing ID and revision, absent for creation.
@@ -382,6 +389,33 @@ impl Authority {
                     EventPayload::EntityRemoved { id },
                 )
             }
+            Command::PutCorrection { target, at } => {
+                let id = if let Some((id, base)) = target {
+                    check_base(&id, store.annotation_slot(&id), base)?;
+                    id
+                } else {
+                    allocate(OPERATOR_NAMESPACE, store.annotation_record_count(), |id| {
+                        store.annotation_slot(id)
+                    })?
+                };
+                let annotation = Annotation::correction(id, at)?;
+                if let Some((_, old)) = store.annotation(annotation.id()) {
+                    if old.placement() != Placement::OperatorHeight {
+                        return Err(DomainError::OutOfRange {
+                            field: "annotation kind",
+                        }
+                        .into());
+                    }
+                    if old == &annotation {
+                        return Err(CommandError::NothingToChange);
+                    }
+                }
+                (
+                    tick,
+                    Provenance::Operator,
+                    EventPayload::AnnotationPut { annotation },
+                )
+            }
             Command::PutPath {
                 target,
                 label,
@@ -398,7 +432,10 @@ impl Authority {
                 };
                 let annotation = Annotation::path(id, &label, vertices, closed)?;
                 if let Some((_, old)) = store.annotation(annotation.id()) {
-                    if old.is_marker() || old.closed() != closed {
+                    if old.placement() == Placement::OperatorHeight
+                        || old.is_marker()
+                        || old.closed() != closed
+                    {
                         return Err(DomainError::OutOfRange {
                             field: "annotation kind",
                         }

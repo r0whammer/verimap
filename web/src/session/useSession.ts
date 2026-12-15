@@ -48,7 +48,9 @@ export interface Session {
   readonly scrub: (tick: U64String) => void;
   readonly goLive: () => void;
   /** Successful creation or replacement returns the annotation ID. */
-  readonly putPath: (request: Extract<UiRequest, { type: 'put_path' }>) => Promise<string | null>;
+  readonly putGeometry: (
+    request: Extract<UiRequest, { type: 'put_path' | 'put_correction' }>,
+  ) => Promise<string | null>;
   readonly addMarker: (label: string, at: PlacedPointDto) => Promise<string | null>;
   /** Resolves with whether the core accepted the edit. */
   readonly editMarker: (id: string, baseRevision: U64String, edit: MarkerEdit) => Promise<boolean>;
@@ -251,8 +253,8 @@ export function useSession(): Session {
     goLive: useCallback(() => {
       enqueue({ kind: 'live' });
     }, [enqueue]),
-    putPath: useCallback(
-      async (request: Extract<UiRequest, { type: 'put_path' }>) => {
+    putGeometry: useCallback(
+      async (request: Extract<UiRequest, { type: 'put_path' | 'put_correction' }>) => {
         const answer = await mutate(request);
         return answer.type === 'scene' ? (answer.update.annotations[0]?.id ?? null) : null;
       },

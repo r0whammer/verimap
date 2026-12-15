@@ -12,6 +12,7 @@ function html(placing: Placing, busy = false): string {
       busy,
       onPoint: () => undefined,
       onPath: () => undefined,
+      onHeight: () => undefined,
       onLabel: () => undefined,
       onConfirm: () => undefined,
       onCancel: () => undefined,

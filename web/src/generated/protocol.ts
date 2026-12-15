@@ -67,7 +67,7 @@ export type CoreEvent =
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
  * via the `definition` "PlacementDto".
  */
-export type PlacementDto = 'ground_plane';
+export type PlacementDto = 'ground_plane' | 'operator_height';
 /**
  * A u64 as a canonical decimal string (no sign or leading zeros). Never convert it to a JavaScript Number unless it is known to be below 2^53.
  *
@@ -136,6 +136,14 @@ export type UiRequest =
        */
       ticks: number;
       type: 'advance';
+    }
+  | {
+      at: PointMDto;
+      /**
+       * ID and revision when editing.
+       */
+      target?: PathTargetDto | null;
+      type: 'put_correction';
     }
   | {
       /**
@@ -657,19 +665,6 @@ export interface UnresolvedDto {
   source_session: number;
 }
 /**
- * Revision captured when opening the vertex editor.
- *
- * This interface was referenced by `WorkerBridge`'s JSON-Schema
- * via the `definition` "PathTargetDto".
- */
-export interface PathTargetDto {
-  base_revision: U64String;
-  /**
-   * Existing path.
-   */
-  id: string;
-}
-/**
  * A position the UI picked, in scene-frame metres. The core quantizes it
  * to millimetres and validates it against the site.
  *
@@ -691,6 +686,19 @@ export interface PointMDto {
   z_m: number;
 }
 /**
+ * Revision captured when opening the vertex editor.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "PathTargetDto".
+ */
+export interface PathTargetDto {
+  base_revision: U64String;
+  /**
+   * Existing path.
+   */
+  id: string;
+}
+/**
  * A picked position and where its height came from.
  *
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
@@ -702,4 +710,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 4 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 5 };

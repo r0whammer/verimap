@@ -325,7 +325,14 @@ deltas carry the resulting chunks.
 
 Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
 views (#6). The browser test follows camera updates across mode changes
-and a map restart. Phone-path tracking: #63. Simulated LiDAR
+and a map restart.
+
+The live **Correct surface** tool (#8, protocol 0.5) places an operator-entered
+height over a 2 × 2 m patch. Select the correction to revise or delete it.
+Corrections are journaled and recoverable locally. The marker-only demo file
+format rejects histories with corrections, as it does for other polygons.
+
+Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started

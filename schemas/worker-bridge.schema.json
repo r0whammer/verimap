@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 4
+    "minor": 5
   },
   "$defs": {
     "AnnotationDto": {
@@ -714,6 +714,11 @@
           "description": "On the scene's ground plane, z = 0 m: an assumed height.",
           "type": "string",
           "const": "ground_plane"
+        },
+        {
+          "description": "Operator correction at an explicit height above the anchor.",
+          "type": "string",
+          "const": "operator_height"
         }
       ]
     },
@@ -1147,6 +1152,36 @@
           "required": [
             "type",
             "ticks"
+          ]
+        },
+        {
+          "description": "Correct four adjacent cell heights without changing sensor history.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "Ground pick and operator height in metres.",
+              "$ref": "#/$defs/PointMDto"
+            },
+            "target": {
+              "description": "ID and revision when editing.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PathTargetDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "put_correction"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "at"
           ]
         },
         {

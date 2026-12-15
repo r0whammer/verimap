@@ -1027,3 +1027,54 @@ fn measure_review_seek() {
         );
     }
 }
+
+#[test]
+fn corrections_are_atomic_revision_checked_and_independent_of_sensor_updates() {
+    let mut a = authority();
+    let key = ChunkId::new(0, -1).unwrap();
+    a.submit(Command::ReplaceChunk {
+        chunk: unknown_chunk(),
+    })
+    .unwrap();
+    let put = |target, x| Command::PutCorrection {
+        target,
+        at: ScenePoint::new(x, -31999, 500).unwrap(),
+    };
+    // First column is inside, second extends beyond the site.
+    assert_rejected(&mut a, put(None, 99000));
+    assert_eq!(a.store().chunk(&key), Some((1, &unknown_chunk())));
+    a.submit(put(None, 0)).unwrap();
+    let patch = id("op:1");
+    let current = || Some((patch.clone(), 2));
+    assert_rejected(&mut a, put(current(), 99000));
+    assert_rejected(&mut a, put(Some((patch.clone(), 1)), 1000));
+    assert_rejected(&mut a, put(current(), 0));
+    a.submit(Command::ReplaceChunk {
+        chunk: observed_chunk(),
+    })
+    .unwrap();
+    let (revision, value) = a.store().annotation(&patch).unwrap();
+    assert_eq!(revision, 2);
+    assert_eq!(value.placement(), Placement::OperatorHeight);
+    assert_eq!(value.position().y_mm(), -32000);
+    assert_eq!(value.position().z_mm(), 500);
+    assert_eq!(
+        replay(site(), 1, a.journal()).unwrap().state_hash(),
+        a.store().state_hash()
+    );
+    a.submit(put(current(), 1000)).unwrap();
+    assert_rejected(
+        &mut a,
+        Command::DeleteAnnotation {
+            id: patch.clone(),
+            base_revision: 2,
+        },
+    );
+    a.submit(Command::DeleteAnnotation {
+        id: patch.clone(),
+        base_revision: 4,
+    })
+    .unwrap();
+    assert!(a.store().annotation(&patch).is_none());
+    assert_eq!(a.store().chunk(&key), Some((3, &observed_chunk())));
+}
