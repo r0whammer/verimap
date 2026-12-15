@@ -172,9 +172,7 @@ export class CoreBridge {
       (data.type === 'error' && data.code === 'internal')
     ) {
       const reason =
-        data.type === 'error'
-          ? data.message
-          : `core sent an unexpected ${data.type} event`;
+        data.type === 'error' ? data.message : `core sent an unexpected ${data.type} event`;
       this.#fail(reason);
       return;
     }
