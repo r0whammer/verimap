@@ -317,7 +317,12 @@ session or seeded simulation replay.
 
 Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
 views (#6). The browser test supplies a chunk fixture on a worker tick.
-Camera-driven chunk fill (#65) and M2 issues #7–#13 remain. Phone-path tracking: #63. Simulated LiDAR
+The live **Correct surface** tool (#8, protocol 0.5) places an operator-entered
+height over a 2 × 2 m patch. Select the correction to revise or delete it.
+Corrections are journaled and recoverable locally. The marker-only demo file
+format rejects histories with corrections, as it does for other polygons.
+
+Camera-driven chunk fill (#65) and M2 issues #7 and #9–#13 remain. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started

@@ -325,7 +325,8 @@ export function DetailsPanel({
           <p>
             Surface · {scene?.chunks.size ?? 0} chunks. Dots mark unknown cells, hollow squares
             observed empty cells, and solid squares known ground with occupancy. Lighter shades
-            indicate higher surfaces. In 2D only the styled footprint is shown.
+            indicate higher surfaces. Orange squares with a labelled outline mark operator
+            corrections. In 2D only the styled footprint is shown.
           </p>
           <ul className="legend">
             <li>
