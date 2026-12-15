@@ -190,6 +190,15 @@ fn append(body: &mut String, r: Record) -> ResultOf<()> {
     Ok(())
 }
 
+// A journal may end partway through a capture. The record comparison
+// still checks every committed replacement and rejects extra records.
+fn check_capture(result: Result<(), CommandError>) -> ResultOf<()> {
+    match result {
+        Ok(()) | Err(CommandError::JournalFull { .. }) => Ok(()),
+        Err(_) => Err(INVALID),
+    }
+}
+
 fn parse(line: &str) -> ResultOf<Record> {
     if line.len() > MAX_RECORD {
         return Err(LIMIT);
@@ -267,10 +276,8 @@ impl LocalSession {
                     stage.submit(clock).map_err(|_| INVALID)?;
                     // Regenerate the bounded product from the previous pose log.
                     // Each resulting event must match its following Depth record.
-                    match stage.capture_depth(&mut Changes::default()) {
-                        Ok(()) | Err(CommandError::JournalFull { .. }) => {}
-                        Err(_) => return Err(INVALID),
-                    }
+                    let capture = stage.capture_depth(&mut Changes::default());
+                    check_capture(capture)?;
                     // Check each archived detection against the pinned source.
                     // deliver() also restores poses, unresolved frames, RNG,
                     // and the in-flight queue for resume.
@@ -559,6 +566,30 @@ mod tests {
     }
 
     #[test]
+    fn capture_errors_and_altered_depth_records_are_checked() {
+        assert_eq!(
+            check_capture(Err(CommandError::JournalFull { limit: 1 })),
+            Ok(())
+        );
+        assert_eq!(
+            check_capture(Err(CommandError::SequenceExhausted)),
+            Err(INVALID)
+        );
+        let mut s = demo();
+        s.advance(20).ok().unwrap();
+        let export = s.export_demo().unwrap();
+        let (_, body) = export.split_once('\n').unwrap();
+        let altered = body.replacen("Depth\":[10,", "Depth\":[11,", 1);
+        assert_ne!(body, altered);
+        for observations in [false, true] {
+            assert!(matches!(
+                LocalSession::import_demo(&file(&altered), observations),
+                Err(ArchiveError::Invalid)
+            ));
+        }
+    }
+
+    #[test]
     fn surface_chunks_are_refused_without_a_partial_file() {
         use verimap_domain::{CELL_COUNT, Cell, ChunkId, SCENE_FRAME, SurfaceChunk};
         let mut s = demo();
@@ -570,6 +601,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.export_demo(), Err(ArchiveError::SurfaceChunks));
+        let mut foreign = s.authority.journal().last().unwrap().clone();
+        foreign.provenance = Provenance::Observation(ObservationRef {
+            source: SourceId::new("source", "external").unwrap(),
+            sequence: 1,
+        });
+        assert_eq!(record(&foreign), Err(ArchiveError::SurfaceChunks));
         let deleted = Command::DeleteChunk {
             id,
             base_revision: s.authority.store().last_sequence(),

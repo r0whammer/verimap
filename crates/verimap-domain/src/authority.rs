@@ -761,6 +761,20 @@ mod tests {
         let replace = |key| Command::ReplaceChunk {
             chunk: SurfaceChunk::from_cells(key, SCENE_FRAME, &cells).unwrap(),
         };
+        let outside =
+            SurfaceChunk::from_cells(ChunkId::new(2, 0).unwrap(), SCENE_FRAME, &cells).unwrap();
+        assert_eq!(
+            a.submit(Command::ObserveChunk {
+                chunk: outside,
+                source: ObservationRef {
+                    source: crate::SourceId::new("source", "depth").unwrap(),
+                    sequence: 1
+                },
+            }),
+            Err(CommandError::Invalid(DomainError::OutsideSite {
+                field: "chunk"
+            }))
+        );
         let delete = |base_revision| Command::DeleteChunk { id, base_revision };
         assert_eq!(a.submit(delete(1)), Err(CommandError::ChunkNotFound { id }));
         assert_eq!(

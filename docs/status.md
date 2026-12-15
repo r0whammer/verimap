@@ -297,15 +297,14 @@ The fixed camera looks down from 75 m. Its 1024 by 1024 pinhole image uses
 a 320 px focal length and centred principal point. Each visible object in
 `Truth::positions` gets its own camera-local track, a 16 by 8 px box, and
 optional axial depth. The resolver also accepts a known horizontal surface.
-The demo supplies no surface, so depth dropouts stay unresolved. Only
+The entity detector has no fallback surface, so depth dropouts stay unresolved. Only
 resolved reports enter the scene normalizer and tracker. The ingest
 counters count every delivered report: `received` is the sum of accepted,
 duplicate, late, rejected, `unresolved` (image-only reports with no 3D
 fix), and `poses`.
 
-Resolved fixes quantize to the same scene points as the pose-era detector,
-so the committed checkpoint hashes are unchanged. The fixture records
-simulator version 3.
+The v4 checkpoint hashes include authoritative camera surface events.
+Transient preview samples are excluded.
 
 The session retains image-only reports separately from the event journal.
 The journal bound stops the session, which stops that log growing. A

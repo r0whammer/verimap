@@ -48,9 +48,11 @@ impl LocalSession {
                         .map_or([Cell::unknown(); CELL_COUNT], |(_, c)| *c.cells())
                 });
                 let east = usize::try_from((p.x_mm() - id.origin_x_mm()) / 1000)
-                    .map_err(|_| DomainError::OutsideSite { field: "east" })?;
+                    .ok()
+                    .ok_or(DomainError::OutsideSite { field: "east" })?;
                 let north = usize::try_from((p.y_mm() - id.origin_y_mm()) / 1000)
-                    .map_err(|_| DomainError::OutsideSite { field: "north" })?;
+                    .ok()
+                    .ok_or(DomainError::OutsideSite { field: "north" })?;
                 let cell = cells
                     .get_mut(north * CHUNK_EDGE + east)
                     .ok_or(DomainError::OutsideSite { field: "cell" })?;
