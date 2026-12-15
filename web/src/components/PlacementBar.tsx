@@ -136,8 +136,9 @@ export function PlacementBar({
             }}
           />
           <button
+            type="button"
             className="primary"
-            disabled={busy || missed || !label.trim() || vertices.length < (closed ? 3 : 2)}
+            disabled={busy || !label.trim() || vertices.length < (closed ? 3 : 2)}
             onClick={onConfirm}
           >
             Confirm
