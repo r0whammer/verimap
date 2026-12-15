@@ -329,8 +329,9 @@ Dense mode caps points at 484 on desktop and 160 on narrow or coarse-pointer
 devices. Sparse mode caps both at 64. The preview starts off and clears
 during review. These are conservative demo limits, not throughput claims.
 
-Surface rendering (#6) and the rest of
-M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
+Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
+views (#6). The browser test follows camera updates across mode changes
+and a map restart. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started
@@ -338,3 +339,7 @@ M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
 M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
 GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
 `just bench`.
+
+### Debug truth (#9)
+
+The optional debug worker renders the bundled scenario at the displayed tick, including occluded positions. It has no session or journal. The overlay starts off and is never exported.

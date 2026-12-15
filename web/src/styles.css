@@ -644,3 +644,21 @@ ul.problem {
 .map .cesium-widget-credits {
   bottom: env(safe-area-inset-bottom);
 }
+
+.layer-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.map[data-debug]::after {
+  content: 'Debug truth';
+  position: absolute;
+  left: 1rem;
+  top: 40%;
+  background: #201224;
+  color: #ff9bfa;
+  padding: 0.3rem 0.6rem;
+  pointer-events: none;
+}

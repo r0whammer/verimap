@@ -1,6 +1,4 @@
-//! The simulator's hidden ground truth. Nothing outside this crate can read
-//! it: normal processing sees only what the simulated sensors report.
-//! (A debug-truth view for the UI is a later, explicitly separate layer.)
+//! Hidden scene. Only the debug projection leaves the sensor simulator.
 //!
 //! Integer millimetres throughout, so truth is bit-identical on every
 //! platform.
@@ -139,6 +137,30 @@ impl LoopPath {
             d -= len;
         }
         self.corners[0]
+    }
+}
+
+/// Display-only geometry in scene millimetres, without track identifiers.
+pub struct DebugTruth {
+    /// Loop corners for each moving object.
+    pub paths: Vec<[(i64, i64); 4]>,
+    /// Current locations in path order.
+    pub positions: Vec<(i64, i64)>,
+    /// Footprint of the detector occluder.
+    pub building: [(i64, i64); 4],
+}
+
+/// Read the bundled scenario at a display tick without accessing a session.
+pub fn debug_truth(tick: u64) -> DebugTruth {
+    let t = Truth::demo();
+    let (x, u) = t.occluder.x_mm;
+    let (y, v) = t.occluder.y_mm;
+    DebugTruth {
+        paths: std::iter::once(t.vehicle.corners)
+            .chain(t.others.iter().map(|(_, p)| p.corners))
+            .collect(),
+        positions: t.positions(tick).map(|(_, p)| p).collect(),
+        building: [(x, y), (u, y), (u, v), (x, v)],
     }
 }
 

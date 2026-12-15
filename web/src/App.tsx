@@ -26,6 +26,7 @@ export function App() {
   const [pointBudget, setPointBudget] = useState(0);
   const batch = scene?.depthPreview;
   const points = useMemo(() => previewPoints(batch ?? [], pointBudget), [batch, pointBudget]);
+  const [truth, setTruth] = useState(false);
   const [mapKey, setMapKey] = useState(0);
   const [mode, setMode] = useState<ViewMode>('3d');
   const [switching, setSwitching] = useState(false);
@@ -250,6 +251,7 @@ export function App() {
         <MapView
           key={mapKey}
           points={points}
+          truth={truth}
           site={site}
           scene={scene}
           selection={selection}
@@ -343,6 +345,8 @@ export function App() {
         pointBudget={pointBudget}
         pointCount={points.length}
         onPointBudget={setPointBudget}
+        truth={truth}
+        onTruth={setTruth}
         session={session}
         selection={selection}
         selectionDetails={selectionDetails}
