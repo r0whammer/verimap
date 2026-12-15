@@ -315,8 +315,9 @@ that association, or one whose class no longer matches, stays unassigned.
 Review filters by delivery tick. Raw image history requires the running
 session or seeded simulation replay.
 
-Camera-driven chunk fill (#65), surface rendering (#6–#7), and the rest of
-M2 (#8–#13) are the next work. Phone-path tracking: #63. Simulated LiDAR
+Cesium draws authoritative 32 × 32 surface chunks as local meshes in both
+views (#6). The browser test supplies a chunk fixture on a worker tick.
+Camera-driven chunk fill (#65) and M2 issues #7–#13 remain. Phone-path tracking: #63. Simulated LiDAR
 (#4) is **deferred** (P3 / backlog) per ADR 0002—not required for M2.
 
 ## Not started

@@ -86,7 +86,7 @@ export function MapView({
       m.fitSite();
       shownSite.current = site;
     }
-    if (scene) m.sync(scene.entities, scene.annotations);
+    if (scene) m.sync(scene.entities, scene.annotations, scene.chunks);
   }, [site, scene]);
 
   useEffect(() => {
