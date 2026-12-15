@@ -1,7 +1,9 @@
 {
   "$comment": "Coverage scope, read by scripts/coverage_gate.py and web/vite.config.ts. Every exclusion and allowlist entry needs a reason. A PR that adds an entry or narrows a filter fails the coverage-scope check until a reviewer adds the coverage-scope-approved label. See docs/coverage.md.",
   "rust": {
-    "production": ["crates/*/src/**/*.rs"],
+    "production": [
+      "crates/*/src/**/*.rs"
+    ],
     "production_exclude": [],
     "test_module_marker": "#[cfg(test)]",
     "exclude": [],
@@ -35,12 +37,28 @@
         "path": "crates/verimap-wasm/src/session.rs",
         "line": 98,
         "reason": "live session is assigned on the line above, so this fallback never runs"
+      },
+      {
+        "path": "crates/verimap-sim/src/sensor.rs",
+        "line": 124,
+        "reason": "demo truth enumerates a handful of objects; index+1 always fits u32"
+      },
+      {
+        "path": "crates/verimap-sim/src/sensor.rs",
+        "line": 127,
+        "reason": "detector confidence is 7000..=9500; u16::try_from never fails"
       }
     ]
   },
   "web": {
-    "production": ["web/src/**/*.ts", "web/src/**/*.tsx"],
-    "production_exclude": ["web/src/**/*.test.ts", "web/src/**/*.d.ts"],
+    "production": [
+      "web/src/**/*.ts",
+      "web/src/**/*.tsx"
+    ],
+    "production_exclude": [
+      "web/src/**/*.test.ts",
+      "web/src/**/*.d.ts"
+    ],
     "unit": [
       "web/src/format.ts",
       "web/src/scene/model.ts",
