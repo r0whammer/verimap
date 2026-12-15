@@ -40,8 +40,8 @@ of features. [`docs/verification.md`](docs/verification.md) lists exactly
 what has been proved and what each proof assumes.
 
 <p>
-  <img src="docs/images/demo-desktop.png" width="620" alt="VeriMap in a desktop browser: a 3D view of the synthetic site with a selected vehicle track, an operator marker labelled Gate A, and the playback timeline; the sidebar shows the track's status, confidence, position, 1σ uncertainty, source, and observation history.">
-  <img src="docs/images/demo-phone.png" width="190" alt="VeriMap at phone size: the same 3D scene above the playback timeline, with the track details in a bottom sheet.">
+  <img src="guide/src/images/demo-desktop.png" width="620" alt="VeriMap in a desktop browser: a 3D view of the synthetic site with a selected vehicle track, an operator marker labelled Gate A, and the playback timeline; the sidebar shows the track's status, confidence, position, 1σ uncertainty, source, and observation history.">
+  <img src="guide/src/images/demo-phone.png" width="190" alt="VeriMap at phone size: the same 3D scene above the playback timeline, with the track details in a bottom sheet.">
 </p>
 
 The bundled synthetic site after about 30 s of simulated scene time. The
@@ -50,6 +50,13 @@ provenance, and observation history, with an operator marker beside it.
 All data is simulated. Both images come from the production build in
 headless Chromium with software WebGL. The phone image uses Chromium's
 Pixel 7 emulation, not a real device.
+
+## Operator and developer guide
+
+Follow the [guided demo](guide/src/start.md) or browse the [chapters](guide/src/SUMMARY.md).
+Inside the Nix shell, run `just docs` and open `target/guide/index.html`.
+Run `just docs-check` for the same local link, image and public API
+documentation checks as CI. See [Contribute](guide/src/contribute.md) for scope.
 
 ## Requirements
 

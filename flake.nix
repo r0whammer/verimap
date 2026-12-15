@@ -95,6 +95,7 @@
               pkgs.elan
               pkgs.git
               pkgs.just
+              pkgs.mdbook
               pkgs.watchexec
               pkgs.jq
               # scripts/coverage_gate.py (standard library only).

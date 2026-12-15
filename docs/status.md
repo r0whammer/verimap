@@ -7,6 +7,14 @@ issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
 
+## Documentation
+
+The [operator and developer guide](../guide/src/index.md) includes a
+simulated session walkthrough. `just docs-check` builds it, checks local
+links and assets, and requires rustdoc on public workspace library APIs.
+The [code reference](../guide/src/reference.md) links to generated private
+and public items. The [roadmap](../guide/src/roadmap.md) summarizes milestones.
+
 ## M0 — Foundation (done; CI passing)
 
 | Item | Status | Evidence |
