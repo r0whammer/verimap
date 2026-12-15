@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { openReady, pressMap, shownTick, watch } from './support.ts';
+import { watchSurface } from './surfaceProbe.ts';
 
 interface Checkpoint {
   tick: number;
@@ -227,11 +228,12 @@ for (const kind of ['line', 'polygon']) {
   });
 }
 
-test('Restart map restores pickable tracks and markers after WebGL context loss', async ({
+test('Restart map restores tracks, markers and surface chunks after WebGL context loss', async ({
   page,
 }, info) => {
   test.slow(); // Two Cesium startups with software rendering.
   const seen = await watch(page);
+  await watchSurface(page);
   await openReady(page);
   await playUntil(page, 40, true);
   await expectSeparated(page);
@@ -249,11 +251,16 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
   const before = await hash.innerText();
 
   const canvas = page.locator('.map canvas');
-  await canvas.evaluate((element) => {
+  await expect(canvas).toHaveAttribute('data-surface', /[0-9]+/);
+  const chunks = await canvas.evaluate((element) => {
     if (!(element instanceof HTMLCanvasElement)) throw new Error('map is not a canvas');
+    const draws = element.dataset['surface'];
+    if (!draws) throw new Error('No surface chunks drawn before context loss');
+    delete element.dataset['surface'];
     const loss = element.getContext('webgl2')?.getExtension('WEBGL_lose_context');
     if (!loss) throw new Error('WEBGL_lose_context unavailable');
     loss.loseContext();
+    return draws;
   });
   const problems = page.getByRole('alert', { name: 'Renderer problems' });
   await expect(problems).toContainText('WebGL context was lost');
@@ -267,6 +274,8 @@ test('Restart map restores pickable tracks and markers after WebGL context loss'
       }),
     )
     .toBe(false);
+
+  await expect(canvas).toHaveAttribute('data-surface', chunks);
 
   // Lists alone would still work even if the new renderer started empty.
   for (const [item, expected] of [

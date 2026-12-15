@@ -197,7 +197,10 @@ off the local server.
   for history on every revision of the selected track, about 10 requests/s
   at 10×. Neither has been profiled.
 - **WebGL context loss** is reported, and *Restart map* rebuilds the map
-  from the session. No test simulates a context loss yet.
+  from the session. Playwright forces loss with `WEBGL_lose_context`,
+  checks track and marker picking and surface draw counts after restart,
+  and recomputes the session hash. Recovery remains manual so the operator
+  controls when to retry after a renderer failure.
 - The M0 limitations above still apply: no real devices, no offline cache,
   and no performance measurements.
 
