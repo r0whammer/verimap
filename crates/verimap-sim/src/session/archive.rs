@@ -35,11 +35,14 @@ pub enum ArchiveError {
     SurfaceChunks,
     /// The journal holds a line or polygon. Demo files store one point.
     PathAnnotations,
+    /// Demo files regenerate clean inputs and cannot encode injected faults.
+    InjectedFaults,
 }
 
 impl core::fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
+            Self::InjectedFaults => "Demo session files cannot hold injected sensor faults",
             Self::Invalid => "Invalid or incomplete demo session",
             Self::Limit => "Session exceeds the file, journal or object limit",
             Self::Manifest => "Unsupported session manifest or integrity check failed",
@@ -218,6 +221,9 @@ impl LocalSession {
     /// Exports the complete live demo. Regenerate even late deliveries
     /// from the pinned deterministic source, independently of track decisions.
     pub fn export_demo(&self) -> ResultOf<String> {
+        if self.fault_counts() != (0, 0) {
+            return Err(ArchiveError::InjectedFaults);
+        }
         if self.seed != DEMO_SEED {
             return Err(INVALID);
         }
@@ -325,7 +331,7 @@ impl LocalSession {
                                     stage.stats.received += 1;
                                     stage.stats.unresolved += 1;
                                     let entity = stage.bound_entity(&frame.image);
-                                    stage.unresolved.push(Unresolved {
+                                    stage.retain_image(Unresolved {
                                         acquired_tick: frame.acquired_tick,
                                         received_tick: stage.sim.tick(),
                                         image: frame.image,

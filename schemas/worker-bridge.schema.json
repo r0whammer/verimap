@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 7
+    "minor": 8
   },
   "$defs": {
     "AnnotationDto": {
@@ -528,6 +528,51 @@
         }
       ]
     },
+    "FaultDto": {
+      "description": "Fault applied to one simulated source during a live advance.",
+      "oneOf": [
+        {
+          "description": "Normal delivery.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Repeat selected reports.",
+          "type": "string",
+          "const": "duplicate"
+        },
+        {
+          "description": "Let later reports overtake selected reports.",
+          "type": "string",
+          "const": "reorder"
+        },
+        {
+          "description": "Delay every report.",
+          "type": "string",
+          "const": "delay"
+        },
+        {
+          "description": "Drop selected reports.",
+          "type": "string",
+          "const": "missing"
+        },
+        {
+          "description": "Corrupt selected source IDs.",
+          "type": "string",
+          "const": "malformed"
+        },
+        {
+          "description": "Release reports in batches.",
+          "type": "string",
+          "const": "burst"
+        },
+        {
+          "description": "Use an unknown measurement frame.",
+          "type": "string",
+          "const": "missing_transform"
+        }
+      ]
+    },
     "FixDto": {
       "description": "One past fix in a track's history.",
       "type": "object",
@@ -633,6 +678,10 @@
           "description": "Committed as track events.",
           "$ref": "#/$defs/U64String"
         },
+        "camera_faults": {
+          "description": "Camera fix envelopes affected by fault injection.",
+          "$ref": "#/$defs/U64String"
+        },
         "detector_health": {
           "description": "Live camera detector.",
           "$ref": "#/$defs/SourceHealthDto"
@@ -641,8 +690,21 @@
           "description": "Duplicates of accepted observations.",
           "$ref": "#/$defs/U64String"
         },
+        "freshness_ticks": {
+          "description": "Age in live scene ticks of the freshest retained track, if any.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "late": {
           "description": "Older than the matched track's latest fix; not applied.",
+          "$ref": "#/$defs/U64String"
+        },
+        "pose_faults": {
+          "description": "Pose envelopes affected by fault injection.",
           "$ref": "#/$defs/U64String"
         },
         "pose_health": {
@@ -652,6 +714,42 @@
         "poses": {
           "description": "Accepted platform poses. They are not scene events.",
           "$ref": "#/$defs/U64String"
+        },
+        "queue_backpressure": {
+          "description": "Input overflows and normalization stalls, saturating.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queue_dropped": {
+          "description": "Source deliveries discarded before ingestion, saturating.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queue_input_limit": {
+          "description": "Maximum source deliveries admitted per tick.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queue_input_peak": {
+          "description": "Largest source batch admitted since starting or restoring.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queue_normalized_limit": {
+          "description": "Maximum batch awaiting ordered application.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queue_normalized_peak": {
+          "description": "Largest batch awaiting ordered application.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         },
         "received": {
           "description": "Delivered by sources. Equals accepted + rejected + duplicates + late\n+ unresolved + poses.",
@@ -668,6 +766,14 @@
       },
       "additionalProperties": false,
       "required": [
+        "camera_faults",
+        "pose_faults",
+        "queue_input_peak",
+        "queue_input_limit",
+        "queue_normalized_peak",
+        "queue_normalized_limit",
+        "queue_dropped",
+        "queue_backpressure",
         "pose_health",
         "detector_health",
         "received",
@@ -1176,6 +1282,16 @@
           "description": "Run the live simulation forward. Live mode only.",
           "type": "object",
           "properties": {
+            "camera_fault": {
+              "description": "Optional camera fix fault. Defaults to off for old durable requests.",
+              "$ref": "#/$defs/FaultDto",
+              "default": "off"
+            },
+            "pose_fault": {
+              "description": "Optional platform pose fault.",
+              "$ref": "#/$defs/FaultDto",
+              "default": "off"
+            },
             "ticks": {
               "description": "Scene ticks to simulate.",
               "type": "integer",

@@ -126,6 +126,21 @@ fn error(code: ErrorCode, message: impl Into<String>) -> CoreEvent {
     }
 }
 
+fn fault(mode: verimap_protocol::bridge::FaultDto) -> verimap_sim::Fault {
+    use verimap_protocol::bridge::FaultDto;
+    use verimap_sim::Fault;
+    match mode {
+        FaultDto::Off => Fault::Off,
+        FaultDto::Duplicate => Fault::Duplicate,
+        FaultDto::Reorder => Fault::Reorder,
+        FaultDto::Delay => Fault::Delay,
+        FaultDto::Missing => Fault::Missing,
+        FaultDto::Malformed => Fault::Malformed,
+        FaultDto::Burst => Fault::Burst,
+        FaultDto::MissingTransform => Fault::MissingTransform,
+    }
+}
+
 fn handle_negotiated(
     live: &mut LocalSession,
     review: &mut Option<Review>,
@@ -135,8 +150,13 @@ fn handle_negotiated(
     match request {
         // Handled before negotiation.
         UiRequest::Hello { .. } => Err(RequestError::new(ErrorCode::Internal, "unexpected hello")),
-        UiRequest::Advance { ticks } => {
+        UiRequest::Advance {
+            ticks,
+            camera_fault,
+            pose_fault,
+        } => {
             require_live(review)?;
+            live.set_faults(fault(camera_fault), fault(pose_fault));
             let previous_depth = live.depth_preview().0;
             let advanced = live.advance(ticks);
             let problem = advanced.stopped.as_ref().map(problem);
@@ -427,7 +447,22 @@ fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
 
 fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
+    let queues = live.queue_stats();
+    let store = live.authority().store();
     IngestStatsDto {
+        queue_input_peak: queues.input_peak,
+        queue_input_limit: LocalSession::INPUT_LIMIT,
+        queue_normalized_peak: queues.normalized_peak,
+        queue_normalized_limit: LocalSession::NORMALIZED_LIMIT,
+        queue_dropped: queues.dropped,
+        queue_backpressure: queues.backpressure,
+        freshness_ticks: store
+            .entities()
+            .map(|(_, entity)| entity.latest().acquired_tick)
+            .max()
+            .map(|tick| u32::try_from(store.tick().saturating_sub(tick)).unwrap_or(u32::MAX)),
+        camera_faults: live.fault_counts().0.into(),
+        pose_faults: live.fault_counts().1.into(),
         pose_health: live.pose_health().into(),
         detector_health: live.detector_health().into(),
         received: s.received.into(),
@@ -558,6 +593,102 @@ mod tests {
             CoreEvent::StateHash { hash, .. } => hash,
             other => panic!("expected a hash, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sustained_bursts_surface_pressure_drops_and_live_track_age() {
+        let mut live = LocalSession::new(DEMO_SEED).unwrap();
+        assert_eq!(stats(&live).freshness_ticks, None);
+        live.set_faults(verimap_sim::Fault::Burst, verimap_sim::Fault::Burst);
+        live.advance(1_200).ok().unwrap();
+        let snapshot = stats(&live);
+        assert_eq!(snapshot.queue_input_peak, snapshot.queue_input_limit);
+        assert_eq!(
+            snapshot.queue_normalized_peak,
+            snapshot.queue_normalized_limit
+        );
+        assert!(snapshot.queue_backpressure > 0);
+        assert!(snapshot.queue_dropped > 0);
+        let age = snapshot.freshness_ticks.unwrap();
+        live.advance(1).ok().unwrap();
+        assert_eq!(stats(&live).freshness_ticks, Some(age + 1));
+    }
+
+    #[test]
+    fn every_wire_fault_maps_to_the_corresponding_source_effect() {
+        use verimap_sim::Fault;
+        for (name, expected) in [
+            ("off", Fault::Off),
+            ("duplicate", Fault::Duplicate),
+            ("reorder", Fault::Reorder),
+            ("delay", Fault::Delay),
+            ("missing", Fault::Missing),
+            ("malformed", Fault::Malformed),
+            ("burst", Fault::Burst),
+            ("missing_transform", Fault::MissingTransform),
+        ] {
+            let request = format!(r#"{{"type":"advance","ticks":1,"camera_fault":"{name}"}}"#);
+            let UiRequest::Advance {
+                camera_fault,
+                pose_fault,
+                ..
+            } = parse_request(&request).unwrap()
+            else {
+                panic!("expected advance");
+            };
+            assert_eq!(fault(camera_fault), expected);
+            assert_eq!(fault(pose_fault), Fault::Off);
+        }
+        assert!(parse_request(r#"{"type":"advance","ticks":1,"pose_fault":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn replay_restores_held_reports_and_import_resets_faults() {
+        let mut original = ready();
+        let mut recovered = ready();
+        let CoreEvent::SessionExport { archive } = original.handle(UiRequest::ExportSession {})
+        else {
+            panic!("expected clean archive");
+        };
+        let hold = r#"{"type":"advance","ticks":19,"camera_fault":"burst","pose_fault":"burst"}"#;
+        let held = update(send(&mut original, hold));
+        assert!(held.stats.camera_faults.0 > 0 && held.stats.pose_faults.0 > 0);
+        assert_eq!(held.stats.accepted.0 + held.stats.poses.0, 0);
+
+        // Worker recovery reapplies the durable JSON, then repeats hello.
+        assert_eq!(update(send(&mut recovered, hold)), held);
+        let hello = hello(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor);
+        assert!(matches!(
+            send(&mut recovered, &hello),
+            CoreEvent::Ready { .. }
+        ));
+        let step = r#"{"type":"advance","ticks":1}"#;
+        let drained = update(send(&mut recovered, step));
+        assert_eq!(drained, update(send(&mut original, step)));
+        assert!(drained.stats.accepted.0 > 0 && drained.stats.poses.0 > 0);
+        assert_eq!(drained.stats.camera_faults, held.stats.camera_faults);
+        assert_eq!(drained.stats.pose_faults, held.stats.pose_faults);
+        assert_eq!(state_hash(&mut recovered), state_hash(&mut original));
+        assert_eq!(
+            error_code(recovered.handle(UiRequest::ExportSession {})),
+            ErrorCode::Rejected
+        );
+
+        update(send(&mut recovered, hold));
+        let reset = update(recovered.handle(UiRequest::ImportSession {
+            archive,
+            observations: true,
+        }));
+        assert_eq!(reset.stats.camera_faults.0 + reset.stats.pose_faults.0, 0);
+        let clean = r#"{"type":"advance","ticks":20}"#;
+        assert_eq!(
+            update(send(&mut recovered, clean)),
+            update(send(&mut ready(), clean))
+        );
+        assert!(matches!(
+            recovered.handle(UiRequest::ExportSession {}),
+            CoreEvent::SessionExport { .. }
+        ));
     }
 
     #[test]

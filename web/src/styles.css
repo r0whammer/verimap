@@ -107,7 +107,8 @@ body {
   border-radius: 8px;
 }
 
-.placement summary {
+.placement summary,
+.panel summary {
   min-height: var(--target);
   cursor: pointer;
   padding: 10px 0;
@@ -253,6 +254,7 @@ input[type='file']::file-selector-button {
 }
 
 input:focus-visible,
+summary:focus-visible,
 select:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 1px;

@@ -316,8 +316,10 @@ if (self.name === 'verimap-debug') {
       });
   };
 } else {
+  let benchMemory: WebAssembly.Memory | undefined;
   let pending = init()
-    .then(() => {
+    .then(({ memory }) => {
+      if (import.meta.env.MODE === 'bench') benchMemory = memory;
       core = new Core();
     })
     .catch((error: unknown) => {
@@ -328,7 +330,14 @@ if (self.name === 'verimap-debug') {
     pending = pending.then(async () => {
       if (!failure) {
         try {
-          self.postMessage(await answer(event.data));
+          const reply = await answer(event.data);
+          if (import.meta.env.MODE === 'bench' && reply.type === 'scene') {
+            Object.assign(reply, {
+              acceptedAt: performance.timeOrigin + performance.now(),
+              wasmBytes: benchMemory?.buffer.byteLength,
+            });
+          }
+          self.postMessage(reply);
           return;
         } catch (error) {
           journal?.db.close();

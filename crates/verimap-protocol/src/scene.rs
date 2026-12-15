@@ -349,6 +349,24 @@ impl From<verimap_domain::SourceHealth> for SourceHealthDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatsDto {
+    /// Camera fix envelopes affected by fault injection.
+    pub camera_faults: U64String,
+    /// Pose envelopes affected by fault injection.
+    pub pose_faults: U64String,
+    /// Largest source batch admitted since starting or restoring.
+    pub queue_input_peak: u32,
+    /// Maximum source deliveries admitted per tick.
+    pub queue_input_limit: u32,
+    /// Largest batch awaiting ordered application.
+    pub queue_normalized_peak: u32,
+    /// Maximum batch awaiting ordered application.
+    pub queue_normalized_limit: u32,
+    /// Source deliveries discarded before ingestion, saturating.
+    pub queue_dropped: u32,
+    /// Input overflows and normalization stalls, saturating.
+    pub queue_backpressure: u32,
+    /// Age in live scene ticks of the freshest retained track, if any.
+    pub freshness_ticks: Option<u32>,
     /// Live platform pose adapter.
     pub pose_health: SourceHealthDto,
     /// Live camera detector.

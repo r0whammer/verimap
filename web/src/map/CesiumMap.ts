@@ -201,6 +201,9 @@ export class CesiumMap {
       showRenderLoopErrors: false,
     });
     const scene = this.#widget.scene;
+    if (import.meta.env.MODE === 'bench') {
+      scene.postRender.addEventListener(() => window.dispatchEvent(new Event('bench-render')));
+    }
     // Imagery loads asynchronously; in request-render mode it must ask for a
     // frame when it arrives, which may be after destroy().
     const renderWhenReady = (layer: ImageryLayer) => {

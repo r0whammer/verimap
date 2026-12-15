@@ -14,6 +14,10 @@ LiDAR is deferred. The first target is a hardware-free proof of concept:
 deterministic simulation and recorded-data replay in the browser, on
 desktops and touchscreen phones.
 
+The [recorded phone replay guide](docs/phone-replay.md) includes a
+synthetic video sidecar, calibrated pose and depth products, and a Rust
+test that shows how successive exposures grow the scene.
+
 - **Rust** holds the domain behavior: validation, update policies, scene
   state, and simulation. The browser runs it as WebAssembly in a Web Worker.
 - **Charon → Aeneas → Lean 4** check selected properties of a small Rust
@@ -132,11 +136,10 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just proof-gate-test` | Negative and positive fixtures for the proof inventory and regression gate | yes |
 | `just check-generated` | Fail on stale, edited, missing, extra, or untracked generated files | yes |
 | `just toolchain-check` | Exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas) | yes |
-| `just bench` | Reference scenario with machine-readable measurements | **not yet** |
+| `just bench` | [Ten-minute Chromium renderer and playback benchmark](docs/benchmarks/README.md) | yes |
 | `just verify` | Every available check above, including coverage, plus `e2e` | yes |
 
-`just verify` does not include `demo-lan` or `bench` until
-those recipes exist.
+`just verify` excludes the hardware-dependent benchmark and the planned LAN demo.
 
 ### Browser rendering
 

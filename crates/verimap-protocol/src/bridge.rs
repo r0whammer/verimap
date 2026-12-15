@@ -56,6 +56,29 @@ pub struct PathTargetDto {
     pub base_revision: U64String,
 }
 
+/// Fault applied to one simulated source during a live advance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultDto {
+    #[default]
+    /// Normal delivery.
+    Off,
+    /// Repeat selected reports.
+    Duplicate,
+    /// Let later reports overtake selected reports.
+    Reorder,
+    /// Delay every report.
+    Delay,
+    /// Drop selected reports.
+    Missing,
+    /// Corrupt selected source IDs.
+    Malformed,
+    /// Release reports in batches.
+    Burst,
+    /// Use an unknown measurement frame.
+    MissingTransform,
+}
+
 /// A request from the UI thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -70,6 +93,12 @@ pub enum UiRequest {
     },
     /// Run the live simulation forward. Live mode only.
     Advance {
+        /// Optional camera fix fault. Defaults to off for old durable requests.
+        #[serde(default)]
+        camera_fault: FaultDto,
+        /// Optional platform pose fault.
+        #[serde(default)]
+        pose_fault: FaultDto,
         /// Scene ticks to simulate.
         #[schemars(range(min = 1, max = 100))]
         ticks: u32,
@@ -315,7 +344,7 @@ pub fn parse_request(json: &str) -> Result<UiRequest, RequestError> {
         .map_err(|e| RequestError::new(ErrorCode::MalformedRequest, e.to_string()))?;
     match &request {
         UiRequest::Hello { ui_build, .. } => validate_build_id("ui_build", ui_build)?,
-        UiRequest::Advance { ticks } | UiRequest::ReviewStep { ticks }
+        UiRequest::Advance { ticks, .. } | UiRequest::ReviewStep { ticks }
             if *ticks == 0 || *ticks > MAX_TICKS_PER_REQUEST =>
         {
             return Err(RequestError::new(

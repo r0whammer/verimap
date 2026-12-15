@@ -1,0 +1,43 @@
+{
+  "format": "phone-v1",
+  "site": "demo-site-alpha",
+  "size_px": [640, 480],
+  "focal_px": 320,
+  "frames": [
+    {
+      "tick": 1,
+      "position_m": [-0.5, 1.5, 4],
+      "xyzw": [1, 0, 0, 0],
+      "sigma_m": 0.25,
+      "detections": [
+        {"class":"vehicle","bounds":[380,220,420,260],"depth_m":4,"confidence_bp":9000}
+      ],
+      "surface": [
+        {"camera_m":[0,0,4],"occupancy_bp":0}
+      ]
+    },
+    {
+      "tick": 2,
+      "position_m": [0.5, 1.5, 4],
+      "xyzw": [1, 0, 0, 0],
+      "sigma_m": 0.25,
+      "detections": [
+        {"class":"vehicle","bounds":[300,220,340,260],"depth_m":4,"confidence_bp":9100},
+        {"class":"obstacle","bounds":[380,140,420,180],"depth_m":2,"confidence_bp":9500},
+        {"class":"person","bounds":[20,50,60,100],"confidence_bp":9000}
+      ],
+      "surface": [
+        {"camera_m":[-1,0,4],"occupancy_bp":0},
+        {"camera_m":[0,0,4],"occupancy_bp":0},
+        {"camera_m":[0.5,-0.5,2],"occupancy_bp":9500}
+      ]
+    },
+    {
+      "tick": 4,
+      "position_m": [1.5, 1.5, 4],
+      "xyzw": [1, 0, 0, 0],
+      "sigma_m": 0.25,
+      "detections": []
+    }
+  ]
+}

@@ -30,11 +30,6 @@
       },
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 96,
-        "reason": "closes the branch taken only when bundled session construction fails"
-      },
-      {
-        "path": "crates/verimap-wasm/src/session.rs",
         "line": 98,
         "reason": "live session is assigned on the line above, so this fallback never runs"
       }

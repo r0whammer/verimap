@@ -12,6 +12,8 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+mod faults;
+pub use faults::Fault;
 mod pose;
 mod rng;
 mod sensor;
@@ -21,8 +23,9 @@ pub use truth::{DebugTruth, debug_truth};
 
 pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
+pub use session::phone;
 pub use session::{
-    ARCHIVE_OBJECT_LIMIT, Advanced, ArchiveError, IngestStats, LocalSession, Unresolved,
+    ARCHIVE_OBJECT_LIMIT, Advanced, ArchiveError, IngestStats, LocalSession, QueueStats, Unresolved,
 };
 use verimap_domain::{
     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,

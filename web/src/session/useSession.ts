@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   EntityDetailDto,
+  FaultDto,
   PlacedPointDto,
   TimelineDto,
   U64String,
@@ -30,7 +31,12 @@ export interface MarkerEdit {
   readonly at?: PlacedPointDto;
 }
 
+type Faults = Record<'camera_fault' | 'pose_fault', FaultDto>;
+const NO_FAULTS: Faults = { camera_fault: 'off', pose_fault: 'off' };
+
 export interface Session {
+  readonly faults: Faults;
+  readonly setFaults: (faults: Faults) => void;
   readonly core: CoreStatus;
   /** What the current view shows (live or reviewed history). */
   readonly scene: SceneSnapshot | null;
@@ -92,6 +98,12 @@ export function useSession(): Session {
   const [notice, setNotice] = useState<string | null>(null);
   const [stateHash, setStateHash] = useState<StateHash | null>(null);
   const [transferring, setTransferring] = useState(false);
+  const [faults, showFaults] = useState(NO_FAULTS);
+  const activeFaults = useRef(NO_FAULTS);
+  const setFaults = (next: Faults) => {
+    activeFaults.current = next;
+    showFaults(next);
+  };
   const transfer = useRef(false);
   const bridge = useRef<CoreBridge | null>(null);
   // The timeline of the latest answer, read when sending the next timeline
@@ -159,7 +171,7 @@ export function useSession(): Session {
         }
         request = { type: 'review_step', ticks: intent.ticks };
       } else {
-        request = { type: 'advance', ticks: intent.ticks };
+        request = { type: 'advance', ticks: intent.ticks, ...activeFaults.current };
       }
       timelineBusy.current = true;
       void send(request).then((answer) => {
@@ -227,6 +239,8 @@ export function useSession(): Session {
   );
 
   return {
+    faults,
+    setFaults,
     core,
     scene,
     playing,
@@ -366,6 +380,7 @@ export function useSession(): Session {
           observations,
         });
         if (answer.type !== 'scene') return false;
+        setFaults(NO_FAULTS);
         setStateHash(null);
         return true;
       } finally {

@@ -12,6 +12,10 @@ export VERIMAP_BUILD_ID := `git describe --always --dirty --abbrev=12 2>/dev/nul
 default:
     @just --list
 
+# Run the instrumented browser workload in an isolated build.
+bench: web-install wasm
+    cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench && node scripts/bench.mjs
+
 # Format Rust, Nix, and web sources in place
 fmt: web-install
     cargo fmt --all

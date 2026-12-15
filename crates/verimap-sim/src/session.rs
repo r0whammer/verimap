@@ -4,8 +4,11 @@
 
 mod archive;
 mod depth;
+pub mod phone;
+mod queues;
 
 pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
+pub use queues::QueueStats;
 
 use verimap_domain::{
     AcceptedObservation, Association, Authority, Changes, Command, CommandError, DomainError,
@@ -35,7 +38,7 @@ pub struct Unresolved {
 /// What happened to the observations this session received.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IngestStats {
-    /// Observations delivered by sources, resolved or not. Equals
+    /// Fully processed observations, resolved or not. Equals
     /// `accepted + rejected + duplicates + late + unresolved + poses`.
     pub received: u64,
     /// Image-only reports without a 3D fix; kept in history, not in state.
@@ -76,10 +79,12 @@ impl Advanced {
 pub struct LocalSession {
     seed: u64,
     sim: Simulator,
+    faults: crate::faults::Injector,
     normalizer: Normalizer,
     tracker: TrackerConfig,
     authority: Authority,
     stats: IngestStats,
+    queues: QueueStats,
     /// Accepted poses, oldest first, capped so a long run stays bounded.
     poses: Vec<PlatformPose>,
     // Latest transient sensor batch. Never part of the authority or journal.
@@ -123,6 +128,7 @@ impl LocalSession {
         Ok(Self {
             seed,
             sim: Simulator::new(seed),
+            faults: crate::faults::Injector::default(),
             normalizer,
             // Two opposite noise samples can differ by up to
             // 2 * sqrt(2) * 2598 mm before accounting for motion.
@@ -132,6 +138,7 @@ impl LocalSession {
             },
             authority: Authority::new(site, Self::EPOCH, journal_limit),
             stats: IngestStats::default(),
+            queues: QueueStats::default(),
             poses: Vec::new(),
             depth_preview: Vec::new(),
             depth_tick: 0,
@@ -157,6 +164,17 @@ impl LocalSession {
         &mut self.authority
     }
 
+    /// Apply one fault per source to future observations. Held items still drain.
+    pub fn set_faults(&mut self, camera: crate::Fault, pose: crate::Fault) {
+        self.faults.camera = camera;
+        self.faults.pose = pose;
+    }
+
+    /// Counts of affected camera fixes and poses since session start.
+    pub fn fault_counts(&self) -> (u64, u64) {
+        (self.faults.camera_count, self.faults.pose_count)
+    }
+
     /// Observation counts so far.
     pub fn stats(&self) -> IngestStats {
         self.stats
@@ -167,7 +185,7 @@ impl LocalSession {
         &self.poses
     }
 
-    /// Image-only reports in delivery order, including unassociated ones.
+    /// Latest 1024 image-only reports in delivery order, including unassociated ones.
     pub fn unresolved(&self) -> &[Unresolved] {
         &self.unresolved
     }
@@ -210,37 +228,14 @@ impl LocalSession {
         if self.authority.journal().len() >= limit {
             return Err(CommandError::JournalFull { limit });
         }
-        let delivered = self.sim.deliver();
+        let delivered = self
+            .faults
+            .inject(self.sim.deliver(), self.sim.tick(), self.seed);
         changes.merge(self.authority.submit(Command::AdvanceClock {
             to_tick: self.sim.tick(),
         })?);
         self.capture_depth(changes)?;
-        for delivery in delivered {
-            match delivery {
-                Delivery::Pose(envelope) => changes.merge(self.ingest(&envelope)?),
-                Delivery::Frame(frame) => {
-                    if let Some(envelope) = frame.fix {
-                        let committed = self.ingest(&envelope)?;
-                        let mut ids = committed.entities.iter();
-                        if let (Some(id), None) = (ids.next(), ids.next()) {
-                            self.remember(frame.image.track.clone(), id.clone());
-                        }
-                        changes.merge(committed);
-                    } else {
-                        self.stats.received += 1;
-                        self.stats.unresolved += 1;
-                        let entity = self.bound_entity(&frame.image);
-                        self.unresolved.push(Unresolved {
-                            acquired_tick: frame.acquired_tick,
-                            received_tick: self.sim.tick(),
-                            image: frame.image,
-                            entity,
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.drain_deliveries(delivered, changes)
     }
 
     fn remember(&mut self, track: CameraTrack, id: ObjectId) {
@@ -270,17 +265,22 @@ impl LocalSession {
         self.authority.submit(command)
     }
 
-    fn ingest(&mut self, envelope: &ObservationEnvelope) -> Result<Changes, CommandError> {
-        self.ingest_bounded(envelope, usize::MAX)
-    }
-
     fn ingest_bounded(
         &mut self,
         envelope: &ObservationEnvelope,
         object_limit: usize,
     ) -> Result<Changes, CommandError> {
+        let result = self.normalizer.normalize(envelope);
+        self.apply_observation(result, object_limit)
+    }
+
+    fn apply_observation(
+        &mut self,
+        result: Result<AcceptedObservation, ObservationError>,
+        object_limit: usize,
+    ) -> Result<Changes, CommandError> {
         self.stats.received += 1;
-        let accepted = match self.normalizer.normalize(envelope) {
+        let accepted = match result {
             Ok(AcceptedObservation::Pose(pose)) => {
                 // A pose is not scene state. Keep a bounded log for inspection.
                 self.stats.poses += 1;
@@ -308,6 +308,7 @@ impl LocalSession {
             Association::New => {
                 let store = self.authority.store();
                 if store.entity_record_count() + store.annotation_record_count() >= object_limit {
+                    self.stats.received -= 1;
                     return Err(CommandError::IdSpaceExhausted);
                 }
                 TrackTarget::New
@@ -330,7 +331,11 @@ impl LocalSession {
                 self.stats.rejected += 1;
                 Ok(Changes::default())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                // A stopped item has no ingestion outcome.
+                self.stats.received -= 1;
+                Err(e)
+            }
         }
     }
 }
@@ -339,6 +344,12 @@ impl LocalSession {
 mod tests {
     use super::*;
     use verimap_domain::{EntityClass, ObservationPayload};
+
+    impl LocalSession {
+        fn ingest(&mut self, envelope: &ObservationEnvelope) -> Result<Changes, CommandError> {
+            self.ingest_bounded(envelope, usize::MAX)
+        }
+    }
 
     fn envelope(sequence: u64, acquired: u64, class: EntityClass) -> ObservationEnvelope {
         ObservationEnvelope {
@@ -357,6 +368,84 @@ mod tests {
                 confidence_bp: 8_000,
             },
         }
+    }
+
+    fn detection_batch(count: u64) -> Vec<Delivery> {
+        let mut sim = Simulator::new(1);
+        let frame = (0..100)
+            .flat_map(|_| sim.deliver())
+            .find_map(|item| match item {
+                Delivery::Frame(frame) if frame.fix.is_some() => Some(frame),
+                _ => None,
+            })
+            .unwrap();
+        (1..=count)
+            .map(|seq| {
+                let mut sample = frame.clone();
+                sample.fix = Some(envelope(seq, 0, EntityClass::Vehicle));
+                Delivery::Frame(sample)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn overflow_keeps_the_prefix_and_drains_in_order_across_stalls() {
+        let mut session = LocalSession::new(1).unwrap();
+        let mut expected = session.clone();
+        for sequence in 1..=u64::from(LocalSession::INPUT_LIMIT) {
+            expected
+                .ingest(&envelope(sequence, 0, EntityClass::Vehicle))
+                .unwrap();
+        }
+        let mut changes = Changes::default();
+        session
+            .drain_deliveries(detection_batch(40), &mut changes)
+            .unwrap();
+        assert_eq!(
+            session.queue_stats(),
+            QueueStats {
+                input_peak: 16,
+                normalized_peak: 4,
+                dropped: 24,
+                backpressure: 4,
+            }
+        );
+        assert_eq!(session.authority.journal(), expected.authority.journal());
+        assert_eq!(session.stats(), expected.stats());
+        assert_eq!(changes.entities.len(), 16);
+        // The first dropped sequence is still admissible.
+        session
+            .ingest(&envelope(17, 0, EntityClass::Vehicle))
+            .unwrap();
+        assert_eq!(session.stats.duplicates, 0);
+        counters_balance(session.stats());
+    }
+
+    #[test]
+    fn authority_stop_preserves_committed_prefix_and_reports_error() {
+        let mut session = LocalSession::with_journal_limit(1, 2).unwrap();
+        let burst = detection_batch(9);
+        let mut changes = Changes::default();
+        assert_eq!(
+            session.drain_deliveries(burst, &mut changes),
+            Err(CommandError::JournalFull { limit: 2 })
+        );
+        assert_eq!(session.authority.journal().len(), 2);
+        assert_eq!(session.stats.accepted, 2);
+        assert_eq!(changes.entities.len(), 2);
+        counters_balance(session.stats());
+    }
+
+    #[test]
+    fn long_clean_run_bounds_retained_image_history_without_queue_loss() {
+        let mut session = LocalSession::new(1).unwrap();
+        session.advance(12_000).ok().unwrap();
+        assert!(session.stats.unresolved > 1024);
+        assert_eq!(session.unresolved().len(), 1024);
+        assert_eq!(session.queue_stats().dropped, 0);
+        assert!(session.queue_stats().input_peak <= LocalSession::INPUT_LIMIT);
+        assert!(session.queue_stats().normalized_peak <= LocalSession::NORMALIZED_LIMIT);
+        counters_balance(session.stats());
     }
 
     fn counters_balance(stats: IngestStats) {
