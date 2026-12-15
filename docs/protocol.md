@@ -113,6 +113,8 @@ it.
   unresolved + poses`. `unresolved` counts image-only camera reports without
   a 3D fix, which appear in history but never change track state. `poses`
   counts accepted platform poses, which are not scene events (0.4).
+  In 0.6, `stats.pose_health` and `stats.detector_health` report live
+  adapter health (healthy, degraded or missing), including during review.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 

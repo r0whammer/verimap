@@ -26,7 +26,33 @@ export function App() {
   const [pointBudget, setPointBudget] = useState(0);
   const batch = scene?.depthPreview;
   const points = useMemo(() => previewPoints(batch ?? [], pointBudget), [batch, pointBudget]);
-  const [truth, setTruth] = useState(false);
+  const [layers, setLayers] = useState({
+    reference: true,
+    surface: true,
+    tracks: true,
+    annotations: true,
+    truth: false,
+    trackClass: 'all',
+    minimum: 0,
+  });
+  // Keep the authoritative snapshot intact for playback, inspection and edits.
+  const visible = useMemo(() => {
+    if (!scene) return null;
+    const entities = layers.tracks
+      ? new Map(
+          [...scene.entities].filter(
+            ([, entity]) =>
+              (layers.trackClass === 'all' || entity.class === layers.trackClass) &&
+              entity.confidence_bp >= layers.minimum * 100,
+          ),
+        )
+      : new Map<string, never>();
+    return {
+      ...scene,
+      entities,
+      annotations: layers.annotations ? scene.annotations : new Map<string, never>(),
+    };
+  }, [layers, scene]);
   const [mapKey, setMapKey] = useState(0);
   const [mode, setMode] = useState<ViewMode>('3d');
   const [switching, setSwitching] = useState(false);
@@ -277,9 +303,11 @@ export function App() {
         <MapView
           key={mapKey}
           points={points}
-          truth={truth}
+          truth={layers.truth}
+          reference={layers.reference}
+          surface={layers.surface}
           site={site}
-          scene={scene}
+          scene={visible}
           selection={selection}
           tool={placing ? 'place' : 'navigate'}
           preview={placing?.kind === 'path' ? placing : (placing?.point ?? null)}
@@ -383,8 +411,9 @@ export function App() {
         pointBudget={pointBudget}
         pointCount={points.length}
         onPointBudget={setPointBudget}
-        truth={truth}
-        onTruth={setTruth}
+        layers={layers}
+        onLayers={setLayers}
+        visible={visible}
         session={session}
         selection={selection}
         selectionDetails={selectionDetails}

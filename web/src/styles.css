@@ -645,6 +645,10 @@ ul.problem {
   bottom: env(safe-area-inset-bottom);
 }
 
+.field input[type='range'] {
+  min-height: 44px;
+  width: 100%;
+}
 .layer-toggle {
   display: flex;
   align-items: center;

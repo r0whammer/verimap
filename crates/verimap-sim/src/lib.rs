@@ -106,6 +106,11 @@ impl Simulator {
         self.tick
     }
 
+    /// Health of the camera detector adapter.
+    pub fn detector_health(&self) -> verimap_domain::SourceHealth {
+        self.detector.health()
+    }
+
     /// Health of the pose adapter.
     pub fn pose_health(&self) -> verimap_domain::SourceHealth {
         self.pose.health()

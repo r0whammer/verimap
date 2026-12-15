@@ -11,6 +11,8 @@ import {
 } from './CesiumMap.ts';
 
 export interface MapViewProps extends MapEvents {
+  reference: boolean;
+  surface: boolean;
   truth: boolean;
   site: SiteDto | null;
   points: SceneSnapshot['depthPreview'];
@@ -28,6 +30,8 @@ export interface MapViewProps extends MapEvents {
  * the props alone, so it always matches the authoritative scene. */
 export function MapView({
   points,
+  reference,
+  surface,
   truth,
   site,
   scene,
@@ -94,6 +98,13 @@ export function MapView({
   useEffect(() => {
     if (site) map.current?.setDepthPreview(points);
   }, [site, points]);
+
+  useEffect(() => {
+    const adapter = map.current;
+    if (!adapter || !site) return;
+    adapter.setReferenceVisible(reference);
+    adapter.setSurfaceVisible(surface);
+  }, [site, reference, surface]);
 
   useEffect(() => {
     map.current?.setSelection(selection);

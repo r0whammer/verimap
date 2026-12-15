@@ -109,6 +109,13 @@ export type ErrorCode =
   | 'rejected'
   | 'internal';
 /**
+ * Live source status, independent of scene review.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "SourceHealthDto".
+ */
+export type SourceHealthDto = 'healthy' | 'degraded' | 'missing';
+/**
  * Whether the view shows the live session or a replayed past state.
  *
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
@@ -474,15 +481,17 @@ export interface ProblemDto {
   message: string;
 }
 /**
- * Observation counts since the session started.
+ * Live adapter health and observation counts since the session started.
  *
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
  * via the `definition` "IngestStatsDto".
  */
 export interface IngestStatsDto {
   accepted: U64String;
+  detector_health: SourceHealthDto;
   duplicates: U64String;
   late: U64String;
+  pose_health: SourceHealthDto;
   poses: U64String;
   received: U64String;
   rejected: U64String;

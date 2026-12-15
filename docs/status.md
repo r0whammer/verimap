@@ -350,3 +350,7 @@ GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
 ### Debug truth (#9)
 
 The optional debug worker renders the bundled scenario at the displayed tick, including occluded positions. It has no session or journal. The overlay starts off and is never exported.
+
+### Layers and live sources (#12)
+
+The details panel filters map objects and list rows together and preserves visibility through mode switches. Live pose and camera health remain live during review. The surface toggle hides and restores the Cesium chunk collection without changing the scene.

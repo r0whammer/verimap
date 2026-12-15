@@ -236,6 +236,16 @@ export class CesiumMap {
     this.#input.setInputAction(this.#onClick, ScreenSpaceEventType.LEFT_CLICK);
   }
 
+  setReferenceVisible(visible: boolean) {
+    const site = this.#site;
+    if (!site) return;
+    site.ground.show = visible;
+    site.lines.show = visible;
+    site.points.show = visible;
+    site.labels.show = visible;
+    this.#widget.scene.requestRender();
+  }
+
   setTruth(frame: DebugFrame | null) {
     const lines = this.#truthLines,
       points = this.#truthPoints;
