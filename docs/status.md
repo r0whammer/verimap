@@ -2,7 +2,10 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-10-25.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
+
+**Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
+deferred. M2 no longer requires a LiDAR-like source to exit.
 
 ## M0 — Foundation (done; CI passing)
 
@@ -53,7 +56,7 @@ console errors or warnings.
 
 ## M1 — Vertical slice (done; CI passing)
 
-One simulated vehicle goes through the whole path: synthetic observation →
+Two vehicles, a person, and an animal go through the whole path: synthetic observation →
 normalization and tracking → command → journal → Rust scene state → Cesium.
 
 | Item | Status | Evidence |
@@ -71,7 +74,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: add, rename, move, delete a marker; placement shows a preview and needs Confirm; height is labelled as the ground plane | done, e2e tested | `PlacementBar.tsx`, `App.tsx` |
 | Review is read-only and leaves the live session unchanged | done, e2e tested | live state hash is equal before and after a review |
-| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `e50a3b2c297ad748` (event 429) |
+| Native/WASM canonical replay equivalence | done for one checkpoint | e2e: the browser's replay to tick 300 gives the native fixture hash `a3d03f97b8b509c1` (event 826) |
 
 ### What `just verify` checked
 
@@ -104,13 +107,27 @@ off the local server.
 
 ### Known limitations (M1)
 
-- **Baseline tracker only.** It uses nearest-neighbour gating by distance,
-  class, and time. Nothing stops two detections in one frame from matching
-  the same track, so crossing objects can merge (a test records this). The
-  demo has one simulated object. Track IDs are not real-world identities.
+- **Baseline tracker only.** The four demo paths meet at (0, -40 m) on
+  tick 120. Noise, missed detections and delivery delays still apply.
+  Process detections greedily in delivery tick then source sequence order.
+  A frame is an acquisition tick. Skip tracks already updated in that frame,
+  even when delivery is split across ticks. Among live same-class tracks
+  within the coast limit, choose the nearest horizontal fix within
+  7.5 m (demo noise allowance) + 1 m per tick of absolute age. Equal distances go to the smallest
+  track ID. A newer winning fix makes the detection late. If no candidate
+  qualifies, start a new track.
+  In the exact two-vehicle crossing test, the first detection at the
+  origin gets `trk:1`, the second gets `trk:2`, and the same tie-break
+  applies as they separate. With one candidate, a second ambiguous
+  detection starts a new track. Reversing delivery order can swap IDs.
+  This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
-  Review replays from the start of the journal, with no checkpoints yet;
-  its cost grows with journal length and has not been measured.
+  Review seeks from the nearest compatible in-memory checkpoint and
+  applies the remaining journal prefix. See [seek measurements](review-seek.md)
+  for the retention policy and native reference results (entity load
+  only; not rerun with chunk events). Snapshots clone the whole scene,
+  including chunks, during ingestion; their memory and pause cost are
+  unmeasured, including in the browser.
 - **Local persistence (M3, #14).** One demo session per browser origin
   lives in IndexedDB (`verimap` v1, `journal` store). Reload or a new
   worker opens the paused live view. Review position and selection are
@@ -131,7 +148,8 @@ off the local server.
   Full recovery is linear in history and has not been measured on a
   phone. The worker reports progress at least once a second, and the UI
   shows it; startup fails only if recovery makes no progress for 15 s.
-  No checkpoint acceleration or external backup is included here.
+  Checkpoints accelerate review seeks in memory; they are not stored in
+  IndexedDB yet.
 - **Marker height is assumed.** Markers sit on the ground plane at z = 0.
   A tap is picked on the WGS84 ellipsoid (the anchor is at 0 m ellipsoidal
   height), then projected to the scene frame. The z = 0 plane is tangent at
@@ -204,8 +222,8 @@ so the branch column was zero; see above.
 
 The misses were display text, a few refusal paths, and the schema/WASM
 entry points. After the added tests, production Rust (library and bin
-sources, not `#[cfg(test)]` modules or `tests/`) is **2114/2120 lines
-(99.72%)**. The six remaining lines are the bundled-site failure returns
+sources, not `#[cfg(test)]` modules or `tests/`) is **2461/2467 lines
+(99.76%)**. The six remaining lines are the bundled-site failure returns
 in the session handshake; they were listed with reasons in
 `scripts/coverage-allowlist.txt` (now `rust.allow` in
 `scripts/coverage-scope.json`), and `just coverage` fails if any other
@@ -233,13 +251,21 @@ strong; that is a reviewer step
 `Spec/` changes are flagged per file, not per definition. The report is in
 the CI job summary, not a PR comment.
 
-## M2 surface chunks
+## M2 — Actual map changes (in progress)
 
-Issue #1 adds chunk replacement and deletion, canonical encoding v2, and
-protocol 0.3. `just chunk-replay` compares native and WASM hashes after
-creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c.
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Geometry: named frames, versioned `T_parent_from_child`, unit-quaternion tolerance | done, tested | `crates/verimap-geometry`; docs/coordinates.md. Outside the proof boundary (f64). Round trip and an independent +90° yaw fixture |
+| Surface chunks: replacement, deletion, canonical encoding v2, protocol 0.3 | done, tested | Issue #1. `just chunk-replay` compares native and WASM hashes after creation, replacement and deletion. See [coordinates](coordinates.md) and proof rows 9a through 9c |
+| Pose source: known platform path with noise, gaps and delivery delay (simulator version 2); pose adapter and detector share a lifecycle interface and observation normalizer; the session retains the latest 128 accepted poses in delivery order | done, tested | Issue #3. Poses leave the scene journal and replay hashes unchanged. Known motion is assumed; no SLAM |
+
+Camera-like detections (#5), camera-driven chunk fill (#65), surface
+rendering (#6–#7), and the rest of M2 (#8–#13) are the next work.
+Phone-path tracking: #63. Simulated LiDAR (#4) is **deferred** (P3 /
+backlog) per ADR 0002—not required for M2.
 
 ## Not started
 
-Remaining M2 map changes, M3 resilient demo, M4 gateway, M5 real data. Unavailable
-recipes: `just demo-lan`, `just test-wasm`, `just bench`.
+M3 resilient demo, M4 gateway, M5 phone/real-data path (recorded video +
+GNSS/IMU, then streaming). Unavailable recipes: `just demo-lan`,
+`just bench`.

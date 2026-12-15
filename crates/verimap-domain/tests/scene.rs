@@ -186,13 +186,23 @@ fn observations_cannot_come_from_the_future_or_overwrite_newer_fixes() {
         CommandError::Rejected(ApplyError::ObservedInFuture { id: id("trk:1") })
     );
     a.submit(observe(TrackTarget::New, 8, 0, 0)).unwrap();
-    // A late fix (acquired 7 < latest 8) is refused; the same tick is fine.
+    // A late fix (acquired 7 < latest 8) is refused; another fix in the same frame is also refused.
     assert_eq!(
         assert_rejected(&mut a, observe(TrackTarget::Existing(id("trk:1")), 7, 1, 1)),
         CommandError::Rejected(ApplyError::LateObservation { id: id("trk:1") })
     );
-    a.submit(observe(TrackTarget::Existing(id("trk:1")), 8, 1, 1))
-        .unwrap();
+    assert_eq!(
+        assert_rejected(&mut a, observe(TrackTarget::Existing(id("trk:1")), 8, 1, 1)),
+        CommandError::Rejected(ApplyError::LateObservation { id: id("trk:1") })
+    );
+    assert_eq!(
+        associate(
+            &TrackerConfig::default(),
+            a.store(),
+            &detection(EntityClass::Vehicle, 8, 1, 1)
+        ),
+        Association::New
+    );
 }
 
 #[test]
@@ -537,6 +547,25 @@ fn tracks_unseen_beyond_the_coast_limit_are_not_candidates() {
 }
 
 #[test]
+fn ambiguous_second_detection_cannot_reuse_a_track_after_delayed_delivery() {
+    let mut a = with_tracks(&[(0, 0)]);
+    let config = TrackerConfig::default();
+    advance(&mut a, 21);
+    let d = detection(EntityClass::Vehicle, 21, 1, 0);
+    assert_eq!(
+        associate(&config, a.store(), &d),
+        Association::Existing(id("trk:1"))
+    );
+    a.submit(observe(TrackTarget::Existing(id("trk:1")), 21, 1, 0))
+        .unwrap();
+    advance(&mut a, 24);
+    let second = detection(EntityClass::Vehicle, 21, -1, 0);
+    assert_eq!(associate(&config, a.store(), &second), Association::New);
+    a.submit(observe(TrackTarget::New, 21, -1, 0)).unwrap();
+    assert_eq!(a.store().entities().count(), 2);
+}
+
+#[test]
 fn crossing_tracks_follow_the_documented_rule() {
     // Two vehicles approach each other along x and cross at the origin.
     // Nearest-neighbour association is deterministic but can swap IDs at
@@ -548,7 +577,7 @@ fn crossing_tracks_follow_the_documented_rule() {
     for (step, x) in [(21_u64, -5_i64), (22, 0), (23, 5)] {
         advance(&mut a, step);
         let mut ids = Vec::new();
-        for x in [x, -x] {
+        for (offset, x) in [(0, x), (1, -x)] {
             let d = detection(EntityClass::Vehicle, step, x, 0);
             let Association::Existing(track) = associate(&config, a.store(), &d) else {
                 panic!("detections stay inside the gate");
@@ -557,7 +586,7 @@ fn crossing_tracks_follow_the_documented_rule() {
                 target: TrackTarget::Existing(track.clone()),
                 class: d.class,
                 fix: d.fix,
-                source: source(step * 2 + u64::from(x > 0)),
+                source: source(step * 2 + offset),
             })
             .unwrap();
             ids.push(track);
@@ -565,12 +594,10 @@ fn crossing_tracks_follow_the_documented_rule() {
         assigned.push(ids);
     }
     assert_eq!(assigned[0], [id("trk:1"), id("trk:2")]);
-    // At the crossing both detections are at x = 0. The first goes to
-    // trk:1 by the ID tie-break; the second also goes to trk:1, which now
-    // sits at x = 0. The baseline has no one-detection-per-track constraint
-    // within a frame, so trk:2 receives nothing and coasts.
-    assert_eq!(assigned[1], [id("trk:1"), id("trk:1")]);
-    assert_eq!(assigned[2].len(), 2);
+    // Both at the origin, then equidistant on departure. First gets
+    // the smaller ID and the second must use the remaining track.
+    assert_eq!(assigned[1], assigned[0]);
+    assert_eq!(assigned[2], assigned[0]);
 }
 
 fn unknown_chunk() -> SurfaceChunk {
@@ -807,5 +834,89 @@ proptest! {
             prop_assert_eq!(store.last_sequence(), revision);
             prop_assert_eq!(&replay(site(), 1, &accepted).unwrap(), &store);
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn checkpoint_prefix_matches_full_replay(
+        steps in prop::collection::vec((1u64..10, -99i64..100, any::<bool>()), 260..500),
+        target in 0usize..1000,
+    ) {
+        let mut a = authority();
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+        a.submit(Command::RemoveEntity { id: id("trk:1"), base_revision: 1 }).unwrap();
+        let marker = add_marker(&mut a, "deleted");
+        a.submit(Command::DeleteAnnotation { id: marker, base_revision: 3 }).unwrap();
+        // A chunk tombstone that every later snapshot must carry.
+        a.submit(Command::ReplaceChunk { chunk: unknown_chunk() }).unwrap();
+        a.submit(Command::DeleteChunk { id: ChunkId::new(0, -1).unwrap(), base_revision: 5 })
+            .unwrap();
+        a.submit(observe(TrackTarget::New, 0, 1, 1)).unwrap();
+        let live_chunk = ChunkId::new(-1, 0).unwrap();
+        for (delta, x, resurface) in steps {
+            let tick = a.store().tick() + delta;
+            advance(&mut a, tick);
+            a.submit(observe(TrackTarget::Existing(id("trk:2")), tick, x, 1)).unwrap();
+            if resurface {
+                let mut cells = vec![Cell::unknown(); CELL_COUNT];
+                cells[usize::try_from(x + 99).unwrap()] =
+                    Cell::observed(i32::try_from(x).unwrap() * 10, 5_000).unwrap();
+                let chunk = SurfaceChunk::from_cells(live_chunk, SCENE_FRAME, &cells).unwrap();
+                a.submit(Command::ReplaceChunk { chunk }).unwrap();
+            }
+        }
+        let live = a.store().canonical_bytes();
+        for n in [target.min(a.journal().len()), 512, 257, 256, 255, 0, a.journal().len()] {
+            let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+            let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+            prop_assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+        }
+        prop_assert_eq!(a.store().canonical_bytes(), live);
+    }
+}
+
+#[test]
+#[ignore = "release-mode seek measurement"]
+fn measure_review_seek() {
+    use std::time::Instant;
+    let mut a = Authority::new(site(), 1, Authority::DEFAULT_JOURNAL_LIMIT);
+    for _ in 0..1000 {
+        a.submit(observe(TrackTarget::New, 0, 0, 0)).unwrap();
+    }
+    for tick in 1..=6000 {
+        advance(&mut a, tick);
+        for offset in 0..5 {
+            let track = ((tick - 1) * 5 + offset) % 1000 + 1;
+            a.submit(observe(
+                TrackTarget::Existing(id(&format!("trk:{track}"))),
+                tick,
+                i64::try_from(tick % 100).unwrap(),
+                0,
+            ))
+            .unwrap();
+        }
+    }
+    let mut full = Vec::new();
+    let mut cached = Vec::new();
+    for i in 0..100 {
+        let tick = (i * 37 % 100 + 1) * 60;
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let expected = replay(site(), 1, &a.journal()[..n]).unwrap();
+        full.push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let n = a.journal().partition_point(|e| e.tick <= tick);
+        let actual = a.replay_to(u64::try_from(n).unwrap()).unwrap();
+        cached.push(start.elapsed().as_micros());
+        assert_eq!(actual.canonical_bytes(), expected.canonical_bytes());
+    }
+    for (method, mut samples) in [("full", full), ("checkpoint", cached)] {
+        samples.sort_unstable();
+        println!(
+            r#"{{"method":"{method}","samples":100,"p50_us":{},"p95_us":{}}}"#,
+            samples[49], samples[94]
+        );
     }
 }

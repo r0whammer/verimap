@@ -11,24 +11,29 @@
 
 #![forbid(unsafe_code)]
 
+mod pose;
 mod rng;
 mod sensor;
 mod session;
 mod truth;
 
+pub use pose::{POSE_SOURCE_ID, PoseEffects};
 pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
 pub use session::{Advanced, IngestStats, LocalSession};
 use verimap_domain::{
-    DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SiteFrame, SiteId,
+    DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,
 };
 
 /// Version of the bundled synthetic scene definitions. Bump it whenever a
 /// scene changes, so recorded sessions can tell which scene they used.
-pub const SCENE_VERSION: u32 = 2;
+pub const SCENE_VERSION: u32 = 3;
 
 /// Version of the simulator's behavior (sensors, noise, delivery). Bump it
 /// whenever the same seed would produce different observations.
-pub const SIMULATOR_VERSION: u32 = 1;
+///
+/// 2: a pose source reports the known platform path. Pose samples are not
+/// journaled as scene state, so committed-event hashes are unchanged.
+pub const SIMULATOR_VERSION: u32 = 2;
 
 /// Seed of the demo session the web client starts.
 pub const DEMO_SEED: u64 = 1;
@@ -56,6 +61,7 @@ pub struct Simulator {
     rng: rng::SplitMix64,
     truth: truth::Truth,
     detector: sensor::Detector,
+    pose: pose::PoseSource,
     /// Observations taken but not yet delivered, with delivery ticks.
     in_flight: Vec<(u64, ObservationEnvelope)>,
 }
@@ -63,11 +69,17 @@ pub struct Simulator {
 impl Simulator {
     /// The demo scenario at tick 0.
     pub fn new(seed: u64) -> Self {
+        Self::with_pose_effects(seed, PoseEffects::DEMO)
+    }
+
+    /// Run the same scenario with independently selectable pose effects.
+    pub fn with_pose_effects(seed: u64, effects: PoseEffects) -> Self {
         Self {
             tick: 0,
             rng: rng::SplitMix64::new(seed),
             truth: truth::Truth::demo(),
             detector: sensor::Detector::demo(),
+            pose: pose::PoseSource::new(seed, effects),
             in_flight: Vec::new(),
         }
     }
@@ -77,12 +89,19 @@ impl Simulator {
         self.tick
     }
 
+    /// Health of the pose adapter.
+    pub fn pose_health(&self) -> verimap_domain::SourceHealth {
+        self.pose.health()
+    }
+
     /// Advances one tick and returns the observations delivered at the new
-    /// tick, in (delivery tick, source sequence) order. Delivery order can
+    /// tick, in (delivery tick, source ID, source sequence) order. Delivery order can
     /// differ from acquisition order.
     pub fn step(&mut self) -> Vec<ObservationEnvelope> {
         self.tick += 1;
-        if let Some(taken) = self.detector.sense(&self.truth, self.tick, &mut self.rng) {
+        self.in_flight
+            .extend(self.detector.sense(&self.truth, self.tick, &mut self.rng));
+        if let Some(taken) = self.pose.acquire(&self.truth, self.tick) {
             self.in_flight.push(taken);
         }
         let now = self.tick;
@@ -91,7 +110,13 @@ impl Simulator {
             .drain(..)
             .partition(|(deliver, _)| *deliver <= now);
         self.in_flight = waiting;
-        due.sort_by_key(|(deliver, e)| (*deliver, e.sequence));
+        due.sort_by(|a, b| {
+            (a.0, a.1.source_id.as_str(), a.1.sequence).cmp(&(
+                b.0,
+                b.1.source_id.as_str(),
+                b.1.sequence,
+            ))
+        });
         due.into_iter().map(|(_, e)| e).collect()
     }
 }
@@ -107,6 +132,35 @@ mod tests {
         assert_eq!(b.x().max() - b.x().min(), 200_000);
         assert_eq!(b.y().max() - b.y().min(), 200_000);
         assert_eq!(site.anchor().ellipsoidal_height_m(), 0.0);
+    }
+
+    #[test]
+    fn clean_poses_arrive_every_tick_without_changing_detections() {
+        let mut clean = Simulator::with_pose_effects(1, PoseEffects::default());
+        let mut demo = Simulator::new(1);
+        for tick in 1..=100 {
+            let (poses, detections): (Vec<_>, Vec<_>) = clean
+                .step()
+                .into_iter()
+                .partition(|e| e.source_id == POSE_SOURCE_ID);
+            assert_eq!(poses.len(), 1);
+            assert_eq!(
+                (poses[0].acquired_tick, poses[0].received_tick),
+                (tick, tick)
+            );
+            let verimap_domain::ObservationPayload::Pose { position_m, .. } = poses[0].payload
+            else {
+                panic!("expected platform pose");
+            };
+            assert_eq!(position_m[2], 0.0);
+            assert_eq!(
+                detections,
+                demo.step()
+                    .into_iter()
+                    .filter(|e| e.source_id == DETECTOR_SOURCE_ID)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

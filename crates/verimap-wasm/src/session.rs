@@ -543,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn advancing_reveals_the_vehicle_and_matches_the_native_fixture() {
+    fn advancing_reveals_four_tracks_and_matches_the_native_fixture() {
         let mut s = ready();
         let mut seen = Vec::new();
         for _ in 0..3 {
@@ -551,7 +551,9 @@ mod tests {
             assert!(!u.replace && u.problem.is_none());
             seen.extend(u.entities.into_iter().map(|e| e.id));
         }
-        assert!(seen.iter().all(|id| id == "trk:1"), "{seen:?}");
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen, ["trk:1", "trk:2", "trk:3", "trk:4"]);
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../../fixtures/replay/demo-seed-1.json"))
                 .unwrap();
