@@ -122,8 +122,12 @@ off the local server.
   detection starts a new track. Reversing delivery order can swap IDs.
   This baseline cannot resolve real-world identity reliably.
 - **Review pauses the live session.** The local core runs one session.
-  Review replays from the start of the journal, with no checkpoints yet;
-  its cost grows with journal length and has not been measured.
+  Review seeks from the nearest compatible in-memory checkpoint and
+  applies the remaining journal prefix. See [seek measurements](review-seek.md)
+  for the retention policy and native reference results (entity load
+  only; not rerun with chunk events). Snapshots clone the whole scene,
+  including chunks, during ingestion; their memory and pause cost are
+  unmeasured, including in the browser.
 - **No persistence.** The journal lives in memory, and a reload starts a
   new session (M3). When the journal reaches its bound, ingestion stops
   with a message.
