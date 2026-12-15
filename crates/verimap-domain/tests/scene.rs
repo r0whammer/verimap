@@ -186,13 +186,23 @@ fn observations_cannot_come_from_the_future_or_overwrite_newer_fixes() {
         CommandError::Rejected(ApplyError::ObservedInFuture { id: id("trk:1") })
     );
     a.submit(observe(TrackTarget::New, 8, 0, 0)).unwrap();
-    // A late fix (acquired 7 < latest 8) is refused; the same tick is fine.
+    // A late fix (acquired 7 < latest 8) is refused; another fix in the same frame is also refused.
     assert_eq!(
         assert_rejected(&mut a, observe(TrackTarget::Existing(id("trk:1")), 7, 1, 1)),
         CommandError::Rejected(ApplyError::LateObservation { id: id("trk:1") })
     );
-    a.submit(observe(TrackTarget::Existing(id("trk:1")), 8, 1, 1))
-        .unwrap();
+    assert_eq!(
+        assert_rejected(&mut a, observe(TrackTarget::Existing(id("trk:1")), 8, 1, 1)),
+        CommandError::Rejected(ApplyError::LateObservation { id: id("trk:1") })
+    );
+    assert_eq!(
+        associate(
+            &TrackerConfig::default(),
+            a.store(),
+            &detection(EntityClass::Vehicle, 8, 1, 1)
+        ),
+        Association::New
+    );
 }
 
 #[test]
@@ -537,6 +547,25 @@ fn tracks_unseen_beyond_the_coast_limit_are_not_candidates() {
 }
 
 #[test]
+fn ambiguous_second_detection_cannot_reuse_a_track_after_delayed_delivery() {
+    let mut a = with_tracks(&[(0, 0)]);
+    let config = TrackerConfig::default();
+    advance(&mut a, 21);
+    let d = detection(EntityClass::Vehicle, 21, 1, 0);
+    assert_eq!(
+        associate(&config, a.store(), &d),
+        Association::Existing(id("trk:1"))
+    );
+    a.submit(observe(TrackTarget::Existing(id("trk:1")), 21, 1, 0))
+        .unwrap();
+    advance(&mut a, 24);
+    let second = detection(EntityClass::Vehicle, 21, -1, 0);
+    assert_eq!(associate(&config, a.store(), &second), Association::New);
+    a.submit(observe(TrackTarget::New, 21, -1, 0)).unwrap();
+    assert_eq!(a.store().entities().count(), 2);
+}
+
+#[test]
 fn crossing_tracks_follow_the_documented_rule() {
     // Two vehicles approach each other along x and cross at the origin.
     // Nearest-neighbour association is deterministic but can swap IDs at
@@ -548,7 +577,7 @@ fn crossing_tracks_follow_the_documented_rule() {
     for (step, x) in [(21_u64, -5_i64), (22, 0), (23, 5)] {
         advance(&mut a, step);
         let mut ids = Vec::new();
-        for x in [x, -x] {
+        for (offset, x) in [(0, x), (1, -x)] {
             let d = detection(EntityClass::Vehicle, step, x, 0);
             let Association::Existing(track) = associate(&config, a.store(), &d) else {
                 panic!("detections stay inside the gate");
@@ -557,7 +586,7 @@ fn crossing_tracks_follow_the_documented_rule() {
                 target: TrackTarget::Existing(track.clone()),
                 class: d.class,
                 fix: d.fix,
-                source: source(step * 2 + u64::from(x > 0)),
+                source: source(step * 2 + offset),
             })
             .unwrap();
             ids.push(track);
@@ -565,12 +594,10 @@ fn crossing_tracks_follow_the_documented_rule() {
         assigned.push(ids);
     }
     assert_eq!(assigned[0], [id("trk:1"), id("trk:2")]);
-    // At the crossing both detections are at x = 0. The first goes to
-    // trk:1 by the ID tie-break; the second also goes to trk:1, which now
-    // sits at x = 0. The baseline has no one-detection-per-track constraint
-    // within a frame, so trk:2 receives nothing and coasts.
-    assert_eq!(assigned[1], [id("trk:1"), id("trk:1")]);
-    assert_eq!(assigned[2].len(), 2);
+    // Both at the origin, then equidistant on departure. First gets
+    // the smaller ID and the second must use the remaining track.
+    assert_eq!(assigned[1], assigned[0]);
+    assert_eq!(assigned[2], assigned[0]);
 }
 
 fn unknown_chunk() -> SurfaceChunk {

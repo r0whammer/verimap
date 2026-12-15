@@ -44,6 +44,9 @@ pub enum Association {
 
 /// Associates `detection` with the live tracks in `store`.
 ///
+/// Apply each decision before associating the next detection. Tracks
+/// already updated at this acquisition tick are unavailable for this frame.
+///
 /// Rule: the candidates are live tracks of the same class whose latest fix
 /// is at most `max_coast_ticks` from the detection, in either direction,
 /// and whose horizontal distance is within
@@ -59,7 +62,7 @@ pub fn associate(config: &TrackerConfig, store: &SceneStore, detection: &Detecti
         }
         let last = entity.last_observed_tick();
         let dt = t.abs_diff(last);
-        if dt > config.max_coast_ticks {
+        if dt == 0 || dt > config.max_coast_ticks {
             continue;
         }
         let gate =
