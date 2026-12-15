@@ -196,14 +196,6 @@ for (const kind of ['line', 'polygon']) {
   });
 }
 
-// The Playwright runner uses Node's TypeScript libs, without DOM globals.
-interface MapCanvas {
-  getContext(type: 'webgl2'): {
-    getExtension(name: 'WEBGL_lose_context'): { loseContext(): void } | null;
-    isContextLost(): boolean;
-  } | null;
-}
-
 test('Restart map restores pickable tracks and markers after WebGL context loss', async ({
   page,
 }, info) => {
