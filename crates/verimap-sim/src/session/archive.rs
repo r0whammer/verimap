@@ -209,8 +209,16 @@ impl LocalSession {
         for event in self.authority.journal() {
             append(&mut body, record(event)?)?;
             if matches!(event.payload, EventPayload::ClockAdvanced { .. }) {
-                for r in sim.step().iter().filter_map(delivery) {
-                    append(&mut body, r)?;
+                // Prefer deliver() over step(): unresolved frames are not
+                // archived (like poses) but must advance the same RNG and
+                // in-flight queue the live session used.
+                for item in sim.deliver() {
+                    if let crate::Delivery::Frame(frame) = item
+                        && let Some(envelope) = &frame.fix
+                        && let Some(r) = delivery(envelope)
+                    {
+                        append(&mut body, r)?;
+                    }
                 }
             }
         }
@@ -249,30 +257,68 @@ impl LocalSession {
                     }
                     let clock = Command::AdvanceClock { to_tick: *tick };
                     stage.submit(clock).map_err(|_| INVALID)?;
-                    // Check each archived delivery against the pinned source.
-                    // Stepping also restores the RNG and in-flight queue for resume.
-                    let delivered = stage.sim.step();
-                    for e in &delivered {
-                        let detection = delivery(e);
-                        if let Some(expected) = &detection
-                            && parse(lines.next().ok_or(INVALID)?)? != *expected
-                        {
-                            return Err(INVALID);
-                        }
-                        if observations || detection.is_none() {
-                            // Poses take the live path in both modes; they
-                            // change only counts and the bounded pose log.
-                            match stage.ingest_bounded(e, MAX_OBJECTS) {
-                                Ok(_) | Err(CommandError::JournalFull { .. }) => {}
-                                Err(_) => return Err(LIMIT),
+                    // Check each archived detection against the pinned source.
+                    // deliver() also restores poses, unresolved frames, RNG,
+                    // and the in-flight queue for resume.
+                    let delivered = stage.sim.deliver();
+                    let mut envelopes = Vec::new();
+                    for item in delivered {
+                        match item {
+                            crate::Delivery::Pose(envelope) => {
+                                // Poses take the live path in both modes; they
+                                // change only counts and the bounded pose log.
+                                match stage.ingest_bounded(&envelope, MAX_OBJECTS) {
+                                    Ok(_) | Err(CommandError::JournalFull { .. }) => {}
+                                    Err(_) => return Err(LIMIT),
+                                }
                             }
-                        } else {
-                            detections += 1;
-                            stage.stats.received += 1;
-                            stage.normalizer.normalize(e).map_err(|_| INVALID)?;
+                            crate::Delivery::Frame(frame) => {
+                                if let Some(envelope) = frame.fix {
+                                    let detection = delivery(&envelope);
+                                    if let Some(expected) = &detection
+                                        && parse(lines.next().ok_or(INVALID)?)? != *expected
+                                    {
+                                        return Err(INVALID);
+                                    }
+                                    if observations {
+                                        match stage.ingest_bounded(&envelope, MAX_OBJECTS) {
+                                            Ok(committed) => {
+                                                let mut ids = committed.entities.iter();
+                                                if let (Some(id), None) = (ids.next(), ids.next())
+                                                {
+                                                    stage.remember(
+                                                        frame.image.track.clone(),
+                                                        id.clone(),
+                                                    );
+                                                }
+                                            }
+                                            Err(CommandError::JournalFull { .. }) => {}
+                                            Err(_) => return Err(LIMIT),
+                                        }
+                                    } else {
+                                        detections += 1;
+                                        stage.stats.received += 1;
+                                        stage
+                                            .normalizer
+                                            .normalize(&envelope)
+                                            .map_err(|_| INVALID)?;
+                                    }
+                                    envelopes.push(envelope);
+                                } else {
+                                    stage.stats.received += 1;
+                                    stage.stats.unresolved += 1;
+                                    let entity = stage.bound_entity(&frame.image);
+                                    stage.unresolved.push(Unresolved {
+                                        acquired_tick: frame.acquired_tick,
+                                        received_tick: stage.sim.tick(),
+                                        image: frame.image,
+                                        entity,
+                                    });
+                                }
+                            }
                         }
                     }
-                    pending = delivered.into_iter();
+                    pending = envelopes.into_iter();
                 }
                 Record::Fix(..) if observations => {} // already committed by ingest
                 Record::Fix(_, _, seq, tick, ..) => {
