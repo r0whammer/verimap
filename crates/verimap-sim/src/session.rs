@@ -166,6 +166,11 @@ impl LocalSession {
         &self.unresolved
     }
 
+    /// Health of the camera detector adapter.
+    pub fn detector_health(&self) -> verimap_domain::SourceHealth {
+        self.sim.detector_health()
+    }
+
     /// Health of the simulated pose adapter.
     pub fn pose_health(&self) -> SourceHealth {
         self.sim.pose_health()

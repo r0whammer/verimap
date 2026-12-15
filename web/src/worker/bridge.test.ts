@@ -69,6 +69,8 @@ const emptyScene: SceneUpdateDto = {
     rejected: '0',
     duplicates: '0',
     late: '0',
+    pose_health: 'healthy',
+    detector_health: 'healthy',
     poses: '0',
   },
   entities: [],

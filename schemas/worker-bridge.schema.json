@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 5
+    "minor": 6
   },
   "$defs": {
     "AnnotationDto": {
@@ -626,12 +626,16 @@
       ]
     },
     "IngestStatsDto": {
-      "description": "Observation counts since the session started.",
+      "description": "Live adapter health and observation counts since the session started.",
       "type": "object",
       "properties": {
         "accepted": {
           "description": "Committed as track events.",
           "$ref": "#/$defs/U64String"
+        },
+        "detector_health": {
+          "description": "Live camera detector.",
+          "$ref": "#/$defs/SourceHealthDto"
         },
         "duplicates": {
           "description": "Duplicates of accepted observations.",
@@ -640,6 +644,10 @@
         "late": {
           "description": "Older than the matched track's latest fix; not applied.",
           "$ref": "#/$defs/U64String"
+        },
+        "pose_health": {
+          "description": "Live platform pose adapter.",
+          "$ref": "#/$defs/SourceHealthDto"
         },
         "poses": {
           "description": "Accepted platform poses. They are not scene events.",
@@ -660,6 +668,8 @@
       },
       "additionalProperties": false,
       "required": [
+        "pose_health",
+        "detector_health",
         "received",
         "unresolved",
         "accepted",
@@ -1022,6 +1032,26 @@
         "name",
         "anchor",
         "bounds"
+      ]
+    },
+    "SourceHealthDto": {
+      "description": "Live source status, independent of scene review.",
+      "oneOf": [
+        {
+          "description": "Adapter running normally.",
+          "type": "string",
+          "const": "healthy"
+        },
+        {
+          "description": "Running with gaps or other impairments.",
+          "type": "string",
+          "const": "degraded"
+        },
+        {
+          "description": "Unavailable adapter.",
+          "type": "string",
+          "const": "missing"
+        }
       ]
     },
     "SourceRefDto": {
