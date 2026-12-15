@@ -12,7 +12,7 @@ scene growing as more observations arrive.
 
 Entity/chunk wire contracts are already sensor-agnostic. Pose simulation and
 the chunk model exist. What must change is **priority and the preferred
-observation path**, not the store’s meaning of a chunk or track.
+observation path**, not the store's meaning of a chunk or track.
 
 ## Decision
 
@@ -38,10 +38,10 @@ observation path**, not the store’s meaning of a chunk or track.
 ## Consequences
 
 - Issue #4 moves to later priority (P3 / backlog); M5 phone/real-data issues
-  are reframed away from “pose, camera, or LiDAR” as equal choices.
-- Simulation should eventually propose chunk updates from camera-side
-  measurements (for example depth when available, or an explicit synthetic
-  depth/map product), so the demo still *reveals* the scene without marking
-  ground truth as reconstructed.
+  are reframed away from "pose, camera, or LiDAR" as equal choices.
+- Simulation should propose chunk updates from camera-side measurements
+  (for example depth when available, or an explicit synthetic depth/map
+  product), so the demo still *reveals* the scene without marking ground
+  truth as reconstructed. Track that M2 work as #65 (not #4).
 - Rendering of chunks (#6) stays on the critical path; optional dense point
   previews (#7) are no longer gated on LiDAR.
