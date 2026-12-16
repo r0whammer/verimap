@@ -1,6 +1,7 @@
 /* global document, location */
 import { connectLive } from './live-peer.mjs';
 import { createSensorView } from './live-sensors-view.mjs';
+import { attachLiveMap } from './live-map.mjs';
 import { attachLiveFrames } from './live-frames.mjs';
 
 const get = (selector) => document.querySelector(selector);
@@ -34,6 +35,7 @@ function finish(message) {
   const session = current;
   current = undefined;
   session?.close?.();
+  session?.detachMap?.();
   sensors.detach();
   video.srcObject = null;
   video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
@@ -80,8 +82,11 @@ async function pair() {
         if (current === session) finish(message);
       },
       onChannel(channel) {
-        if (current === session) sensors.attach(channel);
-        else channel.close();
+        if (current === session) {
+          sensors.attach(channel);
+          session.detachMap?.();
+          session.detachMap = attachLiveMap(channel);
+        } else channel.close();
       },
     });
     if (current === session) session.close = close;

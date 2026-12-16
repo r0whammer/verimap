@@ -23,6 +23,9 @@ const files = new Set([
   "pixel-depth.mjs",
   "live.html",
   "live-viewer.mjs",
+  "live-map.mjs",
+  "live-map-worker.mjs",
+  "cesium/Cesium.js",
   "live-peer.mjs",
   "live-sensors.mjs",
   "live-sensors-view.mjs",
@@ -68,6 +71,36 @@ const server = createServer(
         .end(JSON.stringify(data));
     if (req.headers.host !== host) return reply(403);
     const file = req.url.split("?")[0].slice(1);
+    // The offline Cesium widget fetches these support files even without imagery.
+    if (
+      req.method === "GET" &&
+      /^cesium\/Assets\/(Images\/ion-credit\.png|approximateTerrainHeights\.json|IAU2006_XYS\/IAU2006_XYS_\d+\.json)$/.test(
+        file,
+      )
+    ) {
+      const path = new URL("../web/public/" + file, import.meta.url);
+      if (!existsSync(path)) return reply(404);
+      res.writeHead(200, {
+        "Content-Type": file.endsWith(".png")
+          ? "image/png"
+          : "application/json",
+      });
+      return createReadStream(path).pipe(res);
+    }
+    if (
+      req.method === "GET" &&
+      ["verimap_core.js", "verimap_core_bg.wasm"].includes(file)
+    ) {
+      const path = new URL("../web/src/wasm/" + file, import.meta.url);
+      if (!existsSync(path))
+        return reply(404, { error: "Run just wasm first." });
+      res.writeHead(200, {
+        "Content-Type": file.endsWith(".wasm")
+          ? "application/wasm"
+          : "text/javascript; charset=utf-8",
+      });
+      return createReadStream(path).pipe(res);
+    }
     if (req.method === "GET" && files.has(file)) {
       try {
         const body = readFileSync(
