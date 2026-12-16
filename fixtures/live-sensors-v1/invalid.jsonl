@@ -20,3 +20,4 @@ not json
 {"v":1,"kind":"motion","seq":"5001","t_us":"5500000","accel_mps2":[0.02,-0.05,0.01],"accel_incl_gravity_mps2":[0.1,9.79,0.4],"gyro_rps":[0.0,60.0,0.0],"interval_ms":16.7}
 {"v":1,"kind":"motion","seq":"5002","t_us":"5600000","accel_mps2":[0.02,-0.05,0.01],"accel_incl_gravity_mps2":[0.1,9.79,0.4],"gyro_rps":[0.003,-0.001,0.0],"interval_ms":16.7,"extra":1}
 {"v":1,"kind":"gps","seq":"5003","t_us":"5700000","fix_unix_ms":"1765800000700","lat_deg":38.75,"lon_deg":-98.35,"alt_ellipsoid_m":0.0,"h_acc_m":0.0,"v_acc_m":null,"heading_deg":null,"speed_mps":null}
+{"v":1,"kind":"screen","seq":"5004","t_us":"5800000","angle_deg":45}

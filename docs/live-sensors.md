@@ -37,7 +37,12 @@ be `null`; the desktop rejects missing and extra fields.
 {"v":1,"kind":"gps","seq":"…","t_us":"…","fix_unix_ms":"…","lat_deg":n,"lon_deg":n,"alt_ellipsoid_m":n|null,"h_acc_m":n,"v_acc_m":n|null,"heading_deg":n|null,"speed_mps":n|null}
 {"v":1,"kind":"orientation","seq":"…","t_us":"…","absolute":bool,"quat_xyzw":[x,y,z,w]}
 {"v":1,"kind":"motion","seq":"…","t_us":"…","accel_mps2":[x,y,z]|null,"accel_incl_gravity_mps2":[x,y,z]|null,"gyro_rps":[x,y,z]|null,"interval_ms":n}
+{"v":1,"kind":"screen","seq":"…","t_us":"…","angle_deg":0|90|180|270}
 ```
+
+`screen` was added to v1 on 2026-12-15 as an additive kind; a receiver
+built before it rejects it as `unknown_kind`, so update the Rust ingest and
+the desktop page together.
 
 ### hello
 
@@ -112,6 +117,17 @@ statistics.
   `h_acc_m`/`v_acc_m` are 95 % confidence radii per the spec. `heading_deg` is
   clockwise from true north, `null` when stationary or unknown (the API's
   `NaN`). `speed_mps` is ground speed.
+- `screen`: the W3C `screen.orientation.angle` (or legacy
+  `window.orientation`), snapped to 0, 90, 180 or 270: how far the screen
+  content is rotated from the device's natural (portrait) orientation; 90 is
+  landscape with the phone turned counter-clockwise. Browsers rotate camera
+  frames with the screen, so this fixes the image axes relative to the
+  device frame (camera transform version 2 in [live ingest](live-ingest.md)).
+  Sent after the hello and on every change; never throttled or dropped (held
+  like GPS until the channel opens). With auto-rotate off the angle stays 0
+  and frames stay portrait, which is still consistent. Not yet verified on a
+  real phone that Chrome/Vanadium rotate the WebRTC frames exactly with
+  this angle.
 
 ## Rates and bounds (phone)
 
@@ -143,25 +159,25 @@ These bounds mirror `verimap-protocol::live` ([live ingest](live-ingest.md)),
 which is authoritative; the desktop panel's checks only keep the display
 honest.
 
-| Field                 | Accepted                                |
-| --------------------- | --------------------------------------- |
-| message               | text, ≤ 2048 UTF-8 bytes, JSON object   |
-| `v`                   | exactly `1`                             |
-| `kind`                | `hello`, `gps`, `orientation`, `motion` |
-| fields                | exactly the set for the kind            |
-| u64 strings           | as above                                |
-| `source`              | 32 lowercase hex digits                 |
-| `clock`               | `phone-perf`                            |
-| `ua`                  | string, ≤ 200 code points               |
-| `lat_deg` / `lon_deg` | [−90, 90] / [−180, 180]                 |
-| `alt_ellipsoid_m`     | null or [−12 000, 100 000]              |
-| `h_acc_m` / `v_acc_m` | (0, 10 000] / null or (0, 10 000]       |
-| `heading_deg`         | null or [0, 360)                        |
-| `speed_mps`           | null or [0, 500]                        |
-| `quat_xyzw`           | 4 finite numbers, \|‖q‖ − 1\| ≤ 1e-3    |
-| accel vectors         | null or 3 finite numbers, ‖v‖ ≤ 200     |
-| `gyro_rps`            | null or 3 finite numbers, ‖v‖ ≤ 50      |
-| `interval_ms`         | (0, 1000]                               |
+| Field                 | Accepted                                          |
+| --------------------- | ------------------------------------------------- |
+| message               | text, ≤ 2048 UTF-8 bytes, JSON object             |
+| `v`                   | exactly `1`                                       |
+| `kind`                | `hello`, `gps`, `orientation`, `motion`, `screen` |
+| fields                | exactly the set for the kind                      |
+| u64 strings           | as above                                          |
+| `source`              | 32 lowercase hex digits                           |
+| `clock`               | `phone-perf`                                      |
+| `ua`                  | string, ≤ 200 code points                         |
+| `lat_deg` / `lon_deg` | [−90, 90] / [−180, 180]                           |
+| `alt_ellipsoid_m`     | null or [−12 000, 100 000]                        |
+| `h_acc_m` / `v_acc_m` | (0, 10 000] / null or (0, 10 000]                 |
+| `heading_deg`         | null or [0, 360)                                  |
+| `speed_mps`           | null or [0, 500]                                  |
+| `quat_xyzw`           | 4 finite numbers, \|‖q‖ − 1\| ≤ 1e-3              |
+| accel vectors         | null or 3 finite numbers, ‖v‖ ≤ 200               |
+| `gyro_rps`            | null or 3 finite numbers, ‖v‖ ≤ 50                |
+| `interval_ms`         | (0, 1000]                                         |
 
 The panel under the video shows, per kind, the latest value, the receive rate
 over the last 2 s, the time since the last valid sample, and `STALE` (text,

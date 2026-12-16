@@ -421,3 +421,40 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn screen_angles_are_the_four_quadrants() {
+    for angle in [0u16, 90, 180, 270] {
+        let text =
+            json!({"v":1,"kind":"screen","seq":"4","t_us":"9","angle_deg":angle}).to_string();
+        let LiveMessage::Sample { seq, t_us, sample } = parse_live_message(&text).unwrap() else {
+            panic!("screen");
+        };
+        assert_eq!((seq, t_us), (4, 9));
+        assert_eq!(
+            sample,
+            LiveSample::Screen(ScreenSample { angle_deg: angle })
+        );
+        assert_eq!(sample.kind(), "screen");
+    }
+    for bad in [json!(45), json!(360), json!(-90)] {
+        let text = json!({"v":1,"kind":"screen","seq":"4","t_us":"9","angle_deg":bad}).to_string();
+        let err = parse_live_message(&text).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LiveParseError::OutOfRange { field: "angle_deg" } | LiveParseError::Malformed
+            ),
+            "{bad}: {err:?}"
+        );
+    }
+    let fractional =
+        json!({"v":1,"kind":"screen","seq":"4","t_us":"9","angle_deg":90.5}).to_string();
+    assert_eq!(
+        parse_live_message(&fractional),
+        Err(LiveParseError::Malformed)
+    );
+    let extra =
+        json!({"v":1,"kind":"screen","seq":"4","t_us":"9","angle_deg":0,"type":"x"}).to_string();
+    assert_eq!(parse_live_message(&extra), Err(LiveParseError::Malformed));
+}

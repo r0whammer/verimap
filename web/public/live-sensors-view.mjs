@@ -5,7 +5,8 @@ import { MAX_MESSAGE_BYTES, SENSOR_VERSION, UA_MAX_CHARS, byteLength } from './l
 
 // A kind is stale when nothing valid has arrived for this long (desktop
 // receipt clock; the phone clock is never compared with the desktop clock).
-export const STALE_MS = { gps: 10000, orientation: 2000, motion: 2000 };
+// Screen messages arrive only on rotation, so they never go stale.
+export const STALE_MS = { gps: 10000, orientation: 2000, motion: 2000, screen: Infinity };
 export const RATE_WINDOW_MS = 2000;
 const MAX_RATE_SAMPLES = 512;
 const U64_MAX = 2n ** 64n - 1n;
@@ -57,6 +58,7 @@ const SCHEMAS = {
     gyro_rps: nullable(vec3(50)),
     interval_ms: positive(1000),
   },
+  screen: { ...common, angle_deg: (x) => [0, 90, 180, 270].includes(x) },
 };
 
 /** Returns { ok: true, message } or { ok: false, reason }. Never throws. */
@@ -83,7 +85,7 @@ export function validateSensorMessage(data) {
   return { ok: true, message };
 }
 
-const KINDS = ['gps', 'orientation', 'motion'];
+const KINDS = ['gps', 'orientation', 'motion', 'screen'];
 
 /** Per-stream sequencing and per-kind statistics. `now` is desktop ms. */
 export function createSensorTracker() {
@@ -197,6 +199,7 @@ export function createSensorView(container, { now = () => performance.now() } = 
     ['gps', 'GPS'],
     ['orientation', 'Orientation'],
     ['motion', 'Motion'],
+    ['screen', 'Screen'],
     ['link', 'Channel'],
   ]) {
     const term = document.createElement('dt');
@@ -228,7 +231,8 @@ export function createSensorView(container, { now = () => performance.now() } = 
   function line(kind, snap, describe) {
     const item = snap[kind];
     const parts = [item.last ? describe(item.last) : 'no data'];
-    parts.push(`${item.rateHz.toFixed(1)} Hz`, age(item.ageMs));
+    if (kind !== 'screen') parts.push(`${item.rateHz.toFixed(1)} Hz`);
+    parts.push(age(item.ageMs));
     if (item.stale && item.last) parts.push('STALE');
     fields[kind].textContent = parts.join(' · ');
     fields[kind].dataset.stale = String(item.stale);
@@ -260,6 +264,11 @@ export function createSensorView(container, { now = () => performance.now() } = 
         gyro ? `|ω| ${Math.hypot(...gyro).toFixed(2)} rad/s` : 'gyro —',
       ].join(' · ');
     });
+    line('screen', snap, (m) =>
+      m.angle_deg === 90 || m.angle_deg === 270
+        ? `landscape (${m.angle_deg}°)`
+        : `portrait (${m.angle_deg}°)`,
+    );
     const c = snap.counts;
     fields.link.textContent = [
       state,

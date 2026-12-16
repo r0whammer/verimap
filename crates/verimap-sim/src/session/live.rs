@@ -40,8 +40,9 @@ pub const ANCHOR_MAX_H_ACC_M: f64 = 20.0;
 pub const SEQ_WINDOW: u64 = 4096;
 /// An orientation pairs with a fix when their `t_us` differ by at most this.
 pub const ORIENTATION_PAIR_US: u64 = 250_000;
-/// Version of the assumed device→camera transform (ADR 0003).
-pub const CAMERA_TRANSFORM_VERSION: u32 = 1;
+/// Version of the assumed device→camera transform (ADR 0003): 2 adds the
+/// screen rotation.
+pub const CAMERA_TRANSFORM_VERSION: u32 = 2;
 /// Live scene half-extent east and north of the anchor, millimetres (1 km).
 pub const LIVE_HALF_EXTENT_MM: i64 = 1_000_000;
 /// Live scene vertical bounds relative to the anchor height, millimetres.
@@ -63,10 +64,21 @@ const V95_PER_SIGMA: f64 = 1.959_963_984_540_054;
 const TICK_US: u64 = TICK_MS * 1000;
 const EPOCH: u32 = 1;
 
-/// `R_device_from_camera` for the rear camera, version 1: a half turn about
-/// device x. Camera right = device x, camera down = −device y, camera
-/// forward (optical axis) = −device z. Zero lever arm.
+/// `R_device_from_camera` for the rear camera in portrait (screen angle 0):
+/// a half turn about device x. Image right = device x, image down =
+/// −device y, optical axis = −device z. Zero lever arm.
 pub const DEVICE_FROM_CAMERA_XYZW: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
+
+/// `R_device_from_camera` for the rear camera, version 2, with the browser
+/// rotating frames to keep the image upright on screen. When the screen
+/// content is rotated by `angle_deg` (W3C `screen.orientation.angle`), the
+/// image axes turn by `−angle_deg` about device z relative to portrait:
+/// `R = Rz(−θ) · Rx(π)`, which is `[cos(θ/2), −sin(θ/2), 0, 0]`. At 90°
+/// image right = −device y and image down = −device x. Zero lever arm.
+pub fn device_from_camera_xyzw(angle_deg: u16) -> [f64; 4] {
+    let half = f64::from(angle_deg).to_radians() / 2.0;
+    [half.cos(), -half.sin(), 0.0, 0.0]
+}
 
 /// How the live scene frame gets its immutable WGS84 anchor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +133,7 @@ struct Counts {
     gps: u64,
     orientation: u64,
     motion: u64,
+    screen: u64,
     poses: u64,
     unresolved: u64,
     pose_rejected: u64,
@@ -141,9 +154,12 @@ pub struct LiveSession {
     newest_gps_us: Option<u64>,
     newest_motion_us: Option<u64>,
     newest_orientation: Option<(u64, u64, OrientationSample)>,
+    /// Newest in-order screen angle and its `t_us`.
+    newest_screen: Option<(u64, u16)>,
     gps: VecDeque<Retained>,
     orientation: VecDeque<Retained>,
     motion: VecDeque<Retained>,
+    screen: VecDeque<Retained>,
     poses: VecDeque<LivePoseDto>,
     counts: Counts,
     stopped: Option<LiveRejectCode>,
@@ -194,9 +210,11 @@ impl LiveSession {
             newest_gps_us: None,
             newest_motion_us: None,
             newest_orientation: None,
+            newest_screen: None,
             gps: VecDeque::new(),
             orientation: VecDeque::new(),
             motion: VecDeque::new(),
+            screen: VecDeque::new(),
             poses: VecDeque::new(),
             counts: Counts::default(),
             stopped: None,
@@ -213,13 +231,15 @@ impl LiveSession {
         self.poses.iter()
     }
 
-    /// Retained samples of one kind (`gps`, `orientation` or `motion`) in
+    /// Retained samples of one kind (`gps`, `orientation`, `motion` or
+    /// `screen`) in
     /// arrival order, late ones included.
     pub fn history(&self, kind: &str) -> impl Iterator<Item = &Retained> {
         let deque = match kind {
             "gps" => Some(&self.gps),
             "orientation" => Some(&self.orientation),
             "motion" => Some(&self.motion),
+            "screen" => Some(&self.screen),
             _ => None,
         };
         deque.into_iter().flatten()
@@ -370,8 +390,16 @@ impl LiveSession {
                 self.retain(seq, t_us, late, sample, batch);
                 if !late {
                     self.newest_orientation = Some((seq, t_us, o));
-                    batch.orientation = orientation_dto(seq, t_us, o);
+                    batch.orientation = orientation_dto(seq, t_us, o, self.newest_screen);
                     self.advance_clock(tick)?;
+                }
+            }
+            LiveSample::Screen(sc) => {
+                self.counts.screen += 1;
+                let late = self.newest_screen.is_some_and(|(newest, _)| t_us <= newest);
+                self.retain(seq, t_us, late, sample, batch);
+                if !late {
+                    self.newest_screen = Some((t_us, sc.angle_deg));
                 }
             }
             LiveSample::Gps(g) => {
@@ -403,6 +431,7 @@ impl LiveSession {
             LiveSample::Gps(_) => &mut self.gps,
             LiveSample::Orientation(_) => &mut self.orientation,
             LiveSample::Motion(_) => &mut self.motion,
+            LiveSample::Screen(_) => &mut self.screen,
         };
         if deque.len() == HISTORY_LIMIT {
             deque.pop_front();
@@ -511,7 +540,7 @@ impl LiveSession {
         let orientation = self
             .newest_orientation
             .filter(|(_, at, _)| at.abs_diff(t_us) <= ORIENTATION_PAIR_US)
-            .and_then(|(o_seq, at, o)| orientation_dto(o_seq, at, o));
+            .and_then(|(o_seq, at, o)| orientation_dto(o_seq, at, o, self.newest_screen));
         let vertical_sigma_mm = g
             .v_acc_m
             .and_then(|v| metres_to_mm("v_acc_m", v / V95_PER_SIGMA).ok())
@@ -571,6 +600,7 @@ impl LiveSession {
                 gps: n(c.gps),
                 orientation: n(c.orientation),
                 motion: n(c.motion),
+                screen: n(c.screen),
                 poses: n(c.poses),
                 unresolved: n(c.unresolved),
                 pose_rejected: n(c.pose_rejected),
@@ -600,16 +630,27 @@ fn newer(newest: &mut Option<u64>, t_us: u64) -> bool {
     false
 }
 
-/// `T_enu_from_camera = T_enu_from_device · T_device_from_camera`.
-fn orientation_dto(seq: u64, t_us: u64, o: OrientationSample) -> Option<LiveOrientationDto> {
+/// `T_enu_from_camera = T_enu_from_device · T_device_from_camera`, using
+/// the newest screen angle (portrait when none was reported). The angle in
+/// force when the orientation is processed is used, not one interpolated
+/// to its `t_us`; a rotation briefly mislabels the frames around it.
+fn orientation_dto(
+    seq: u64,
+    t_us: u64,
+    o: OrientationSample,
+    screen: Option<(u64, u16)>,
+) -> Option<LiveOrientationDto> {
     let [x, y, z, w] = o.quat_xyzw;
-    let [cx, cy, cz, cw] = DEVICE_FROM_CAMERA_XYZW;
+    let angle = screen.map_or(0, |(_, a)| a);
+    let [cx, cy, cz, cw] = device_from_camera_xyzw(angle);
     let device = Quaternion::from_xyzw(x, y, z, w).ok()?;
     let camera = Quaternion::from_xyzw(cx, cy, cz, cw).ok()?;
     Some(LiveOrientationDto {
         seq: seq.into(),
         t_us: t_us.into(),
         absolute: o.absolute,
+        screen_angle_deg: angle,
+        screen_reported: screen.is_some(),
         camera_xyzw: (device * camera).xyzw(),
     })
 }

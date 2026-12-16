@@ -26,6 +26,7 @@ zeros). Every `t_us` is integer microseconds on the phone's monotonic
 | `gps` | `v`, `seq`, `t_us`, `fix_unix_ms`, `lat_deg`, `lon_deg`, `alt_ellipsoid_m` or null, `h_acc_m`, `v_acc_m` or null, `heading_deg` or null, `speed_mps` or null |
 | `orientation` | `v`, `seq`, `t_us`, `absolute`, `quat_xyzw` (`T_enu_from_device`) |
 | `motion` | `v`, `seq`, `t_us`, `accel_mps2` or null, `accel_incl_gravity_mps2` or null, `gyro_rps` or null, `interval_ms` |
+| `screen` | `v`, `seq`, `t_us`, `angle_deg` (0, 90, 180 or 270; anything else is `out_of_range`) |
 
 `seq` starts at `"0"` per source and increases by one per message of any
 kind after the hello. Non-hello messages carry no source: one
@@ -138,10 +139,19 @@ Poses are not scene events (as for simulated poses); 128 are retained.
 
 `quat_xyzw` is `T_enu_from_device` in the W3C device frame (x right,
 y up along the screen, z out of the screen). The rear camera optical frame
-used by VeriMap is x right, y down, z forward. Device→camera transform
-**version 1** is `R_device_from_camera = [1, 0, 0, 0]` (`[x, y, z, w]`, a
-half turn about device x) with zero lever arm. Reported orientations are
-`T_enu_from_camera = T_enu_from_device · T_device_from_camera`. When
+used by VeriMap is image x right, y down, z forward. Device→camera
+transform **version 2** accounts for screen rotation, because browsers
+rotate camera frames to stay upright on screen: with screen angle θ (the
+newest in-order `screen` sample, else 0),
+`R_device_from_camera = Rz(−θ) · Rx(π) = [cos(θ/2), −sin(θ/2), 0, 0]`
+(`[x, y, z, w]`), zero lever arm. θ = 0 is version 1's half turn about
+device x; at θ = 90 image right is −device y and image down is −device x.
+Reported orientations are
+`T_enu_from_camera = T_enu_from_device · T_device_from_camera` and carry
+`screen_angle_deg` and `screen_reported` (false: no `screen` sample yet,
+portrait assumed). The angle in force when the orientation is processed is
+used, not one interpolated to its `t_us`, so frames right around a rotation
+can be mislabelled. Late `screen` samples are history only. When
 `absolute` is false the yaw reference is arbitrary; the flag is passed
 through and must not be read as a north heading.
 

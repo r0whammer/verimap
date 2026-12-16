@@ -57,7 +57,10 @@ fn codes(b: &LiveBatchDto) -> Vec<(u32, &'static str)> {
 fn balanced(status: &LiveStatusDto) {
     let c = &status.counts;
     assert_eq!(c.received.0, c.accepted.0 + c.duplicates.0 + c.rejected.0);
-    assert_eq!(c.accepted.0, 1 + c.gps.0 + c.orientation.0 + c.motion.0);
+    assert_eq!(
+        c.accepted.0,
+        1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0
+    );
 }
 
 #[test]
@@ -535,4 +538,66 @@ proptest! {
             prop_assert_eq!(rebuilt.state_hash(), authority.store().state_hash());
         }
     }
+}
+
+fn screen(seq: u64, t_us: u64, angle: u64) -> String {
+    json!({"v":1,"kind":"screen","seq":seq.to_string(),"t_us":t_us.to_string(),"angle_deg":angle})
+        .to_string()
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+}
+
+#[test]
+fn camera_transform_follows_screen_rotation() {
+    let image_axes = |angle| {
+        let [x, y, z, w] = device_from_camera_xyzw(angle);
+        let q = Quaternion::from_xyzw(x, y, z, w).unwrap();
+        let r = |v| q.rotate(v).unwrap();
+        (r([1.0, 0.0, 0.0]), r([0.0, 1.0, 0.0]), r([0.0, 0.0, 1.0]))
+    };
+    assert_eq!(device_from_camera_xyzw(0), DEVICE_FROM_CAMERA_XYZW);
+    // Portrait: image right = device x, image down = -device y.
+    let (right, down, forward) = image_axes(0);
+    assert!(near(right, [1.0, 0.0, 0.0]) && near(down, [0.0, -1.0, 0.0]));
+    assert!(near(forward, [0.0, 0.0, -1.0]));
+    // Screen content rotated 90 degrees (phone turned counter-clockwise, top
+    // to the left): world up is device +x, so image down = -device x and
+    // image right = -device y.
+    let (right, down, forward) = image_axes(90);
+    assert!(near(right, [0.0, -1.0, 0.0]) && near(down, [-1.0, 0.0, 0.0]));
+    assert!(near(forward, [0.0, 0.0, -1.0]));
+    let (right, down, _) = image_axes(180);
+    assert!(near(right, [-1.0, 0.0, 0.0]) && near(down, [0.0, 1.0, 0.0]));
+    let (right, down, _) = image_axes(270);
+    assert!(near(right, [0.0, 1.0, 0.0]) && near(down, [1.0, 0.0, 0.0]));
+}
+
+#[test]
+fn orientation_uses_newest_in_order_screen_angle() {
+    let mut s = first_fix();
+    let q = [0.0, 0.0, 0.0, 1.0];
+    let b = batch(&mut s, &[hello(), orientation(0, T0 + 10, true, q)]);
+    let o = b.orientation.unwrap();
+    assert_eq!((o.screen_angle_deg, o.screen_reported), (0, false));
+    assert_eq!(o.camera_xyzw, DEVICE_FROM_CAMERA_XYZW);
+    let b = batch(
+        &mut s,
+        &[
+            screen(1, T0 + 20, 90),
+            screen(2, T0 + 15, 270), // late: history only
+            orientation(3, T0 + 30, true, q),
+        ],
+    );
+    assert!(codes(&b).is_empty());
+    assert_eq!(b.late, 1);
+    let o = b.orientation.unwrap();
+    assert_eq!((o.screen_angle_deg, o.screen_reported), (90, true));
+    assert_eq!(o.camera_xyzw, device_from_camera_xyzw(90));
+    assert_eq!(s.history("screen").count(), 2);
+    let status = s.status();
+    assert_eq!(status.counts.screen.0, 2);
+    assert_eq!(status.camera_transform_version, 2);
+    balanced(&status);
 }

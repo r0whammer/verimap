@@ -5,6 +5,7 @@ import {
   createSensorSender,
   quatFromEuler,
   rotate,
+  screenAngle,
   truncateChars,
 } from '../public/live-sensors.mjs';
 import {
@@ -237,3 +238,67 @@ for (const [data, reason] of [
   assert.equal(tracker.snapshot(3000).orientation.count, 1);
 }
 console.log('Live sensor contract checks passed');
+
+// Screen rotation: snapped W3C angle, held until open, validated on desktop.
+{
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'screen');
+  const angleOf = (angle) => {
+    Object.defineProperty(globalThis, 'screen', {
+      value: { orientation: { angle } },
+      configurable: true,
+    });
+    return screenAngle();
+  };
+  assert.equal(angleOf(0), 0);
+  assert.equal(angleOf(90), 90);
+  assert.equal(angleOf(270), 270);
+  assert.equal(angleOf(-90), 270);
+  assert.equal(angleOf(360), 0);
+  assert.equal(angleOf(undefined), null);
+  if (saved) Object.defineProperty(globalThis, 'screen', saved);
+  else delete globalThis.screen;
+
+  const channel = fakeChannel();
+  channel.readyState = 'connecting';
+  const listeners = {};
+  channel.addEventListener = (type, fn) => (listeners[type] = fn);
+  const sender = createSensorSender(channel, { originMs: 0 });
+  sender.submit('screen', { angle_deg: 0 }, 3);
+  sender.submit('screen', { angle_deg: 90 }, 8); // newest replaces the held one
+  sender.submit(
+    'gps',
+    {
+      fix_unix_ms: '1',
+      lat_deg: 1,
+      lon_deg: 2,
+      alt_ellipsoid_m: null,
+      h_acc_m: 4,
+      v_acc_m: null,
+      heading_deg: null,
+      speed_mps: null,
+    },
+    6,
+  );
+  channel.readyState = 'open';
+  listeners.open();
+  const sent = channel.sent.map((t) => JSON.parse(t));
+  assert.deepEqual(
+    sent.map((m) => [m.kind, m.seq, m.angle_deg]),
+    [
+      ['hello', undefined, undefined],
+      ['gps', '0', undefined],
+      ['screen', '1', 90],
+    ],
+  );
+  const tracker = createSensorTracker();
+  channel.sent.forEach((text, i) => assert.ok(tracker.receive(text, i), text));
+  assert.equal(tracker.snapshot(10).screen.last.angle_deg, 90);
+  assert.equal(tracker.snapshot(1e9).screen.stale, false);
+
+  const screen = (angle) =>
+    JSON.stringify({ v: 1, kind: 'screen', seq: '0', t_us: '1', angle_deg: angle });
+  for (const angle of [0, 90, 180, 270]) assert.ok(validateSensorMessage(screen(angle)).ok);
+  for (const angle of [45, 90.5, 360, -90, '90', null])
+    assert.ok(!validateSensorMessage(screen(angle)).ok, String(angle));
+}
+console.log('Screen rotation checks passed');

@@ -369,6 +369,12 @@ Phone-path tracking: #63. Simulated LiDAR
   sensor permissions (including GrapheneOS's Sensors permission), event
   timestamps, rates and the reported altitude datum are unverified. No depth,
   clock alignment or map integration.
+- Phone rotation: `camera.html` lays out for landscape and sends a `screen`
+  message (W3C screen angle 0/90/180/270) at start and on each change; the
+  desktop panel shows it, and the Rust ingest uses it in camera transform
+  version 2 (`R_device_from_camera = Rz(−θ)·Rx(π)`, unit-tested axes for all
+  four angles, fixtures regenerated). Not verified on a real phone that the
+  browser rotates WebRTC frames exactly with that angle.
 - [Live sensor ingest](live-ingest.md) (contract v1, Rust side only):
   `verimap-protocol::live` parses and bounds `verimap-sensors` data-channel
   messages (typed rejects); `verimap-sim::live::LiveSession` sequences them

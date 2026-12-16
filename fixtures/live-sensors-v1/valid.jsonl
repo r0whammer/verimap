@@ -15,3 +15,5 @@
 {"v":1,"kind":"gps","seq":"12","t_us":"9200000","fix_unix_ms":"1765800004200","lat_deg":38.749,"lon_deg":-98.351,"alt_ellipsoid_m":-12.5,"h_acc_m":5.0,"v_acc_m":null,"heading_deg":null,"speed_mps":null}
 {"v":1,"kind":"orientation","seq":"13","t_us":"9300000","absolute":false,"quat_xyzw":[0.7071067811865476,0,0,0.7071067811865476]}
 {"v":1,"kind":"gps","seq":"14","t_us":"10200000","fix_unix_ms":"1765800005200","lat_deg":38.76,"lon_deg":-98.35,"alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":null,"heading_deg":null,"speed_mps":null}
+{"v":1,"kind":"screen","seq":"15","t_us":"10300000","angle_deg":90}
+{"v":1,"kind":"orientation","seq":"16","t_us":"10400000","absolute":true,"quat_xyzw":[0,0,0,1]}

@@ -158,6 +158,10 @@
           "description": "Refused messages.",
           "$ref": "#/$defs/U64String"
         },
+        "screen": {
+          "description": "Accepted screen-orientation samples.",
+          "$ref": "#/$defs/U64String"
+        },
         "unresolved": {
           "description": "Newest fixes that could not be placed: before the anchor or without\nan ellipsoidal altitude.",
           "$ref": "#/$defs/U64String"
@@ -173,6 +177,7 @@
         "gps",
         "orientation",
         "motion",
+        "screen",
         "poses",
         "unresolved",
         "pose_rejected"
@@ -599,6 +604,46 @@
             "t_us",
             "interval_ms"
           ]
+        },
+        {
+          "description": "Screen orientation: the W3C `screen.orientation.angle`. Sent after\nthe hello and on every change. Browsers rotate camera frames with\nthe screen, so this fixes the image axes relative to the device.",
+          "type": "object",
+          "properties": {
+            "angle_deg": {
+              "description": "Degrees: one of 0, 90, 180 or 270.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 270,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "screen"
+            },
+            "seq": {
+              "description": "Per-source message sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds of the change.",
+              "$ref": "#/$defs/U64String"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "seq",
+            "t_us",
+            "angle_deg"
+          ]
         }
       ]
     },
@@ -611,7 +656,7 @@
           "type": "boolean"
         },
         "camera_xyzw": {
-          "description": "`T_enu_from_camera` rotation `[x, y, z, w]`, camera axes right,\ndown, forward (device→camera transform version in the status).",
+          "description": "`T_enu_from_camera` rotation `[x, y, z, w]`, image axes right,\ndown, forward (device→camera transform version in the status).",
           "type": "array",
           "items": {
             "type": "number",
@@ -619,6 +664,17 @@
           },
           "maxItems": 4,
           "minItems": 4
+        },
+        "screen_angle_deg": {
+          "description": "Screen angle the camera transform used: the newest `screen` sample,\nor 0 (portrait) when none has been received.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "screen_reported": {
+          "description": "Whether `screen_angle_deg` was reported (false: assumed portrait).",
+          "type": "boolean"
         },
         "seq": {
           "description": "Sequence of the orientation message.",
@@ -634,6 +690,8 @@
         "seq",
         "t_us",
         "absolute",
+        "screen_angle_deg",
+        "screen_reported",
         "camera_xyzw"
       ]
     },

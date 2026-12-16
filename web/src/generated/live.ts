@@ -244,6 +244,19 @@ export type LiveMessageDto =
        * Contract major version; must be 1.
        */
       v: number;
+    }
+  | {
+      /**
+       * Degrees: one of 0, 90, 180 or 270.
+       */
+      angle_deg: number;
+      kind: 'screen';
+      seq: U64String;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
     };
 
 /**
@@ -302,13 +315,22 @@ export interface LiveOrientationDto {
    */
   absolute: boolean;
   /**
-   * `T_enu_from_camera` rotation `[x, y, z, w]`, camera axes right,
+   * `T_enu_from_camera` rotation `[x, y, z, w]`, image axes right,
    * down, forward (device→camera transform version in the status).
    *
    * @minItems 4
    * @maxItems 4
    */
   camera_xyzw: [number, number, number, number];
+  /**
+   * Screen angle the camera transform used: the newest `screen` sample,
+   * or 0 (portrait) when none has been received.
+   */
+  screen_angle_deg: number;
+  /**
+   * Whether `screen_angle_deg` was reported (false: assumed portrait).
+   */
+  screen_reported: boolean;
   seq: U64String;
   t_us: U64String;
 }
@@ -438,6 +460,7 @@ export interface LiveCountsDto {
   poses: U64String;
   received: U64String;
   rejected: U64String;
+  screen: U64String;
   unresolved: U64String;
 }
 

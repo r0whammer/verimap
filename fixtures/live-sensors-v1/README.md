@@ -10,9 +10,11 @@ first-fix anchor policy.
   third anchors the scene, then a north-east pose paired with an
   orientation, an exact duplicate, a late fix and orientation (history
   only), a south-west pose below the anchor (negative ENU on every axis),
-  and a fix about 1.1 km north whose pose the 1 km live site refuses.
+  a fix about 1.1 km north whose pose the 1 km live site refuses, then a
+  landscape screen angle (90°) and an orientation whose camera rotation
+  uses it.
 - `invalid.jsonl`: a sample before the hello, then one example of each
-  reject code. Lines 1, 2 and 16 are valid so that sequencing rejects
+  reject code. The last line is a screen angle of 45°. Lines 1, 2 and 16 are valid so that sequencing rejects
   (conflicting duplicate, outside window) have something to conflict with.
 - `expected.json`: the `LiveIngestEventDto` each file produces. Rust
   (`cargo test -p verimap-sim --lib live`), Node-hosted WASM

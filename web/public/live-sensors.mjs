@@ -82,7 +82,7 @@ export function createSensorSender(channel, options = {}) {
   const minGap = { motion: 1000 / MOTION_MAX_HZ - 1, orientation: 1000 / ORIENTATION_MAX_HZ - 1 };
   const last = {};
   const stats = {
-    sent: { hello: 0, gps: 0, orientation: 0, motion: 0 },
+    sent: { hello: 0, gps: 0, orientation: 0, motion: 0, screen: 0 },
     dropped: { motion: 0, orientation: 0 },
     throttled: { motion: 0, orientation: 0 },
     notOpen: 0,
@@ -99,7 +99,9 @@ export function createSensorSender(channel, options = {}) {
   const originWallMs = Date.now();
   let seq = 0n;
   let helloSent = false;
-  let pendingGps;
+  // GPS and screen messages are never dropped: the newest of each is held
+  // until the channel opens.
+  const pending = new Map();
 
   function write(message) {
     const text = JSON.stringify(message);
@@ -135,7 +137,7 @@ export function createSensorSender(channel, options = {}) {
       return false;
     }
     if (channel.readyState !== 'open' || !hello()) {
-      if (kind === 'gps') pendingGps = [fields, tMs];
+      if (kind === 'gps' || kind === 'screen') pending.set(kind, [fields, tMs]);
       else stats.notOpen++;
       return false;
     }
@@ -164,10 +166,10 @@ export function createSensorSender(channel, options = {}) {
     return true;
   }
   function onOpen() {
-    if (!hello() || !pendingGps) return;
-    const [fields, tMs] = pendingGps;
-    pendingGps = undefined;
-    submit('gps', fields, tMs);
+    if (!hello()) return;
+    const held = [...pending].sort((a, b) => a[1][1] - b[1][1]);
+    pending.clear();
+    for (const [kind, [fields, tMs]] of held) submit(kind, fields, tMs);
   }
   channel.addEventListener?.('open', onOpen);
   if (channel.readyState === 'open') onOpen();
@@ -208,7 +210,14 @@ async function permissionState(name) {
  * reported through `onState` and `snapshot()` instead.
  */
 export function startPhoneSensors({ sender, permission = Promise.resolve('granted'), onState }) {
-  const state = { motion: 'waiting', orientation: 'waiting', gps: 'waiting', gpsAccuracy: null };
+  const state = {
+    motion: 'waiting',
+    orientation: 'waiting',
+    gps: 'waiting',
+    gpsAccuracy: null,
+    screen: 'waiting',
+    screenAngle: null,
+  };
   let stopped = false;
   let absoluteSeen = false;
   let lastMotionMs;
@@ -311,6 +320,28 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
     set('gps', error.code === 1 ? 'denied' : error.code === 3 ? 'timeout' : 'unavailable');
   }
 
+  // Browsers rotate camera frames with the screen, so the desktop needs the
+  // W3C screen angle to know the image axes (docs/live-sensors.md). Sent at
+  // start and on every change, never throttled or dropped.
+  let lastAngle;
+  function onScreen() {
+    const angle = screenAngle();
+    if (angle === null) {
+      set('screen', 'unavailable');
+      return;
+    }
+    if (angle === lastAngle) return;
+    lastAngle = angle;
+    state.screenAngle = angle;
+    if (state.screen === 'active') onState?.(snapshot());
+    set('screen', 'active');
+    sender.submit('screen', { angle_deg: angle }, performance.now());
+  }
+  const screenOrientation = globalThis.screen?.orientation;
+  if (screenOrientation?.addEventListener) screenOrientation.addEventListener('change', onScreen);
+  else globalThis.addEventListener?.('orientationchange', onScreen);
+  onScreen();
+
   const geolocation = globalThis.navigator?.geolocation;
   if (geolocation) {
     watch = geolocation.watchPosition(onPosition, onPositionError, {
@@ -352,12 +383,38 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
       globalThis.removeEventListener('devicemotion', onMotion);
       globalThis.removeEventListener('deviceorientationabsolute', onAbsolute);
       globalThis.removeEventListener('deviceorientation', onRelative);
+      if (screenOrientation?.removeEventListener)
+        screenOrientation.removeEventListener('change', onScreen);
+      else globalThis.removeEventListener?.('orientationchange', onScreen);
     },
   };
 }
 
+/** W3C screen angle snapped to 0, 90, 180 or 270, or null if unknown. */
+export function screenAngle() {
+  const angle = globalThis.screen?.orientation?.angle ?? globalThis.orientation;
+  if (!Number.isFinite(angle)) return null;
+  return (((Math.round(angle / 90) * 90) % 360) + 360) % 360;
+}
+
+/** Plain words for a screen angle. */
+export const screenName = (angle) =>
+  angle === 90 || angle === 270
+    ? 'landscape'
+    : angle === 180
+      ? 'portrait (upside down)'
+      : 'portrait';
+
 /** Plain-text lines describing sensor state for the phone page. */
-export function describeSensors({ motion, orientation, gps, gpsAccuracy, stats }) {
+export function describeSensors({
+  motion,
+  orientation,
+  gps,
+  gpsAccuracy,
+  screen,
+  screenAngle: angle,
+  stats,
+}) {
   const lines = [
     {
       waiting: 'GPS: waiting for a fix…',
@@ -379,6 +436,11 @@ export function describeSensors({ motion, orientation, gps, gpsAccuracy, stats }
       denied: 'Orientation denied. Allow the Sensors permission for the browser.',
       unavailable: 'No orientation sensor.',
     }[orientation],
+    {
+      waiting: 'Screen: checking rotation…',
+      active: `Screen: ${screenName(angle)} (${angle}°)`,
+      unavailable: 'Screen rotation unknown; assuming portrait.',
+    }[screen],
   ];
   const dropped = stats.dropped.motion + stats.dropped.orientation;
   if (dropped)

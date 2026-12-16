@@ -148,6 +148,23 @@ pub enum LiveMessageDto {
         /// Sampling interval, milliseconds, in (0, 1000].
         interval_ms: f64,
     },
+    /// Screen orientation: the W3C `screen.orientation.angle`. Sent after
+    /// the hello and on every change. Browsers rotate camera frames with
+    /// the screen, so this fixes the image axes relative to the device.
+    Screen {
+        /// Contract major version; must be 1.
+        #[schemars(range(min = 1, max = 1))]
+        v: u64,
+        /// Per-source message sequence.
+        #[schemars(with = "U64String")]
+        seq: String,
+        /// `phone-perf` microseconds of the change.
+        #[schemars(with = "U64String")]
+        t_us: String,
+        /// Degrees: one of 0, 90, 180 or 270.
+        #[schemars(range(min = 0, max = 270))]
+        angle_deg: u64,
+    },
 }
 
 /// A validated hello.
@@ -206,6 +223,13 @@ pub struct MotionSample {
     pub interval_ms: f64,
 }
 
+/// A validated screen orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenSample {
+    /// W3C `screen.orientation.angle`: 0, 90, 180 or 270 degrees.
+    pub angle_deg: u16,
+}
+
 /// A validated non-hello payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveSample {
@@ -215,6 +239,8 @@ pub enum LiveSample {
     Orientation(OrientationSample),
     /// Raw motion.
     Motion(MotionSample),
+    /// Screen orientation.
+    Screen(ScreenSample),
 }
 
 impl LiveSample {
@@ -224,6 +250,7 @@ impl LiveSample {
             Self::Gps(_) => "gps",
             Self::Orientation(_) => "orientation",
             Self::Motion(_) => "motion",
+            Self::Screen(_) => "screen",
         }
     }
 }
@@ -349,7 +376,7 @@ pub fn parse_live_message(text: &str) -> Result<LiveMessage, LiveParseError> {
         _ => return Err(LiveParseError::Malformed),
     }
     match object.get("kind").and_then(Value::as_str) {
-        Some("hello" | "gps" | "orientation" | "motion") => {}
+        Some("hello" | "gps" | "orientation" | "motion" | "screen") => {}
         Some(_) => return Err(LiveParseError::UnknownKind),
         None => return Err(LiveParseError::Malformed),
     }
@@ -483,6 +510,26 @@ fn validate(dto: LiveMessageDto) -> Result<LiveMessage, LiveParseError> {
                     gyro_rps: vector("gyro_rps", gyro_rps, MAX_GYRO_RPS)?,
                     interval_ms,
                 }),
+            })
+        }
+        LiveMessageDto::Screen {
+            v: _,
+            seq,
+            t_us,
+            angle_deg,
+        } => {
+            let (seq, t_us) = (u64_field("seq", &seq)?, u64_field("t_us", &t_us)?);
+            let angle_deg = match angle_deg {
+                0 => 0,
+                90 => 90,
+                180 => 180,
+                270 => 270,
+                _ => return Err(LiveParseError::OutOfRange { field: "angle_deg" }),
+            };
+            Ok(LiveMessage::Sample {
+                seq,
+                t_us,
+                sample: LiveSample::Screen(ScreenSample { angle_deg }),
             })
         }
     }
@@ -694,7 +741,12 @@ pub struct LiveOrientationDto {
     pub t_us: U64String,
     /// False when yaw is arbitrary: do not read a heading from it.
     pub absolute: bool,
-    /// `T_enu_from_camera` rotation `[x, y, z, w]`, camera axes right,
+    /// Screen angle the camera transform used: the newest `screen` sample,
+    /// or 0 (portrait) when none has been received.
+    pub screen_angle_deg: u16,
+    /// Whether `screen_angle_deg` was reported (false: assumed portrait).
+    pub screen_reported: bool,
+    /// `T_enu_from_camera` rotation `[x, y, z, w]`, image axes right,
     /// down, forward (device→camera transform version in the status).
     pub camera_xyzw: [f64; 4],
 }
@@ -753,6 +805,8 @@ pub struct LiveCountsDto {
     pub orientation: U64String,
     /// Accepted motion samples.
     pub motion: U64String,
+    /// Accepted screen-orientation samples.
+    pub screen: U64String,
     /// Poses admitted to the scene.
     pub poses: U64String,
     /// Newest fixes that could not be placed: before the anchor or without

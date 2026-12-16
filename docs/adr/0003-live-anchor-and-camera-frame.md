@@ -26,13 +26,21 @@ a defined camera frame.
   (`[x, y, z, w]`): camera x right = device x, camera y down = −device y,
   camera z forward = −device z (rear camera). Zero lever arm. Changing it
   bumps `CAMERA_TRANSFORM_VERSION`.
+- **Camera frame, version 2 (amendment, 2026-12-15).** Browsers rotate
+  camera frames with the screen, so the phone sends a `screen` message with
+  the W3C screen angle θ and `R_device_from_camera = Rz(−θ) · Rx(π)`
+  (`[cos(θ/2), −sin(θ/2), 0, 0]`); θ = 0 equals version 1. The newest
+  in-order angle applies; θ defaults to 0 until one arrives, and the
+  orientation output says whether it was reported.
 
 ## Consequences
 
 - A walk beyond 1 km from the anchor needs a new session or a later
   re-anchoring design; the 20 m threshold trades start-up time for anchor
   quality and can be revisited with field data.
-- Lens offset (a few centimetres on a Pixel 7), screen-orientation changes
-  and per-device calibration are not modelled.
+- Lens offset (a few centimetres on a Pixel 7) and per-device calibration
+  are not modelled. Screen rotation is modelled from version 2, assuming
+  the browser rotates WebRTC frames exactly with the screen angle; that is
+  unverified on a real phone.
 - Pose uncertainty uses the browser's 95 % accuracies as circular normal
   radii; this is an assumption about browser semantics, not a calibration.
