@@ -4,9 +4,24 @@
 // Streams Chromium's fake camera over WebRTC between two pages, then checks
 // that the desktop tap delivers timestamped frames, respects its rate cap and
 // counts drops behind a slow processor. If scripts/fetch-live-depth.sh has
-// been run, it also runs the experimental depth processor on one frame.
+// been run, it also exercises the depth worker and benchmark.
 import assert from 'node:assert/strict';
+import { intrinsics, measuredFov } from '../public/live-intrinsics.mjs';
 import { chromium } from '@playwright/test';
+
+const longFov = measuredFov(2, 1);
+assert.equal(longFov, 90);
+assert.equal(measuredFov(0, 1), undefined);
+assert.equal(measuredFov(1, NaN), undefined);
+assert.equal(intrinsics(0, 400, longFov), undefined);
+assert.equal(intrinsics(400, 300, 180), undefined);
+const landscape = intrinsics(400, 300, longFov);
+const portrait = intrinsics(300, 400, longFov);
+assert.equal(landscape.horizontal, portrait.vertical);
+assert.equal(landscape.vertical, portrait.horizontal);
+assert.ok(Math.abs(landscape.fx - 200) < 1e-6);
+assert.equal(landscape.fx, landscape.fy);
+assert.equal(intrinsics(200, 150, longFov).fx, landscape.fx / 2);
 
 const base = process.env.LIVE_URL ?? 'https://127.0.0.1:4417';
 const browser = await chromium.launch({
@@ -148,7 +163,31 @@ try {
   assert.equal(slow.sampled, slow.processed + slow.dropped);
   assert.ok(slow.meanLatencyMs >= 395);
 
-  // 3. Optional: experimental depth on one tapped frame.
+  // 3. Test the depth UI over the live sink, including aborting a load.
+  await desktop.evaluate(async () => {
+    const { attachLiveFrames } = await import('/live-frames.mjs');
+    const root = document.createElement('div');
+    document.body.append(root);
+    const mounted = attachLiveFrames(globalThis.sink, root);
+    globalThis.frameTap = mounted.tap;
+    mounted.tap.start();
+    mounted.toggle.click();
+  });
+  const processor = desktop.getByRole('combobox', { name: 'Frame processor' });
+  await processor.selectOption({ index: 1 });
+  await processor.selectOption({ index: 0 });
+  await desktop.getByText('Camera field of view', { exact: true }).click();
+  await desktop.getByLabel('Span (m)').fill('2');
+  await desktop.getByLabel('Distance (m)').fill('1');
+  await desktop.getByRole('button', { name: 'Estimate angle' }).click();
+  await desktop.getByText(/Estimated .*focal/).waitFor();
+  assert.equal(Number(await desktop.getByLabel('Long edge (degrees)').inputValue()), 90);
+  await desktop.getByText('Camera field of view', { exact: true }).click();
+  await desktop.waitForFunction(() => globalThis.frameTap.stats().processed > 0);
+  assert.equal(await desktop.evaluate(() => globalThis.frameTap.stats().errors), 0);
+  await desktop.evaluate(() => globalThis.frameTap.stop());
+
+  // 4. Optional: experimental depth on three tapped frames.
   results.depth = await desktop.evaluate(async () => {
     const head = await fetch('/live-depth/depth-anything-v2-small.onnx', { method: 'HEAD' });
     if (!head.ok) return { skipped: 'run scripts/fetch-live-depth.sh to enable' };
@@ -187,6 +226,15 @@ try {
   if (!results.depth.skipped) {
     assert.ok(results.depth.frames >= 1, JSON.stringify(results.depth));
     assert.ok(results.depth.range.max > results.depth.range.min);
+    assert.equal(results.depth.errors, 0);
+    await desktop.evaluate(() => globalThis.frameTap.start());
+    await processor.selectOption({ index: 1 });
+    await desktop.getByRole('button', { name: 'Benchmark depth' }).click({ timeout: 60000 });
+    const report = desktop.getByText(/5 frames .*median inference/);
+    await report.waitFor({ timeout: 90000 });
+    results.benchmark = await report.innerText();
+    await processor.selectOption({ index: 0 });
+    await desktop.evaluate(() => globalThis.frameTap.stop());
   }
 
   await phone.evaluate(async () => {
@@ -197,7 +245,7 @@ try {
   });
   await desktop.evaluate(async () => (await globalThis.disconnect)());
 
-  // 4. The viewer page mounts the toggle and overlay (no stream needed).
+  // 5. The viewer page mounts the toggle and overlay (no stream needed).
   const viewer = await browser.newPage({ ignoreHTTPSErrors: true });
   viewer.on('pageerror', (error) => console.error('viewer', error));
   await viewer.goto(new URL('/live.html', base).href);

@@ -140,6 +140,10 @@ Each step can be inspected in the browser.
   callbacks while it works. A Worker is required before real use. WebGPU
   throughput on a laptop GPU was **not measured**.
 
+**Implementation update.** The [frame tap](../live-frames.md) now runs
+inference in a dedicated worker and supports manual calibration of the
+streamed field of view. The measurements below describe the original spike.
+
 ## Verified vs assumed
 
 Verified in this spike:

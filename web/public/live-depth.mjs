@@ -11,6 +11,8 @@
 // must not be turned into 3D points or map chunks without a separate scale
 // and shift estimate (ADR 0004). The preview is for inspection only.
 
+export { createDepthProcessor } from './live-depth-client.mjs';
+
 const BASE = '/live-depth/';
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
@@ -38,7 +40,7 @@ function colour(t) {
   return [r * 255, g * 255, b * 255];
 }
 
-export async function createDepthProcessor({ longSide = 266 } = {}) {
+export async function createInferenceEngine({ longSide = 266 } = {}) {
   const ort = await import(BASE + 'ort.webgpu.min.mjs');
   // Explicit local path for the WebAssembly runtime; never a CDN.
   ort.env.wasm.wasmPaths = BASE;
