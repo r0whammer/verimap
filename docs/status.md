@@ -404,8 +404,10 @@ Phone-path tracking: #63. Simulated LiDAR
   the gitignored `.cache/`. It outputs relative inverse depth only: no
   metric scale, 3D points or map updates. `web/scripts/test-live-frames.mjs`
   passed in headless Chromium on WSL2 with a fake camera over loopback
-  WebRTC. The depth pass used the WASM provider at 1.1–1.4 s per 266 × 196
-  frame on the main thread. Not verified: WebGPU speed, real phone video,
+  WebRTC. The depth worker's five-frame benchmark measured 734 ms median
+  inference at 266 × 196 with WASM (1.2 processed fps, 15 busy drops).
+  The viewer accepts a measured field of view for the camera. Not verified:
+  WebGPU speed, real phone video,
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
