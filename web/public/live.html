@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Live camera · VeriMap</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --mint: #73e8c6;
+        --muted: #acc2cc;
+        background: #091721;
+        color: #edf6ff;
+        font:
+          1rem/1.5 system-ui,
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        max-width: 88rem;
+        margin: auto;
+        padding: clamp(1rem, 3vw, 3rem);
+      }
+      header,
+      footer,
+      .link,
+      .brand {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+      }
+      header {
+        margin-bottom: 1.25rem;
+      }
+      .brand {
+        font-weight: 700;
+        font-size: 1.2rem;
+      }
+      svg,
+      a {
+        color: var(--mint);
+      }
+      .brand span {
+        border-left: 1px solid #35505e;
+        padding-left: 0.75rem;
+        font-weight: 400;
+        color: var(--muted);
+      }
+      button {
+        background: #132a38;
+        border: 1px solid #35505e;
+        color: inherit;
+        padding: 0.65rem 1rem;
+        font: 600 0.95rem system-ui;
+        border-radius: 0.55rem;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #214153;
+      }
+      :focus-visible {
+        outline: 3px solid var(--mint);
+        outline-offset: 4px;
+      }
+      main {
+        position: relative;
+        display: grid;
+        place-items: center;
+        min-height: min(73dvh, 53rem);
+        border: 1px solid #284351;
+        border-radius: 1rem;
+        overflow: hidden;
+        background:
+          radial-gradient(#25404e 1px, transparent 1px) center / 21px 21px,
+          #08131b;
+      }
+      section {
+        max-width: 32rem;
+        background: #102533;
+        padding: clamp(1rem, 4vw, 2.4rem);
+        margin: 1.2rem;
+        border: 1px solid #2b4857;
+        border-radius: 0.9rem;
+        box-shadow: 0 1rem 3rem #0004;
+        min-width: 0;
+      }
+      h1 {
+        font-size: clamp(1.45rem, 3vw, 1.85rem);
+        margin: 0 0 0.8rem;
+        line-height: 1.2;
+      }
+      p {
+        margin: 0.8rem 0;
+        color: #c5d7df;
+      }
+      .link {
+        gap: 0.6rem;
+      }
+      a {
+        overflow-wrap: anywhere;
+        text-underline-offset: 0.22em;
+      }
+      #code {
+        text-align: center;
+        display: block;
+        font: 600 clamp(1.8rem, 8vw, 3.75rem) monospace;
+        letter-spacing: 0.12em;
+        padding: 0.25em 0 0.25em 0.12em;
+        color: var(--mint);
+        background: #091721;
+        border-radius: 0.55rem;
+        user-select: all;
+      }
+      #retry,
+      #play {
+        color: #08202a;
+        background: var(--mint);
+      }
+      #play {
+        z-index: 1;
+      }
+      video {
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: black;
+      }
+      footer {
+        margin-top: 1rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      #status {
+        color: #edf6ff;
+        overflow-wrap: anywhere;
+      }
+      #status::before {
+        content: '';
+        display: inline-block;
+        width: 0.55rem;
+        height: 0.55rem;
+        margin-right: 0.5rem;
+        border-radius: 50%;
+        background: #f6c579;
+      }
+      #status.live::before {
+        background: var(--mint);
+      }
+      details {
+        margin-top: 1.2rem;
+        border-top: 1px solid #2b4857;
+        padding-top: 0.6rem;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        min-height: 44px;
+        display: flex;
+        align-items: center;
+      }
+      #map-panel {
+        margin-top: 1rem;
+        padding: 1rem;
+        border: 1px solid #284351;
+        border-radius: 1rem;
+        background: #102533;
+      }
+      #map-panel header {
+        margin-bottom: 0.65rem;
+      }
+      #map-status {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      #map {
+        height: clamp(17rem, 42vh, 34rem);
+        overflow: hidden;
+        border-radius: 0.65rem;
+      }
+      #map .cesium-widget,
+      #map canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #map .cesium-widget-credits {
+        position: absolute;
+        bottom: 0;
+      }
+      #map {
+        position: relative;
+      }
+      details p {
+        font-size: 0.95rem;
+      }
+    </style>
+    <script type="module" src="./live-viewer.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg
+          width="28"
+          height="28"
+          viewBox="0 0 28 28"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path d="M2 6 10 3 18 6 26 3V22L18 25 10 22 2 25ZM10 3V22M18 6V25" />
+        </svg>
+        VeriMap <span>Live camera</span>
+      </div>
+      <button id="stop">Stop pairing</button>
+    </header>
+    <main>
+      <video hidden autoplay muted playsinline controls aria-label="Live phone camera"></video>
+      <button hidden id="play">Play live video</button>
+      <section>
+        <h1>Pair your phone</h1>
+        <div id="instructions">
+          <p>Connect to the same Wi-Fi and open this link in Chrome on your phone.</p>
+          <div class="link">
+            <a id="url"></a>
+            <button id="copy">Copy link</button>
+          </div>
+          <p>
+            Enter this code on your phone and start streaming. Only share it with the device you
+            want to connect.
+          </p>
+          <output id="code" aria-label="Pairing code">······</output>
+        </div>
+        <button id="retry" hidden>Pair again</button>
+        <details>
+          <summary>Troubleshooting</summary>
+          <p>
+            <strong>Video never appears:</strong> the phone's browser may block direct Wi-Fi
+            connections. In Vanadium (GrapheneOS), open Settings → Privacy and security → WebRTC IP
+            handling policy and allow local connections, or use Google Chrome on the phone.
+          </p>
+          <p>
+            <strong>Still failing:</strong> use the same Wi-Fi network on both devices, avoid guest
+            or isolated networks, and turn off VPNs.
+          </p>
+          <p>
+            <strong>Code rejected:</strong> codes work once and expire after 5 minutes. Pair again
+            for a new code.
+          </p>
+          <p>
+            <strong>No GPS or motion data:</strong> allow location for the phone's browser and for
+            this site. On GrapheneOS, also allow the browser's per-app Sensors permission. The phone
+            page lists each sensor's state.
+          </p>
+        </details>
+      </section>
+    </main>
+    <aside id="map-panel" hidden>
+      <header><strong>Phone trail · North up</strong><output id="map-status"></output></header>
+      <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+    </aside>
+    <aside id="sensors" hidden></aside>
+    <footer>
+      <output id="status">Starting pairing…</output>
+      <div id="frame-tap"></div>
+      <span>Local video · No audio or recording</span>
+    </footer>
+  </body>
+</html>

@@ -14,7 +14,8 @@ use crate::camera::{Calibration, CameraTrack, ImageDetection};
 
 const POSE: &str = "phone-pose";
 const CAMERA: &str = "phone-camera";
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size in bytes of one phone-v1 sidecar, before parsing.
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 // A depth event can retain a full 32x32 patch in the journal.
 const MAX_EVENTS: usize = 4096;
 

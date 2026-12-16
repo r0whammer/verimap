@@ -9,6 +9,11 @@ pub enum GeometryError {
         /// Offending field.
         field: &'static str,
     },
+    /// A finite value outside its accepted range.
+    OutOfRange {
+        /// Offending field.
+        field: &'static str,
+    },
     /// A quaternion whose norm is not within [`crate::ROTATION_NORM_TOLERANCE`] of 1.
     /// The value is not renormalized.
     RotationNotUnit,
@@ -37,6 +42,7 @@ impl fmt::Display for GeometryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NonFinite { field } => write!(f, "{field}: not a finite number"),
+            Self::OutOfRange { field } => write!(f, "{field}: out of range"),
             Self::RotationNotUnit => {
                 write!(
                     f,

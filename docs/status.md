@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -348,11 +348,70 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
-- [Phone replay](phone-replay.md) accepts synthetic frame products and
-  derived poses through the Rust API. Real recordings and streaming remain
-  under #30 and #31.
-- `just bench` records rendering and playback metrics. The LAN demo and
-  gateway remain planned.
+- [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
+  `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
+  #31). Physical-device validation is pending. The recording uses a local
+  origin at the demo site and makes no GPS alignment claim.
+- `/camera.html` records camera-only video without WebXR. Paired live video
+  (#77, first step): `node scripts/live-server.mjs <LAN-IP> 4173 <cert-dir>`
+  serves `/live.html` (desktop) and `/camera.html` (phone), relays WebRTC
+  offers with a one-time six-digit code, and the video flows directly between
+  devices. Verified by `web/scripts/test-live.mjs` (two Chromium pages) and
+  manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
+  local WebRTC in Vanadium ([troubleshooting](demo-lan.md)).
+- Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
+  sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
+  (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion
+  first under back-pressure; `live.html` validates each message and shows a
+  text panel with rates, ages, stale state, rejects and sequence gaps.
+  Tested in Chromium only: `web/scripts/test-live-sensors-unit.mjs`
+  (quaternion angles, sender throttle/drop/size, validator, sequencing) and
+  `web/scripts/test-live-sensors.mjs` (two headless pages over a real data
+  channel with synthetic DOM sensor events and emulated geolocation, plus
+  malformed messages and forced drops). **Not yet tried on a real phone**:
+  sensor permissions (including GrapheneOS's Sensors permission), event
+  timestamps, rates and the reported altitude datum are unverified.
+- [Clock alignment](live-frames.md#frame-clocks) estimates phone time for
+  desktop frames via WebRTC probes. Chromium loopback confirms offset
+  transfer and mapped receipt times. Capture time can be absent, and
+  its accuracy remains unverified. These samples do not yet update the map.
+- Phone rotation: `camera.html` lays out for landscape and sends a `screen`
+  message (W3C screen angle 0/90/180/270) at start and on each change; the
+  desktop panel shows it, and the Rust ingest uses it in camera transform
+  version 2 (`R_device_from_camera = Rz(−θ)·Rx(π)`, unit-tested axes for all
+  four angles, fixtures regenerated). Not verified on a real phone that the
+  browser rotates WebRTC frames exactly with that angle.
+- [Live sensor ingest](live-ingest.md) (contract v1):
+  `verimap-protocol::live` parses and bounds `verimap-sensors` data-channel
+  messages (typed rejects); `verimap-sim::live::LiveSession` sequences them
+  per source, anchors at a configured point or the first fix with ≤ 20 m
+  accuracy ([ADR 0003](adr/0003-live-anchor-and-camera-frame.md)), converts
+  GPS to ENU (`verimap-geometry::EnuFrame`, fixture-tested) and passes poses
+  through the shared normalizer; orientation is paired through a versioned
+  device→camera transform; motion is validated, counted and retained only.
+  The WASM `LiveIngest` binding matches native fixture outcomes (`just live-replay`,
+  `just test-wasm`). A dedicated worker on `live.html` uses it to render a
+  north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
+  with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
+  walk and reconstructed surfaces are still pending.
+- Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
+  `/live.html` samples decoded frames at a capped rate and size, attaches
+  timestamps from the desktop's frame callbacks, drops frames while the
+  processor is busy, and shows stats in a toggled overlay. The default
+  processor is frame-difference motion. An opt-in experimental processor
+  runs Depth Anything V2 Small with ONNX Runtime Web. The model and runtime
+  come from `scripts/fetch-live-depth.sh`, pinned and SHA-256 checked into
+  the gitignored `.cache/`. It outputs relative inverse depth only: no
+  metric scale, 3D points or map updates. `web/scripts/test-live-frames.mjs`
+  passed in headless Chromium on WSL2 with a fake camera over loopback
+  WebRTC. The depth worker's five-frame benchmark measured 734 ms median
+  inference at 266 × 196 with WASM (1.2 processed fps, 15 busy drops).
+  The viewer accepts a measured field of view for the camera. Not verified:
+  WebGPU speed, real phone video,
+  depth quality, scale recovery, and any reconstruction quality.
+- [Phone replay](phone-replay.md) accepts derived poses and depth samples.
+  Real walk validation (#30) and desktop map import (#76) remain open.
+- `just bench` records rendering and playback metrics. The gateway remains planned.
 
 ### Debug truth (#9)
 

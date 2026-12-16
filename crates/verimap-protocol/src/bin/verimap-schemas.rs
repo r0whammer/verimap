@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use verimap_protocol::PROTOCOL_VERSION;
 use verimap_protocol::bridge::WorkerBridgeSchema;
+use verimap_protocol::live::{LIVE_CONTRACT_VERSION, LiveSensorsSchema};
 
 fn main() -> ExitCode {
     run(std::env::args_os().skip(1))
@@ -39,6 +40,15 @@ fn write_schemas(out_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let mut json = serde_json::to_string_pretty(&schema)?;
     json.push('\n');
     std::fs::write(out_dir.join("worker-bridge.schema.json"), json)?;
+    // The phone data-channel contract is versioned on its own (`v`).
+    let mut live = schemars::schema_for!(LiveSensorsSchema);
+    live.insert(
+        "x-verimap-live-contract-version".into(),
+        serde_json::to_value(LIVE_CONTRACT_VERSION)?,
+    );
+    let mut json = serde_json::to_string_pretty(&live)?;
+    json.push('\n');
+    std::fs::write(out_dir.join("live-sensors-v1.schema.json"), json)?;
     Ok(())
 }
 
@@ -55,6 +65,8 @@ mod tests {
         assert_eq!(run(std::iter::once(dir.clone().into())), ExitCode::SUCCESS);
         let written = std::fs::read_to_string(dir.join("worker-bridge.schema.json")).unwrap();
         assert!(written.contains("x-verimap-protocol-version"));
+        let live = std::fs::read_to_string(dir.join("live-sensors-v1.schema.json")).unwrap();
+        assert!(live.contains("x-verimap-live-contract-version"));
         // A file is not a directory, so the write fails and the process
         // reports it instead of claiming the schema was saved.
         let file = dir.join("not-a-directory");

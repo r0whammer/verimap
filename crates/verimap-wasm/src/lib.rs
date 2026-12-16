@@ -7,8 +7,11 @@
 
 #![forbid(unsafe_code)]
 
+mod live;
 mod session;
 mod storage;
+
+pub use live::LiveIngest;
 
 pub use session::{CORE_BUILD, CoreSession};
 use wasm_bindgen::prelude::wasm_bindgen;

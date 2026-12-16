@@ -1,0 +1,228 @@
+# Live phone sensor ingest (contract v1)
+
+A phone streams camera video plus GPS, orientation and motion samples to a
+desktop browser over WebRTC (`scripts/live-server.mjs`,
+`web/public/live-*.mjs`). The samples arrive as JSON text messages on the
+RTCDataChannel `verimap-sensors`. This page describes how the Rust core
+turns them into validated, bounded VeriMap observations.
+
+What exists: the contract DTOs and parser (`verimap-protocol::live`),
+WGS84 geodesy (`verimap-geometry`, `EnuFrame`), the per-stream session
+(`verimap-sim::live::LiveSession`) and a WASM binding (`LiveIngest`). The
+desktop viewer invokes the binding in a [dedicated worker](#desktop-map).
+No accelerometer integration, VIO, detection or surface reconstruction
+happens here.
+
+## Message contract v1
+
+The phone side emits exactly these JSON objects, each at most 2048 bytes
+of UTF-8. `u64` values are canonical decimal strings (no sign, no leading
+zeros). Every `t_us` is integer microseconds on the phone's monotonic
+`performance.now()` clock, clock domain `phone-perf`, per stream source.
+
+| `kind` | Fields |
+| --- | --- |
+| `hello` | `v`, `source` (32 hex digits), `clock` (`phone-perf`), `wall_unix_ms`, `t_us`, `ua` (≤ 200 characters) |
+| `gps` | `v`, `seq`, `t_us`, `fix_unix_ms`, `lat_deg`, `lon_deg`, `alt_ellipsoid_m` or null, `h_acc_m`, `v_acc_m` or null, `heading_deg` or null, `speed_mps` or null |
+| `orientation` | `v`, `seq`, `t_us`, `absolute`, `quat_xyzw` (`T_enu_from_device`) |
+| `motion` | `v`, `seq`, `t_us`, `accel_mps2` or null, `accel_incl_gravity_mps2` or null, `gyro_rps` or null, `interval_ms` |
+| `screen` | `v`, `seq`, `t_us`, `angle_deg` (0, 90, 180 or 270; anything else is `out_of_range`) |
+
+`seq` starts at `"0"` per source and increases by one per message of any
+kind after the hello. Non-hello messages carry no source: one
+`LiveIngest` serves one data channel, and every sample belongs to that
+channel's hello.
+
+The schema is generated: `schemas/live-sensors-v1.schema.json` and the
+TypeScript types `web/src/generated/live.ts` (`just gen`;
+`just check-generated` fails if they are stale). The types describe the
+messages; they validate nothing.
+
+## Validation (before any state changes)
+
+`parse_live_message` checks, in order, and returns the first failure as a
+typed `LiveParseError` with a stable wire code:
+
+1. size ≤ 2048 bytes (`too_large`);
+2. JSON object with an integer `v` (`malformed`), `v` = 1
+   (`unsupported_version`);
+3. `kind` is one of the four (`unknown_kind`);
+4. exact field set, types and arity (`malformed`; unknown fields are
+   refused, nullable fields may be null or absent). JSON cannot carry
+   NaN or infinity; a literal that overflows `f64` is `malformed`;
+5. field values:
+
+| Rule | Code |
+| --- | --- |
+| `u64` text: digits only, no leading zero | `invalid_u64` |
+| canonical digits above `u64::MAX` | `u64_overflow` |
+| finite numbers | `non_finite` |
+| latitude in [−90, 90], longitude in [−180, 180] | `out_of_range` |
+| `h_acc_m`, `v_acc_m` in (0, 10 000] m | `out_of_range` |
+| `alt_ellipsoid_m` in [−12 000, 100 000] m | `out_of_range` |
+| `heading_deg` in [0, 360); `speed_mps` in [0, 500] | `out_of_range` |
+| `interval_ms` in (0, 1000] | `out_of_range` |
+| ‖accel‖ ≤ 200 m/s² (≈ 20 g), ‖gyro‖ ≤ 50 rad/s | `out_of_range` |
+| `source` is 32 hex digits (stored lowercase); `ua` ≤ 200 characters, no control characters | `invalid_text` |
+| `clock` is `phone-perf` | `unsupported_clock` |
+| `|‖q‖ − 1| ≤ 1e-3`, then q is divided by ‖q‖ | `rotation_not_unit` |
+
+The quaternion tolerance (`QUAT_NORM_TOLERANCE`) is looser than the
+geometry crate's `1e-9` because browsers report rounded single-precision
+sensor fusion. After normalisation the value is within `1e-12` of unit.
+
+## Sequencing (per source, `phone-perf` only)
+
+`LiveSession` binds the first hello. An identical repeat is a duplicate;
+a different hello (another source, or the same source with another
+`t_us`) is `hello_conflict`, because its `phone-perf` clock may have a
+different origin. Start a new `LiveIngest` for it. A sample before any
+hello is `no_hello`.
+
+For each sample:
+
+- the same `seq` with identical content is a duplicate (no effect, counted);
+  different content is `conflicting_duplicate`;
+- a `seq` more than 4096 below the highest accepted one is
+  `outside_window` (duplicates can no longer be detected);
+- `t_us` before the hello's `t_us` is `before_hello`;
+- otherwise the sample is accepted. A sample whose `t_us` is not newer than
+  the newest accepted sample of the same kind is **late**: it is kept in
+  history (512 per kind) but never replaces the newer one or moves the
+  platform. Arrival order and `seq` order do not decide recency.
+
+`phone-perf` is never compared with `wall_unix_ms`, `fix_unix_ms` or any
+other clock. The live scene clock is *defined* from the bound source's
+clock: `tick = (t_us − hello.t_us) div 100 000` (100 ms ticks). The newest
+accepted orientation or GPS fix advances it with an ordinary
+`AdvanceClock` event; late samples never move it back.
+
+## Anchoring
+
+A live scene needs an immutable WGS84 anchor ([ADR 0003](adr/0003-live-anchor-and-camera-frame.md)).
+
+- **Configured** (`LiveIngest.withAnchor(lon, lat, ellipsoidal_h)`): the
+  scene exists from the start.
+- **First fix** (default, `new LiveIngest()`): the first *newest* GPS fix
+  with an ellipsoidal altitude, horizontal 95 % accuracy ≤ 20 m
+  (`ANCHOR_MAX_H_ACC_M`) and |latitude| ≤ 85° becomes the anchor. Its
+  sequence, `t_us` and accuracies are recorded in the status
+  (`origin: first_fix`). Until then fixes count as `unresolved` and no
+  coordinates are produced.
+
+The anchor creates a live site `live-phone`: ENU, ±1 km east and north,
+−200 m to +300 m vertically. Heights are ellipsoidal throughout; the anchor
+height is the fix's `alt_ellipsoid_m`, never mean sea level.
+
+## Poses
+
+Each newest fix after anchoring:
+
+1. needs `alt_ellipsoid_m` (otherwise `unresolved`; no height is invented);
+2. converts to ENU with `EnuFrame` (f64 WGS84; tested against
+   independently computed fixtures in `scripts/enu_reference.py`, round
+   trips within 1e-6 m over ±2 km);
+3. enters the shared `Normalizer` as an `ObservationPayload::Pose` from
+   source `phone-live-pose` in the scene frame, exactly like simulated and
+   replayed poses. Horizontal 1σ = `h_acc_m / 2.4477` (browsers report a
+   95 % radius; 2.4477 = √(−2 ln 0.05) for a circular normal). A position
+   outside the site or σ above 100 m is refused there and reported in
+   `pose_rejects` (`pose_rejected` with the normaliser's field);
+4. reports vertical 1σ = `v_acc_m / 1.96` when given (not yet used by the
+   scene);
+5. pairs with the newest orientation whose `t_us` is within 250 ms
+   (`ORIENTATION_PAIR_US`), no interpolation.
+
+Poses are not scene events (as for simulated poses); 128 are retained.
+
+### Orientation and the camera
+
+`quat_xyzw` is `T_enu_from_device` in the W3C device frame (x right,
+y up along the screen, z out of the screen). The rear camera optical frame
+used by VeriMap is image x right, y down, z forward. Device→camera
+transform **version 2** accounts for screen rotation, because browsers
+rotate camera frames to stay upright on screen: with screen angle θ (the
+newest in-order `screen` sample, else 0),
+`R_device_from_camera = Rz(−θ) · Rx(π) = [cos(θ/2), −sin(θ/2), 0, 0]`
+(`[x, y, z, w]`), zero lever arm. θ = 0 is version 1's half turn about
+device x; at θ = 90 image right is −device y and image down is −device x.
+Reported orientations are
+`T_enu_from_camera = T_enu_from_device · T_device_from_camera` and carry
+`screen_angle_deg` and `screen_reported` (false: no `screen` sample yet,
+portrait assumed). The angle in force when the orientation is processed is
+used, not one interpolated to its `t_us`, so frames right around a rotation
+can be mislabelled. Late `screen` samples are history only. When
+`absolute` is false the yaw reference is arbitrary; the flag is passed
+through and must not be read as a north heading.
+
+### Motion
+
+Motion samples are validated, counted, retained (512) and reported as a
+rate (`motion_rate_hz`, from in-order samples). They are not integrated:
+no dead reckoning.
+
+## Binding and limits
+
+`LiveIngest.push(messages: string[])` takes at most 256 raw messages
+(`batch_too_large` refuses the whole batch) and returns one JSON
+`LiveIngestEventDto`: `processed`, `accepted`, `duplicates`, `late`,
+`rejected`, per-message `rejects` (`index`, `code`, `field`), a newly
+chosen `anchor`, admitted `poses`, `pose_rejects`, the newest
+`orientation`, committed `events`, and `status` (phase, anchor, counts,
+tick, journal size, state hash, motion rate). Splitting a stream into
+different batches produces the same state.
+
+A full journal (200 000 events by default) stops processing with
+`stopped: journal_full`; later batches are not processed. Nothing is
+dropped silently.
+
+## Checks
+
+- `cargo test -p verimap-protocol --lib live` — parser unit and property
+  tests (NaN/Infinity, ranges, overflowing decimals, oversize, unknown
+  kind, bad version, quaternion tolerance, arbitrary text).
+- `cargo test -p verimap-sim --lib live` — sequencing, anchoring, ENU
+  poses, pairing, camera transform, bounds, batching invariance, and a
+  property test over arbitrary streams (balanced counters, determinism,
+  monotone clock, journal replay equal to live state).
+- `cargo test -p verimap-geometry --lib geodesy` — ECEF/ENU fixtures
+  including negative coordinates, and round-trip properties.
+- `just live-replay` (part of `just test`) — native vs Node-hosted WASM
+  outcomes for [the fixtures](../fixtures/live-sensors-v1/README.md),
+  compared with `expected.json`. `just test-wasm` runs the same fixtures
+  in headless Chromium.
+
+## Desktop map
+
+Run `just build` to prepare the local Cesium and WASM assets. Start
+`node scripts/live-server.mjs "$VERIMAP_LAN_IP" 4173 "$HOME/.config/verimap"`
+with the [LAN certificate](demo-lan.md). Open `/live.html` on the host and
+pair `/camera.html` on the phone. Allow location access. The map waits
+for an altitude and a horizontal accuracy of 20 m or better.
+
+Each sensor channel gets its own worker and volatile `LiveIngest` session.
+The viewer batches messages every 100 ms with at most one batch in flight
+and 256 messages waiting. Overflow stops mapping visibly and leaves video
+running. Disconnect discards the session. No demo journal is changed.
+
+The offline Cesium plan view follows the latest admitted position on a
+north-up local grid. The mint line covers up to 128 fixes. The blue ring
+shows horizontal 1σ. The gold line is the latest absolute optical bearing
+and disappears for near-vertical, relative, or stale (>2 s) orientation.
+The latest position is marked stale after 10 s. Ages use desktop receipt
+time. Altitude is used in geodesy, then flattened for this view. There
+are no remote imagery requests or reconstructed surfaces.
+
+To check on loopback, run the server with address `127.0.0.1` and port
+`4417`, then `node web/scripts/test-live-map.mjs`. The test sends fixture
+messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
+heading and teardown.
+
+## Contract questions
+
+- Re-hello: a reconnect or page reload cannot continue a session, because
+  nothing says whether `t_us` keeps its origin. A stream epoch (or a rule
+  that `source` is regenerated per page load) would allow resumption.
+- Samples whose `t_us` precedes the hello are refused; the phone should
+  send the hello before forwarding any sample captured earlier.
+- `heading_deg` and `speed_mps` are retained but unused.

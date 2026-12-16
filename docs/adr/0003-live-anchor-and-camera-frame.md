@@ -1,0 +1,46 @@
+# ADR 0003: Live phone anchor policy, clock and camera frame
+
+Date: 2026-12-15. Status: accepted.
+
+## Context
+
+Live phone streams (contract v1, docs/live-ingest.md) deliver GPS fixes
+anywhere on Earth, timestamps on the phone's own monotonic clock, and
+device attitude in the W3C device frame. The scene needs an immutable
+WGS84 anchor and a scene clock (CLAUDE.md §5), and future detections need
+a defined camera frame.
+
+## Decision
+
+- **Anchor.** A live session uses either a configured anchor or the first
+  newest GPS fix with an ellipsoidal altitude, horizontal 95 % accuracy
+  ≤ 20 m and |latitude| ≤ 85°. The anchor is recorded with its fix
+  sequence, time and accuracies and never moves. Before it exists, fixes
+  are unresolved. The live site spans ±1 km horizontally and −200 m to
+  +300 m vertically; leaving it refuses poses rather than re-anchoring.
+- **Clock.** The live scene clock is the bound source's `phone-perf`
+  clock, `tick = (t_us − hello.t_us) div 100 ms`. One session binds one
+  source; a different hello needs a new session. No other clock is
+  compared with it.
+- **Camera frame, version 1.** `R_device_from_camera = [1, 0, 0, 0]`
+  (`[x, y, z, w]`): camera x right = device x, camera y down = −device y,
+  camera z forward = −device z (rear camera). Zero lever arm. Changing it
+  bumps `CAMERA_TRANSFORM_VERSION`.
+- **Camera frame, version 2 (amendment, 2026-12-15).** Browsers rotate
+  camera frames with the screen, so the phone sends a `screen` message with
+  the W3C screen angle θ and `R_device_from_camera = Rz(−θ) · Rx(π)`
+  (`[cos(θ/2), −sin(θ/2), 0, 0]`); θ = 0 equals version 1. The newest
+  in-order angle applies; θ defaults to 0 until one arrives, and the
+  orientation output says whether it was reported.
+
+## Consequences
+
+- A walk beyond 1 km from the anchor needs a new session or a later
+  re-anchoring design; the 20 m threshold trades start-up time for anchor
+  quality and can be revisited with field data.
+- Lens offset (a few centimetres on a Pixel 7) and per-device calibration
+  are not modelled. Screen rotation is modelled from version 2, assuming
+  the browser rotates WebRTC frames exactly with the screen angle; that is
+  unverified on a real phone.
+- Pose uncertainty uses the browser's 95 % accuracies as circular normal
+  radii; this is an assumption about browser semantics, not a calibration.

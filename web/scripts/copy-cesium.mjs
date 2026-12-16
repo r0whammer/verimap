@@ -14,6 +14,8 @@ const target = new URL('../public/cesium/', import.meta.url).pathname;
 const stamp = join(target, '.version');
 
 const current = await readFile(stamp, 'utf8').catch(() => null);
+// The standalone LAN viewer has no Vite bundle or npm resolver.
+const bundle = join(target, 'Cesium.js');
 if (current !== version) {
   await rm(target, { recursive: true, force: true });
   for (const dir of ['Workers', 'ThirdParty', 'Assets', 'Widgets']) {
@@ -22,3 +24,4 @@ if (current !== version) {
   await writeFile(stamp, version);
   console.log(`copied Cesium ${version} assets to public/cesium/`);
 }
+await cp(join(source, 'Cesium.js'), bundle);

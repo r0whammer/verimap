@@ -1,0 +1,468 @@
+// Generated from schemas/live-sensors-v1.schema.json by web/scripts/gen-types.mjs.
+// Do not edit; run `just gen`. Types only: incoming data is validated in Rust.
+
+/**
+ * A live ingest answer.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveIngestEventDto".
+ */
+export type LiveIngestEventDto =
+  | {
+      /**
+       * New valid messages.
+       */
+      accepted: number;
+      /**
+       * The anchor, if it was chosen during this batch.
+       */
+      anchor?: LiveAnchorDto | null;
+      /**
+       * Exact repeats.
+       */
+      duplicates: number;
+      /**
+       * Committed scene events during this batch.
+       */
+      events: number;
+      /**
+       * Accepted but late samples (also counted in `accepted`).
+       */
+      late: number;
+      /**
+       * Newest orientation accepted during this batch.
+       */
+      orientation?: LiveOrientationDto | null;
+      /**
+       * Valid fixes whose pose was refused.
+       */
+      pose_rejects: LivePoseRejectDto[];
+      /**
+       * Poses admitted during this batch, in order.
+       */
+      poses: LivePoseDto[];
+      /**
+       * Messages in this batch that were processed (all of them, unless
+       * processing stopped).
+       */
+      processed: number;
+      /**
+       * Refused messages.
+       */
+      rejected: number;
+      /**
+       * One entry per refused message, in batch order.
+       */
+      rejects: LiveRejectDto[];
+      status: LiveStatusDto;
+      /**
+       * Why processing stopped early, if it did.
+       */
+      stopped?: LiveRejectCode | null;
+      type: 'batch';
+    }
+  | {
+      code: LiveBatchErrorCode;
+      /**
+       * Human-readable detail.
+       */
+      message: string;
+      type: 'error';
+    };
+/**
+ * A u64 as a canonical decimal string (no sign or leading zeros). Never convert it to a JavaScript Number unless it is known to be below 2^53.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "U64String".
+ */
+export type U64String = string;
+/**
+ * How the live session's anchor was chosen.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveAnchorOriginDto".
+ */
+export type LiveAnchorOriginDto = 'configured' | 'first_fix';
+/**
+ * Stable reason for refusing one message or pose.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveRejectCode".
+ */
+export type LiveRejectCode =
+  | 'too_large'
+  | 'malformed'
+  | 'unsupported_version'
+  | 'unknown_kind'
+  | 'invalid_u64'
+  | 'u64_overflow'
+  | 'non_finite'
+  | 'out_of_range'
+  | 'invalid_text'
+  | 'unsupported_clock'
+  | 'rotation_not_unit'
+  | 'no_hello'
+  | 'hello_conflict'
+  | 'conflicting_duplicate'
+  | 'outside_window'
+  | 'before_hello'
+  | 'pose_rejected'
+  | 'journal_full'
+  | 'scene_refused';
+/**
+ * Lifecycle of a live ingest session.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePhaseDto".
+ */
+export type LivePhaseDto = 'awaiting_hello' | 'awaiting_anchor' | 'anchored';
+/**
+ * Why a whole batch was refused.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveBatchErrorCode".
+ */
+export type LiveBatchErrorCode = 'batch_too_large';
+/**
+ * One message as it appears on the data channel. The schema documents the
+ * contract; parsing goes through [`parse_live_message`], which checks more
+ * than the types express.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveMessageDto".
+ */
+export type LiveMessageDto =
+  | {
+      /**
+       * Clock domain of every `t_us`; must be `phone-perf`.
+       */
+      clock: string;
+      kind: 'hello';
+      /**
+       * 128-bit stream source identifier, 32 hex digits.
+       */
+      source: string;
+      t_us: U64String;
+      /**
+       * Browser user agent, at most 200 characters, no control characters.
+       */
+      ua: string;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+      wall_unix_ms: U64String;
+    }
+  | {
+      /**
+       * Height above the WGS84 ellipsoid, metres, if reported.
+       */
+      alt_ellipsoid_m?: number | null;
+      fix_unix_ms: U64String;
+      /**
+       * Horizontal accuracy, metres, > 0.
+       */
+      h_acc_m: number;
+      /**
+       * Course over ground, degrees clockwise from true north, in [0, 360).
+       */
+      heading_deg?: number | null;
+      kind: 'gps';
+      /**
+       * WGS84 latitude, degrees.
+       */
+      lat_deg: number;
+      /**
+       * WGS84 longitude, degrees.
+       */
+      lon_deg: number;
+      seq: U64String;
+      /**
+       * Ground speed, m/s.
+       */
+      speed_mps?: number | null;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+      /**
+       * Vertical accuracy, metres, > 0, if reported.
+       */
+      v_acc_m?: number | null;
+    }
+  | {
+      /**
+       * False when the yaw reference is arbitrary (not true north).
+       */
+      absolute: boolean;
+      kind: 'orientation';
+      /**
+       * Rotation from the W3C device frame to ENU, `[x, y, z, w]`.
+       *
+       * @minItems 4
+       * @maxItems 4
+       */
+      quat_xyzw: [number, number, number, number];
+      seq: U64String;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+    }
+  | {
+      /**
+       * Acceleration including gravity, m/s².
+       *
+       * @minItems 3
+       * @maxItems 3
+       */
+      accel_incl_gravity_mps2?: [number, number, number] | null;
+      /**
+       * Linear acceleration without gravity, m/s².
+       *
+       * @minItems 3
+       * @maxItems 3
+       */
+      accel_mps2?: [number, number, number] | null;
+      /**
+       * Angular rate, rad/s.
+       *
+       * @minItems 3
+       * @maxItems 3
+       */
+      gyro_rps?: [number, number, number] | null;
+      /**
+       * Sampling interval, milliseconds, in (0, 1000].
+       */
+      interval_ms: number;
+      kind: 'motion';
+      seq: U64String;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+    }
+  | {
+      /**
+       * Degrees: one of 0, 90, 180 or 270.
+       */
+      angle_deg: number;
+      kind: 'screen';
+      seq: U64String;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+    };
+
+/**
+ * Root type for `schemas/live-sensors-v1.schema.json`.
+ */
+export interface LiveSensorsSchema {
+  event: LiveIngestEventDto;
+  message: LiveMessageDto;
+}
+/**
+ * The immutable WGS84 anchor of the live scene frame.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveAnchorDto".
+ */
+export interface LiveAnchorDto {
+  /**
+   * Height above the WGS84 ellipsoid, metres (not mean sea level).
+   */
+  ellipsoidal_height_m: number;
+  /**
+   * Sequence of the anchoring fix (first-fix policy only).
+   */
+  fix_seq?: U64String | null;
+  /**
+   * `phone-perf` microseconds of the anchoring fix (first-fix only).
+   */
+  fix_t_us?: U64String | null;
+  /**
+   * Horizontal 95 % accuracy of the anchoring fix, metres.
+   */
+  h_acc_m?: number | null;
+  /**
+   * Latitude, degrees north.
+   */
+  latitude_deg: number;
+  /**
+   * Longitude, degrees east.
+   */
+  longitude_deg: number;
+  origin: LiveAnchorOriginDto;
+  /**
+   * Vertical 95 % accuracy of the anchoring fix, metres.
+   */
+  v_acc_m?: number | null;
+}
+/**
+ * Device attitude, as the camera sees it.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveOrientationDto".
+ */
+export interface LiveOrientationDto {
+  /**
+   * False when yaw is arbitrary: do not read a heading from it.
+   */
+  absolute: boolean;
+  /**
+   * `T_enu_from_camera` rotation `[x, y, z, w]`, image axes right,
+   * down, forward (device→camera transform version in the status).
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  camera_xyzw: [number, number, number, number];
+  /**
+   * Screen angle the camera transform used: the newest `screen` sample,
+   * or 0 (portrait) when none has been received.
+   */
+  screen_angle_deg: number;
+  /**
+   * Whether `screen_angle_deg` was reported (false: assumed portrait).
+   */
+  screen_reported: boolean;
+  seq: U64String;
+  t_us: U64String;
+}
+/**
+ * A valid GPS fix whose pose was not admitted to the scene.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePoseRejectDto".
+ */
+export interface LivePoseRejectDto {
+  code: LiveRejectCode;
+  /**
+   * Field reported by normalization.
+   */
+  field?: string | null;
+  seq: U64String;
+}
+/**
+ * A platform pose admitted by scene normalization.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePoseDto".
+ */
+export interface LivePoseDto {
+  /**
+   * Nearest orientation within the pairing window, if any.
+   */
+  orientation?: LiveOrientationDto | null;
+  position: PointMmDto;
+  seq: U64String;
+  /**
+   * Horizontal 1σ, millimetres.
+   */
+  sigma_mm: number;
+  t_us: U64String;
+  tick: U64String;
+  /**
+   * Vertical 1σ, millimetres, if the fix reported a vertical accuracy.
+   */
+  vertical_sigma_mm?: number | null;
+}
+/**
+ * A scene position in integer millimetres (ENU from the anchor). Values
+ * are within ±10⁸, so they are exact as JSON numbers.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "PointMmDto".
+ */
+export interface PointMmDto {
+  /**
+   * East.
+   */
+  x_mm: number;
+  /**
+   * North.
+   */
+  y_mm: number;
+  /**
+   * Up.
+   */
+  z_mm: number;
+}
+/**
+ * One refused message in a batch.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveRejectDto".
+ */
+export interface LiveRejectDto {
+  code: LiveRejectCode;
+  /**
+   * Offending field, when known.
+   */
+  field?: string | null;
+  /**
+   * Zero-based position in the submitted batch.
+   */
+  index: number;
+}
+/**
+ * Live session state after a batch.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveStatusDto".
+ */
+export interface LiveStatusDto {
+  /**
+   * The anchor, once chosen.
+   */
+  anchor?: LiveAnchorDto | null;
+  /**
+   * Device→camera transform version applied to orientations.
+   */
+  camera_transform_version: number;
+  counts: LiveCountsDto;
+  journal_events: U64String;
+  /**
+   * Motion rate over the retained samples, Hz, when two or more exist.
+   */
+  motion_rate_hz?: number | null;
+  phase: LivePhaseDto;
+  /**
+   * Bound source, once hello arrived.
+   */
+  source?: string | null;
+  /**
+   * Canonical scene state hash, 16 hex digits, once anchored.
+   */
+  state_hash?: string | null;
+  tick: U64String;
+}
+/**
+ * Counters since the live session started. Every processed message
+ * (accepted, duplicate or rejected) is counted once in `received`.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveCountsDto".
+ */
+export interface LiveCountsDto {
+  accepted: U64String;
+  duplicates: U64String;
+  gps: U64String;
+  late: U64String;
+  motion: U64String;
+  orientation: U64String;
+  pose_rejected: U64String;
+  poses: U64String;
+  received: U64String;
+  rejected: U64String;
+  screen: U64String;
+  unresolved: U64String;
+}
+
+/** Live sensor contract major version these types were generated from. */
+export const LIVE_CONTRACT_VERSION = 1;

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'"
+    />
+    <title>Depth capture · VeriMap</title>
+    <style>
+      body {
+        background: #0a1721;
+        color: #e9f2fa;
+        font: 1rem/1.5 system-ui;
+        margin: 0;
+      }
+      main {
+        max-width: 32rem;
+        margin: auto;
+        padding: 2rem 1.25rem;
+      }
+      h1 {
+        line-height: 1.1;
+      }
+      header,
+      a {
+        color: #73e8c6;
+      }
+      section {
+        background: #112838ed;
+        border-radius: 1rem;
+        padding: 1rem;
+      }
+      section:xr-overlay {
+        background: transparent;
+        display: flex;
+        align-items: end;
+        padding: 1rem 1rem 3rem;
+      }
+      section:xr-overlay div {
+        background: #112838ed;
+        padding: 1rem;
+        border-radius: 1rem;
+      }
+      button {
+        font: inherit;
+        font-weight: 600;
+        background: #73e8c6;
+        color: #08202a;
+        border: none;
+        border-radius: 0.6rem;
+        padding: 0.8rem 1.1rem;
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      output {
+        display: block;
+        margin-bottom: 1rem;
+      }
+      small {
+        color: #a8bbc8;
+      }
+    </style>
+    <script type="module" src="./pixel.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <header>VERIMAP / PIXEL 7</header>
+      <h1>Record a depth scan</h1>
+      <p>
+        Point at a textured surface and move slowly sideways. Keep your surroundings in view. Stop
+        to save up to 300 frames of depth and camera poses.
+      </p>
+      <section id="overlay">
+        <div>
+          <output id="status">Checking WebXR support…</output>
+          <button id="start" disabled>Start scan</button>
+          <button id="stop" hidden>Stop scan</button>
+          <button id="save" hidden>Save JSON</button>
+          <p><a style="color: #73e8c6" href="./camera.html">Use camera only (no AR required)</a></p>
+        </div>
+      </section>
+      <p>
+        Only depth points and poses are recorded. No video or GPS is saved. The recording stays in
+        this tab until you download it.
+      </p>
+      <small
+        >Experimental phone-v1 replay file. The local AR origin maps to the demo site. Right,
+        forward and up at startup define approximate east, north and up. There is no compass or
+        geographic alignment. Position uncertainty (1 m) and occupancy (50%) are
+        placeholders.</small
+      >
+    </main>
+  </body>
+</html>

@@ -1,0 +1,1328 @@
+//! Live phone sensor ingest, contract v1. See docs/live-ingest.md and
+//! ADR 0003.
+//!
+//! One [`LiveSession`] serves one data channel and one stream source. It
+//! validates each message ([`parse_live_message`]), sequences it per source,
+//! anchors the scene frame, and turns the newest GPS fix into a platform
+//! pose that goes through the shared [`Normalizer`] exactly like simulated
+//! and replayed poses. Orientation is paired with poses; motion is
+//! validated, counted and retained but never integrated.
+//!
+//! The live scene clock is the bound source's `phone-perf` clock:
+//! `tick = (t_us − hello.t_us) div 100 000`. No other clock is compared
+//! with it, and a second source needs a new session.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use verimap_domain::{
+    AcceptedObservation, Authority, Command, CommandError, DomainError, GeodeticAnchor, Normalizer,
+    ObservationEnvelope, ObservationError, ObservationPayload, SCENE_FRAME_ID, SceneBounds,
+    SiteFrame, SiteId, SourceId, SourceRegistration, TICK_MS, metres_to_mm,
+};
+use verimap_geometry::{EnuFrame, Quaternion, Wgs84Position};
+use verimap_protocol::U64String;
+use verimap_protocol::live::{
+    GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
+    LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
+    LivePoseRejectDto, LiveRejectCode, LiveRejectDto, LiveSample, LiveStatusDto, OrientationSample,
+    parse_live_message,
+};
+use verimap_protocol::scene::PointMmDto;
+
+use crate::SCENE_CLOCK_DOMAIN;
+
+/// Most messages one batch may carry; a larger batch is refused whole.
+pub const MAX_BATCH: usize = 256;
+/// Default first-fix anchor threshold: horizontal 95 % accuracy, metres.
+pub const ANCHOR_MAX_H_ACC_M: f64 = 20.0;
+/// A sample more than this many sequences below the highest accepted one
+/// is refused, because duplicates can no longer be detected.
+pub const SEQ_WINDOW: u64 = 4096;
+/// An orientation pairs with a fix when their `t_us` differ by at most this.
+pub const ORIENTATION_PAIR_US: u64 = 250_000;
+/// Version of the assumed device→camera transform (ADR 0003): 2 adds the
+/// screen rotation.
+pub const CAMERA_TRANSFORM_VERSION: u32 = 2;
+/// Live scene half-extent east and north of the anchor, millimetres (1 km).
+pub const LIVE_HALF_EXTENT_MM: i64 = 1_000_000;
+/// Live scene vertical bounds relative to the anchor height, millimetres.
+pub const LIVE_Z_BOUNDS_MM: (i64, i64) = (-200_000, 300_000);
+/// Site identifier of every live session's scene frame.
+pub const LIVE_SITE_ID: &str = "live-phone";
+/// Source identifier of live platform poses in the normalizer.
+pub const LIVE_POSE_SOURCE: &str = "phone-live-pose";
+/// Retained samples per kind, including late ones.
+pub const HISTORY_LIMIT: usize = 512;
+/// Retained admitted poses.
+pub const POSE_LOG_LIMIT: usize = 128;
+
+/// Ratio of a circular bivariate normal's 95 % radius to its per-axis σ:
+/// `sqrt(−2 ln 0.05)`. Browsers report 95 % horizontal accuracy.
+const H95_PER_SIGMA: f64 = 2.447_746_830_680_816;
+/// Ratio of a one-dimensional normal's 95 % half-width to σ.
+const V95_PER_SIGMA: f64 = 1.959_963_984_540_054;
+const TICK_US: u64 = TICK_MS * 1000;
+const EPOCH: u32 = 1;
+
+/// `R_device_from_camera` for the rear camera in portrait (screen angle 0):
+/// a half turn about device x. Image right = device x, image down =
+/// −device y, optical axis = −device z. Zero lever arm.
+pub const DEVICE_FROM_CAMERA_XYZW: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
+
+/// `R_device_from_camera` for the rear camera, version 2, with the browser
+/// rotating frames to keep the image upright on screen. When the screen
+/// content is rotated by `angle_deg` (W3C `screen.orientation.angle`), the
+/// image axes turn by `−angle_deg` about device z relative to portrait:
+/// `R = Rz(−θ) · Rx(π)`, which is `[cos(θ/2), −sin(θ/2), 0, 0]`. At 90°
+/// image right = −device y and image down = −device x. Zero lever arm.
+pub fn device_from_camera_xyzw(angle_deg: u16) -> [f64; 4] {
+    let half = f64::from(angle_deg).to_radians() / 2.0;
+    [half.cos(), -half.sin(), 0.0, 0.0]
+}
+
+/// How the live scene frame gets its immutable WGS84 anchor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnchorPolicy {
+    /// Use this anchor from the start.
+    Configured(GeodeticAnchor),
+    /// Use the first newest GPS fix that reports an ellipsoidal altitude,
+    /// has horizontal 95 % accuracy at most `max_h_acc_m`, and is a valid
+    /// site anchor (|latitude| ≤ 85°). Until then positions are unresolved.
+    FirstFix {
+        /// Accuracy threshold, metres.
+        max_h_acc_m: f64,
+    },
+}
+
+impl Default for AnchorPolicy {
+    fn default() -> Self {
+        Self::FirstFix {
+            max_h_acc_m: ANCHOR_MAX_H_ACC_M,
+        }
+    }
+}
+
+/// A sample kept in history.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Retained {
+    /// Message sequence.
+    pub seq: u64,
+    /// `phone-perf` microseconds.
+    pub t_us: u64,
+    /// Older than the newest sample of its kind when it arrived.
+    pub late: bool,
+    /// The payload.
+    pub sample: LiveSample,
+}
+
+#[derive(Debug, Clone)]
+struct Anchored {
+    dto: LiveAnchorDto,
+    enu: EnuFrame,
+    normalizer: Normalizer,
+    authority: Authority,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    received: u64,
+    accepted: u64,
+    duplicates: u64,
+    rejected: u64,
+    late: u64,
+    gps: u64,
+    orientation: u64,
+    motion: u64,
+    screen: u64,
+    poses: u64,
+    unresolved: u64,
+    pose_rejected: u64,
+}
+
+/// Why processing stopped inside a batch.
+struct Stop(LiveRejectCode);
+
+/// One live phone stream feeding its own single-writer scene.
+#[derive(Debug, Clone)]
+pub struct LiveSession {
+    policy: AnchorPolicy,
+    journal_limit: usize,
+    hello: Option<LiveHello>,
+    anchored: Option<Anchored>,
+    /// Accepted samples by sequence, within [`SEQ_WINDOW`] of the highest.
+    recent: BTreeMap<u64, (u64, LiveSample)>,
+    newest_gps_us: Option<u64>,
+    newest_motion_us: Option<u64>,
+    newest_orientation: Option<(u64, u64, OrientationSample)>,
+    /// Newest in-order screen angle and its `t_us`.
+    newest_screen: Option<(u64, u16)>,
+    gps: VecDeque<Retained>,
+    orientation: VecDeque<Retained>,
+    motion: VecDeque<Retained>,
+    screen: VecDeque<Retained>,
+    poses: VecDeque<LivePoseDto>,
+    counts: Counts,
+    stopped: Option<LiveRejectCode>,
+}
+
+impl LiveSession {
+    /// A session with `policy` and the default journal bound.
+    pub fn new(policy: AnchorPolicy) -> Result<Self, DomainError> {
+        Self::with_journal_limit(policy, Authority::DEFAULT_JOURNAL_LIMIT)
+    }
+
+    /// A session with an explicit journal bound, in events. A configured
+    /// anchor is validated and the scene created immediately.
+    pub fn with_journal_limit(
+        policy: AnchorPolicy,
+        journal_limit: usize,
+    ) -> Result<Self, DomainError> {
+        let anchored = match policy {
+            AnchorPolicy::Configured(anchor) => Some(anchor_scene(
+                LiveAnchorDto {
+                    longitude_deg: anchor.longitude_deg(),
+                    latitude_deg: anchor.latitude_deg(),
+                    ellipsoidal_height_m: anchor.ellipsoidal_height_m(),
+                    origin: LiveAnchorOriginDto::Configured,
+                    fix_seq: None,
+                    fix_t_us: None,
+                    h_acc_m: None,
+                    v_acc_m: None,
+                },
+                journal_limit,
+            )?),
+            AnchorPolicy::FirstFix { max_h_acc_m } => {
+                if !(max_h_acc_m.is_finite() && max_h_acc_m > 0.0) {
+                    return Err(DomainError::OutOfRange {
+                        field: "anchor.max_h_acc_m",
+                    });
+                }
+                None
+            }
+        };
+        Ok(Self {
+            policy,
+            journal_limit,
+            hello: None,
+            anchored,
+            recent: BTreeMap::new(),
+            newest_gps_us: None,
+            newest_motion_us: None,
+            newest_orientation: None,
+            newest_screen: None,
+            gps: VecDeque::new(),
+            orientation: VecDeque::new(),
+            motion: VecDeque::new(),
+            screen: VecDeque::new(),
+            poses: VecDeque::new(),
+            counts: Counts::default(),
+            stopped: None,
+        })
+    }
+
+    /// The live scene's authority, once anchored.
+    pub fn authority(&self) -> Option<&Authority> {
+        self.anchored.as_ref().map(|a| &a.authority)
+    }
+
+    /// Admitted poses still retained, oldest first.
+    pub fn poses(&self) -> impl ExactSizeIterator<Item = &LivePoseDto> {
+        self.poses.iter()
+    }
+
+    /// Retained samples of one kind (`gps`, `orientation`, `motion` or
+    /// `screen`) in
+    /// arrival order, late ones included.
+    pub fn history(&self, kind: &str) -> impl Iterator<Item = &Retained> {
+        let deque = match kind {
+            "gps" => Some(&self.gps),
+            "orientation" => Some(&self.orientation),
+            "motion" => Some(&self.motion),
+            "screen" => Some(&self.screen),
+            _ => None,
+        };
+        deque.into_iter().flatten()
+    }
+
+    /// Processes a batch in order. A batch over [`MAX_BATCH`] is refused
+    /// before any message is looked at. A full journal stops processing;
+    /// later batches are refused with the same code, since the session can
+    /// no longer advance its clock.
+    pub fn push_batch<S: AsRef<str>>(&mut self, messages: &[S]) -> LiveIngestEventDto {
+        if messages.len() > MAX_BATCH {
+            return LiveIngestEventDto::Error {
+                code: LiveBatchErrorCode::BatchTooLarge,
+                message: format!("{} messages; at most {MAX_BATCH} per batch", messages.len()),
+            };
+        }
+        let events_before = self.journal_len();
+        let mut batch = LiveBatchDto {
+            processed: 0,
+            accepted: 0,
+            duplicates: 0,
+            late: 0,
+            rejected: 0,
+            rejects: Vec::new(),
+            anchor: None,
+            poses: Vec::new(),
+            pose_rejects: Vec::new(),
+            orientation: None,
+            events: 0,
+            stopped: self.stopped,
+            status: self.status(),
+        };
+        if self.stopped.is_none() {
+            for (index, text) in (0u32..).zip(messages) {
+                batch.processed += 1;
+                if let Err(Stop(code)) = self.message(index, text.as_ref(), &mut batch) {
+                    self.stopped = Some(code);
+                    batch.stopped = Some(code);
+                    break;
+                }
+            }
+        }
+        batch.events =
+            u32::try_from(self.journal_len().saturating_sub(events_before)).unwrap_or(u32::MAX);
+        batch.status = self.status();
+        LiveIngestEventDto::Batch(Box::new(batch))
+    }
+
+    fn journal_len(&self) -> usize {
+        self.authority().map_or(0, |a| a.journal().len())
+    }
+
+    fn reject(
+        &mut self,
+        batch: &mut LiveBatchDto,
+        index: u32,
+        code: LiveRejectCode,
+        field: Option<&str>,
+    ) {
+        self.counts.rejected += 1;
+        batch.rejected += 1;
+        batch.rejects.push(LiveRejectDto {
+            index,
+            code,
+            field: field.map(str::to_owned),
+        });
+    }
+
+    fn message(&mut self, index: u32, text: &str, batch: &mut LiveBatchDto) -> Result<(), Stop> {
+        self.counts.received += 1;
+        match parse_live_message(text) {
+            Err(e) => self.reject(batch, index, e.code(), e.field()),
+            Ok(LiveMessage::Hello(hello)) => match &self.hello {
+                None => {
+                    self.hello = Some(hello);
+                    self.accept(batch);
+                }
+                Some(bound) if *bound == hello => self.duplicate(batch),
+                Some(_) => self.reject(batch, index, LiveRejectCode::HelloConflict, Some("source")),
+            },
+            Ok(LiveMessage::Sample { seq, t_us, sample }) => {
+                return self.sample(index, seq, t_us, sample, batch);
+            }
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, batch: &mut LiveBatchDto) {
+        self.counts.accepted += 1;
+        batch.accepted += 1;
+    }
+
+    fn duplicate(&mut self, batch: &mut LiveBatchDto) {
+        self.counts.duplicates += 1;
+        batch.duplicates += 1;
+    }
+
+    fn sample(
+        &mut self,
+        index: u32,
+        seq: u64,
+        t_us: u64,
+        sample: LiveSample,
+        batch: &mut LiveBatchDto,
+    ) -> Result<(), Stop> {
+        let Some(hello_us) = self.hello.as_ref().map(|h| h.t_us) else {
+            self.reject(batch, index, LiveRejectCode::NoHello, None);
+            return Ok(());
+        };
+        if let Some(seen) = self.recent.get(&seq) {
+            if *seen == (t_us, sample) {
+                self.duplicate(batch);
+            } else {
+                self.reject(
+                    batch,
+                    index,
+                    LiveRejectCode::ConflictingDuplicate,
+                    Some("seq"),
+                );
+            }
+            return Ok(());
+        }
+        let highest = self.recent.last_key_value().map(|(k, _)| *k);
+        if highest.is_some_and(|h| seq < h.saturating_sub(SEQ_WINDOW)) {
+            self.reject(batch, index, LiveRejectCode::OutsideWindow, Some("seq"));
+            return Ok(());
+        }
+        let Some(since_hello) = t_us.checked_sub(hello_us) else {
+            self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
+            return Ok(());
+        };
+        self.recent.insert(seq, (t_us, sample));
+        let top = highest.map_or(seq, |h| h.max(seq));
+        self.recent = self.recent.split_off(&top.saturating_sub(SEQ_WINDOW));
+        self.accept(batch);
+        let tick = since_hello / TICK_US;
+        match sample {
+            LiveSample::Motion(_) => {
+                self.counts.motion += 1;
+                let late = newer(&mut self.newest_motion_us, t_us);
+                self.retain(seq, t_us, late, sample, batch);
+            }
+            LiveSample::Orientation(o) => {
+                self.counts.orientation += 1;
+                let late = self
+                    .newest_orientation
+                    .is_some_and(|(_, newest, _)| t_us <= newest);
+                self.retain(seq, t_us, late, sample, batch);
+                if !late {
+                    self.newest_orientation = Some((seq, t_us, o));
+                    batch.orientation = orientation_dto(seq, t_us, o, self.newest_screen);
+                    if let Some(anchored) = &mut self.anchored {
+                        Self::advance_clock(anchored, tick)?;
+                    }
+                }
+            }
+            LiveSample::Screen(sc) => {
+                self.counts.screen += 1;
+                let late = self.newest_screen.is_some_and(|(newest, _)| t_us <= newest);
+                self.retain(seq, t_us, late, sample, batch);
+                if !late {
+                    self.newest_screen = Some((t_us, sc.angle_deg));
+                }
+            }
+            LiveSample::Gps(g) => {
+                self.counts.gps += 1;
+                let late = newer(&mut self.newest_gps_us, t_us);
+                self.retain(seq, t_us, late, sample, batch);
+                if !late {
+                    self.try_anchor(seq, t_us, &g, batch);
+                    self.place(seq, t_us, tick, &g, batch)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn retain(
+        &mut self,
+        seq: u64,
+        t_us: u64,
+        late: bool,
+        sample: LiveSample,
+        batch: &mut LiveBatchDto,
+    ) {
+        if late {
+            self.counts.late += 1;
+            batch.late += 1;
+        }
+        let deque = match sample {
+            LiveSample::Gps(_) => &mut self.gps,
+            LiveSample::Orientation(_) => &mut self.orientation,
+            LiveSample::Motion(_) => &mut self.motion,
+            LiveSample::Screen(_) => &mut self.screen,
+        };
+        if deque.len() == HISTORY_LIMIT {
+            deque.pop_front();
+        }
+        deque.push_back(Retained {
+            seq,
+            t_us,
+            late,
+            sample,
+        });
+    }
+
+    fn advance_clock(anchored: &mut Anchored, tick: u64) -> Result<(), Stop> {
+        if tick <= anchored.authority.store().tick() {
+            return Ok(());
+        }
+        match anchored
+            .authority
+            .submit(Command::AdvanceClock { to_tick: tick })
+        {
+            Ok(_) => Ok(()),
+            Err(error) => Err(Self::clock_error(error)),
+        }
+    }
+
+    fn clock_error(error: CommandError) -> Stop {
+        match error {
+            CommandError::JournalFull { .. } => Stop(LiveRejectCode::JournalFull),
+            _ => Stop(LiveRejectCode::SceneRefused),
+        }
+    }
+
+    fn try_anchor(&mut self, seq: u64, t_us: u64, g: &GpsSample, batch: &mut LiveBatchDto) {
+        let AnchorPolicy::FirstFix { max_h_acc_m } = self.policy else {
+            return;
+        };
+        if self.anchored.is_some() || g.h_acc_m > max_h_acc_m {
+            return;
+        }
+        let Some(height) = g.alt_ellipsoid_m else {
+            return;
+        };
+        let dto = LiveAnchorDto {
+            longitude_deg: g.lon_deg,
+            latitude_deg: g.lat_deg,
+            ellipsoidal_height_m: height,
+            origin: LiveAnchorOriginDto::FirstFix,
+            fix_seq: Some(seq.into()),
+            fix_t_us: Some(t_us.into()),
+            h_acc_m: Some(g.h_acc_m),
+            v_acc_m: g.v_acc_m,
+        };
+        if let Ok(anchored) = anchor_scene(dto.clone(), self.journal_limit) {
+            self.anchored = Some(anchored);
+            batch.anchor = Some(dto);
+        }
+    }
+
+    fn place(
+        &mut self,
+        seq: u64,
+        t_us: u64,
+        tick: u64,
+        g: &GpsSample,
+        batch: &mut LiveBatchDto,
+    ) -> Result<(), Stop> {
+        let (Some(anchored), Some(height)) = (self.anchored.as_mut(), g.alt_ellipsoid_m) else {
+            self.counts.unresolved += 1;
+            return Ok(());
+        };
+        let enu = Wgs84Position::new(g.lon_deg, g.lat_deg, height)
+            .and_then(|p| anchored.enu.enu_from_geodetic(p));
+        let Ok(position_m) = enu else {
+            self.pose_refused(seq, Some("position"), batch);
+            return Ok(());
+        };
+        Self::advance_clock(anchored, tick)?;
+        let envelope = ObservationEnvelope {
+            source_id: LIVE_POSE_SOURCE.into(),
+            source_session: 1,
+            sequence: seq,
+            acquired_tick: tick,
+            clock_domain: SCENE_CLOCK_DOMAIN.into(),
+            received_tick: anchored.authority.store().tick(),
+            frame_id: SCENE_FRAME_ID.into(),
+            transform_version: 1,
+            payload: ObservationPayload::Pose {
+                position_m,
+                sigma_m: g.h_acc_m / H95_PER_SIGMA,
+            },
+        };
+        let pose = match anchored.normalizer.normalize(&envelope) {
+            Ok(AcceptedObservation::Pose(pose)) => pose,
+            other => {
+                let field = match other {
+                    Err(ObservationError::Invalid(d)) => Some(d.field()),
+                    _ => None,
+                };
+                self.pose_refused(seq, field, batch);
+                return Ok(());
+            }
+        };
+        let orientation = self
+            .newest_orientation
+            .filter(|(_, at, _)| at.abs_diff(t_us) <= ORIENTATION_PAIR_US)
+            .and_then(|(o_seq, at, o)| orientation_dto(o_seq, at, o, self.newest_screen));
+        let vertical_sigma_mm = g
+            .v_acc_m
+            .and_then(|v| metres_to_mm("v_acc_m", v / V95_PER_SIGMA).ok())
+            .and_then(|mm| u32::try_from(mm).ok());
+        let dto = LivePoseDto {
+            seq: seq.into(),
+            t_us: t_us.into(),
+            tick: tick.into(),
+            position: PointMmDto::from(&pose.position),
+            sigma_mm: pose.uncertainty.sigma_mm(),
+            vertical_sigma_mm,
+            orientation,
+        };
+        self.counts.poses += 1;
+        if self.poses.len() == POSE_LOG_LIMIT {
+            self.poses.pop_front();
+        }
+        self.poses.push_back(dto.clone());
+        batch.poses.push(dto);
+        Ok(())
+    }
+
+    fn pose_refused(&mut self, seq: u64, field: Option<&str>, batch: &mut LiveBatchDto) {
+        self.counts.pose_rejected += 1;
+        batch.pose_rejects.push(LivePoseRejectDto {
+            seq: seq.into(),
+            code: LiveRejectCode::PoseRejected,
+            field: field.map(str::to_owned),
+        });
+    }
+
+    /// Current state, as reported after each batch.
+    pub fn status(&self) -> LiveStatusDto {
+        let phase = match (&self.hello, &self.anchored) {
+            (None, _) => LivePhaseDto::AwaitingHello,
+            (Some(_), None) => LivePhaseDto::AwaitingAnchor,
+            (Some(_), Some(_)) => LivePhaseDto::Anchored,
+        };
+        let authority = self.authority();
+        let c = self.counts;
+        let n = |v: u64| U64String(v);
+        LiveStatusDto {
+            phase,
+            source: self.hello.as_ref().map(|h| h.source.clone()),
+            anchor: self.anchored.as_ref().map(|a| a.dto.clone()),
+            camera_transform_version: CAMERA_TRANSFORM_VERSION,
+            tick: n(authority.map_or(0, |a| a.store().tick())),
+            journal_events: n(u64::try_from(self.journal_len()).unwrap_or(u64::MAX)),
+            state_hash: authority.map(|a| format!("{:016x}", a.store().state_hash())),
+            motion_rate_hz: self.motion_rate_hz(),
+            counts: LiveCountsDto {
+                received: n(c.received),
+                accepted: n(c.accepted),
+                duplicates: n(c.duplicates),
+                rejected: n(c.rejected),
+                late: n(c.late),
+                gps: n(c.gps),
+                orientation: n(c.orientation),
+                motion: n(c.motion),
+                screen: n(c.screen),
+                poses: n(c.poses),
+                unresolved: n(c.unresolved),
+                pose_rejected: n(c.pose_rejected),
+            },
+        }
+    }
+
+    /// Samples per second over the retained in-order motion samples.
+    fn motion_rate_hz(&self) -> Option<f64> {
+        let mut times = self.motion.iter().filter(|r| !r.late).map(|r| r.t_us);
+        let first = times.next()?;
+        let (count, last) = times.fold((1u32, first), |(n, _), t| (n.saturating_add(1), t));
+        let span_us = last.checked_sub(first).filter(|s| *s > 0)?;
+        #[allow(clippy::cast_precision_loss)]
+        let span_s = span_us as f64 / 1e6;
+        Some(f64::from(count - 1) / span_s)
+    }
+}
+
+/// Records `t_us` as the newest of its kind unless it is not newer; returns
+/// whether the sample is late.
+fn newer(newest: &mut Option<u64>, t_us: u64) -> bool {
+    if newest.is_some_and(|n| t_us <= n) {
+        return true;
+    }
+    *newest = Some(t_us);
+    false
+}
+
+/// `T_enu_from_camera = T_enu_from_device · T_device_from_camera`, using
+/// the newest screen angle (portrait when none was reported). The angle in
+/// force when the orientation is processed is used, not one interpolated
+/// to its `t_us`; a rotation briefly mislabels the frames around it.
+fn orientation_dto(
+    seq: u64,
+    t_us: u64,
+    o: OrientationSample,
+    screen: Option<(u64, u16)>,
+) -> Option<LiveOrientationDto> {
+    let [x, y, z, w] = o.quat_xyzw;
+    let angle = screen.map_or(0, |(_, a)| a);
+    let [cx, cy, cz, cw] = device_from_camera_xyzw(angle);
+    let device = Quaternion::from_xyzw(x, y, z, w).ok()?;
+    let camera = Quaternion::from_xyzw(cx, cy, cz, cw).ok()?;
+    Some(LiveOrientationDto {
+        seq: seq.into(),
+        t_us: t_us.into(),
+        absolute: o.absolute,
+        screen_angle_deg: angle,
+        screen_reported: screen.is_some(),
+        camera_xyzw: (device * camera).xyzw(),
+    })
+}
+
+/// The live site at `anchor`, its ENU frame, normalizer and authority.
+fn anchor_scene(dto: LiveAnchorDto, journal_limit: usize) -> Result<Anchored, DomainError> {
+    let h = LIVE_HALF_EXTENT_MM;
+    let bounds = SceneBounds::new((-h, h), (-h, h), LIVE_Z_BOUNDS_MM)?;
+    let origin = Wgs84Position::new(
+        dto.longitude_deg,
+        dto.latitude_deg,
+        dto.ellipsoidal_height_m,
+    )
+    .map_err(|_| DomainError::OutOfRange { field: "anchor" })?;
+    let anchor = GeodeticAnchor::new(
+        dto.longitude_deg,
+        dto.latitude_deg,
+        dto.ellipsoidal_height_m,
+    )?;
+    let id = SiteId::new(LIVE_SITE_ID)?;
+    let site = SiteFrame::new(id, "Live phone session", anchor, bounds)?;
+    let mut normalizer = Normalizer::new(bounds);
+    normalizer.register(SourceRegistration {
+        id: SourceId::new("source_id", LIVE_POSE_SOURCE)?,
+        session: 1,
+        clock_domain: SCENE_CLOCK_DOMAIN.into(),
+        frame_id: SCENE_FRAME_ID.into(),
+        transform_version: 1,
+    });
+    Ok(Anchored {
+        dto,
+        enu: EnuFrame::at(origin),
+        normalizer,
+        authority: Authority::new(site, EPOCH, journal_limit),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const T0: u64 = 5_000_000;
+
+    fn hello() -> String {
+        json!({"v":1,"kind":"hello","source":SOURCE,"clock":"phone-perf",
+           "wall_unix_ms":"1765800000000","t_us":T0.to_string(),"ua":"test"})
+        .to_string()
+    }
+
+    fn gps(seq: u64, t_us: u64, lat: f64, lon: f64, alt: Option<f64>, h_acc: f64) -> String {
+        json!({"v":1,"kind":"gps","seq":seq.to_string(),"t_us":t_us.to_string(),
+           "fix_unix_ms":"1765800000500","lat_deg":lat,"lon_deg":lon,
+           "alt_ellipsoid_m":alt,"h_acc_m":h_acc,"v_acc_m":3.92,
+           "heading_deg":null,"speed_mps":null})
+        .to_string()
+    }
+
+    fn site_fix(seq: u64, t_us: u64) -> String {
+        gps(seq, t_us, 38.75, -98.35, Some(0.0), 4.0)
+    }
+
+    fn orientation(seq: u64, t_us: u64, absolute: bool, q: [f64; 4]) -> String {
+        json!({"v":1,"kind":"orientation","seq":seq.to_string(),"t_us":t_us.to_string(),
+           "absolute":absolute,"quat_xyzw":q})
+        .to_string()
+    }
+
+    fn motion(seq: u64, t_us: u64) -> String {
+        json!({"v":1,"kind":"motion","seq":seq.to_string(),"t_us":t_us.to_string(),
+           "accel_mps2":[0.0,0.1,0.0],"accel_incl_gravity_mps2":[0.0,9.8,0.0],
+           "gyro_rps":[0.01,0.0,0.0],"interval_ms":16.0})
+        .to_string()
+    }
+
+    fn batch(session: &mut LiveSession, messages: &[String]) -> LiveBatchDto {
+        match session.push_batch(messages) {
+            LiveIngestEventDto::Batch(b) => *b,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn first_fix() -> LiveSession {
+        LiveSession::new(AnchorPolicy::default()).unwrap()
+    }
+
+    fn codes(b: &LiveBatchDto) -> Vec<(u32, &'static str)> {
+        b.rejects
+            .iter()
+            .map(|r| (r.index, r.code.as_str()))
+            .collect()
+    }
+
+    fn balanced(status: &LiveStatusDto) {
+        let c = &status.counts;
+        assert_eq!(c.received.0, c.accepted.0 + c.duplicates.0 + c.rejected.0);
+        assert_eq!(
+            c.accepted.0,
+            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0
+        );
+    }
+
+    #[test]
+    fn samples_need_a_hello_and_a_second_hello_must_match() {
+        let mut s = first_fix();
+        assert_eq!(s.status().phase, LivePhaseDto::AwaitingHello);
+        let other_source = hello().replace(SOURCE, &"f".repeat(32));
+        let b = batch(
+            &mut s,
+            &[
+                site_fix(0, T0),
+                hello(),
+                hello(),
+                other_source,
+                motion(0, T0 + 1),
+            ],
+        );
+        assert_eq!(codes(&b), [(0, "no_hello"), (3, "hello_conflict")]);
+        assert_eq!((b.accepted, b.duplicates, b.rejected), (2, 1, 2));
+        assert_eq!(b.status.phase, LivePhaseDto::AwaitingAnchor);
+        assert_eq!(b.status.source.as_deref(), Some(SOURCE));
+        assert_eq!(b.rejects[1].field.as_deref(), Some("source"));
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn duplicates_conflicts_reordering_and_late_samples() {
+        let mut s = first_fix();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                motion(1, T0 + 20_000),
+                motion(1, T0 + 20_000),
+                // Same sequence, different content.
+                motion(1, T0 + 30_000),
+                // Reordered sequence but newer acquisition: applied.
+                motion(0, T0 + 40_000),
+                // New sequence, older acquisition: late, kept in history.
+                motion(2, T0 + 10_000),
+                orientation(3, T0 + 50_000, true, [0.0, 0.0, 0.0, 1.0]),
+                orientation(4, T0 + 50_000, false, [0.0, 0.0, 1.0, 0.0]),
+            ],
+        );
+        assert_eq!(codes(&b), [(3, "conflicting_duplicate")]);
+        assert_eq!((b.duplicates, b.late, b.accepted), (1, 2, 6));
+        let motion: Vec<_> = s.history("motion").map(|r| (r.seq, r.late)).collect();
+        assert_eq!(motion, [(1, false), (0, false), (2, true)]);
+        // An equal timestamp is not newer: the first orientation stays current.
+        assert_eq!(b.orientation.as_ref().unwrap().seq, U64String(3));
+        assert!(b.orientation.as_ref().unwrap().absolute);
+        assert_eq!(s.history("orientation").count(), 2);
+        assert_eq!(s.history("unknown").count(), 0);
+        // Two in-order samples 20 ms apart.
+        assert!((b.status.motion_rate_hz.unwrap() - 50.0).abs() < 1e-9);
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn before_hello_and_outside_window_are_refused_without_effect() {
+        let mut s = first_fix();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                motion(0, T0 - 1),
+                motion(SEQ_WINDOW + 10, T0 + 1),
+                motion(9, T0 + 2),
+                motion(10, T0 + 3),
+            ],
+        );
+        assert_eq!(codes(&b), [(1, "before_hello"), (3, "outside_window")]);
+        assert_eq!(b.rejects[0].field.as_deref(), Some("t_us"));
+        // Refusals left no trace; the next sequence is accepted.
+        let b = batch(&mut s, &[motion(SEQ_WINDOW + 11, T0 + 4)]);
+        assert_eq!(b.rejected, 0);
+        // The window slid: sequence 10 is no longer remembered and is refused.
+        let b = batch(&mut s, &[motion(10, T0 + 3)]);
+        assert_eq!(codes(&b), [(0, "outside_window")]);
+        assert!(s.recent.len() <= usize::try_from(SEQ_WINDOW).unwrap() + 1);
+        balanced(&s.status());
+    }
+
+    #[test]
+    fn positions_stay_unresolved_until_a_good_fix_anchors_the_scene() {
+        let mut s = first_fix();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                // Too inaccurate.
+                gps(0, T0 + 100_000, 38.75, -98.35, Some(0.0), 20.5),
+                // No ellipsoidal altitude.
+                gps(1, T0 + 200_000, 38.75, -98.35, None, 3.0),
+                // Accurate, but not a valid site anchor (|lat| > 85°).
+                gps(2, T0 + 300_000, 86.0, 0.0, Some(0.0), 3.0),
+            ],
+        );
+        assert_eq!(b.anchor, None);
+        assert!(b.poses.is_empty());
+        assert_eq!(b.status.phase, LivePhaseDto::AwaitingAnchor);
+        assert_eq!(b.status.counts.unresolved, U64String(3));
+        assert_eq!(b.status.state_hash, None);
+        assert!(s.authority().is_none());
+
+        // Exactly at the threshold anchors; later fixes resolve relative to it.
+        let b = batch(
+            &mut s,
+            &[
+                gps(
+                    3,
+                    T0 + 1_250_000,
+                    38.75,
+                    -98.35,
+                    Some(0.0),
+                    ANCHOR_MAX_H_ACC_M,
+                ),
+                gps(4, T0 + 2_000_000, 38.749, -98.351, Some(-12.5), 4.0),
+            ],
+        );
+        let anchor = b.anchor.clone().unwrap();
+        assert_eq!(anchor.origin, LiveAnchorOriginDto::FirstFix);
+        assert_eq!(
+            (
+                anchor.longitude_deg,
+                anchor.latitude_deg,
+                anchor.ellipsoidal_height_m
+            ),
+            (-98.35, 38.75, 0.0)
+        );
+        assert_eq!(anchor.fix_seq, Some(U64String(3)));
+        assert_eq!(anchor.fix_t_us, Some(U64String(T0 + 1_250_000)));
+        assert_eq!(b.status.anchor, Some(anchor));
+        assert_eq!(b.status.phase, LivePhaseDto::Anchored);
+        let positions: Vec<_> = b.poses.iter().map(|p| p.position).collect();
+        assert_eq!(
+            positions,
+            [
+                PointMmDto {
+                    x_mm: 0,
+                    y_mm: 0,
+                    z_mm: 0
+                },
+                // Fixture from scripts/enu_reference.py: south-west and below.
+                PointMmDto {
+                    x_mm: -86_931,
+                    y_mm: -111_010,
+                    z_mm: -12_502
+                },
+            ]
+        );
+        let ticks: Vec<_> = b.poses.iter().map(|p| p.tick.0).collect();
+        assert_eq!(ticks, [12, 20]);
+        // 20 m (95 %) is 8.171 m per axis; v_acc 3.92 m (95 %) is 2.0 m.
+        assert_eq!(b.poses[0].sigma_mm, 8_171);
+        assert_eq!(b.poses[0].vertical_sigma_mm, Some(2_000));
+        assert_eq!(b.poses[1].sigma_mm, 1_634);
+        let authority = s.authority().unwrap();
+        assert_eq!(authority.store().tick(), 20);
+        assert_eq!(authority.store().site().id().as_str(), LIVE_SITE_ID);
+        assert_eq!(b.events, 2);
+        assert_eq!(b.status.journal_events, U64String(2));
+        assert_eq!(s.poses().len(), 2);
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn configured_anchor_resolves_the_first_fix_and_policy_is_validated() {
+        let anchor = GeodeticAnchor::new(-98.35, 38.75, 0.0).unwrap();
+        let mut s = LiveSession::new(AnchorPolicy::Configured(anchor)).unwrap();
+        assert_eq!(s.status().phase, LivePhaseDto::AwaitingHello);
+        assert_eq!(
+            s.status().anchor.unwrap().origin,
+            LiveAnchorOriginDto::Configured
+        );
+        // An inaccurate fix does not anchor, but it is placed.
+        let b = batch(
+            &mut s,
+            &[hello(), gps(0, T0, 38.7505, -98.3485, Some(30.0), 50.0)],
+        );
+        assert_eq!(b.anchor, None);
+        assert_eq!(
+            b.poses[0].position,
+            PointMmDto {
+                x_mm: 130_395,
+                y_mm: 55_507,
+                z_mm: 29_998
+            }
+        );
+        assert_eq!(b.poses[0].tick, U64String(0));
+        assert_eq!(b.events, 0);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                LiveSession::new(AnchorPolicy::FirstFix { max_h_acc_m: bad }).unwrap_err(),
+                DomainError::OutOfRange {
+                    field: "anchor.max_h_acc_m"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn late_fixes_do_not_move_the_platform_and_out_of_site_poses_are_refused() {
+        let mut s = first_fix();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                site_fix(0, T0 + 1_000_000),
+                // Late: older than the newest fix.
+                gps(1, T0 + 500_000, 38.7505, -98.3485, Some(30.0), 4.0),
+                // About 1.1 km north: outside the live site.
+                gps(2, T0 + 2_000_000, 38.76, -98.35, Some(0.0), 4.0),
+                // σ above the 100 m scene limit.
+                gps(3, T0 + 3_000_000, 38.75, -98.35, Some(0.0), 300.0),
+            ],
+        );
+        assert_eq!(b.poses.len(), 1);
+        assert_eq!(b.late, 1);
+        let rejects: Vec<_> = b
+            .pose_rejects
+            .iter()
+            .map(|r| (r.seq.0, r.code.as_str(), r.field.as_deref()))
+            .collect();
+        assert_eq!(
+            rejects,
+            [
+                (2, "pose_rejected", Some("position")),
+                (3, "pose_rejected", Some("uncertainty.sigma")),
+            ]
+        );
+        assert_eq!(b.status.counts.pose_rejected, U64String(2));
+        let gps: Vec<_> = s.history("gps").map(|r| (r.seq, r.late)).collect();
+        assert_eq!(gps, [(0, false), (1, true), (2, false), (3, false)]);
+        assert_eq!(
+            s.poses().next().unwrap().position,
+            PointMmDto {
+                x_mm: 0,
+                y_mm: 0,
+                z_mm: 0
+            }
+        );
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn orientation_pairs_within_the_window_through_the_camera_transform() {
+        let mut s = first_fix();
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                // Device flat, screen up, top edge north: identity T_enu_from_device.
+                orientation(0, T0 + 1_000_000, true, [0.0, 0.0, 0.0, 1.0]),
+                site_fix(1, T0 + 1_000_000 + ORIENTATION_PAIR_US),
+                site_fix(2, T0 + 1_000_001 + 2 * ORIENTATION_PAIR_US),
+                // Upright portrait facing north: +90° about east.
+                orientation(3, T0 + 2_000_000, false, [h, 0.0, 0.0, h]),
+                site_fix(4, T0 + 2_100_000),
+            ],
+        );
+        let paired: Vec<_> = b
+            .poses
+            .iter()
+            .map(|p| p.orientation.as_ref().map(|o| o.seq.0))
+            .collect();
+        assert_eq!(paired, [Some(0), None, Some(3)]);
+        let flat = b.poses[0].orientation.as_ref().unwrap();
+        // Camera forward is device −z: straight down.
+        let forward = rotate(flat.camera_xyzw, [0.0, 0.0, 1.0]);
+        close(forward, [0.0, 0.0, -1.0]);
+        let upright = b.orientation.as_ref().unwrap();
+        assert!(!upright.absolute);
+        // Upright: camera looks along the device's back, i.e. north, with
+        // image down pointing down.
+        close(
+            rotate(upright.camera_xyzw, [0.0, 0.0, 1.0]),
+            [0.0, 1.0, 0.0],
+        );
+        close(
+            rotate(upright.camera_xyzw, [0.0, 1.0, 0.0]),
+            [0.0, 0.0, -1.0],
+        );
+        close(
+            rotate(upright.camera_xyzw, [1.0, 0.0, 0.0]),
+            [1.0, 0.0, 0.0],
+        );
+    }
+
+    fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, w] = q;
+        Quaternion::from_xyzw(x, y, z, w)
+            .unwrap()
+            .rotate(v)
+            .unwrap()
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) {
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() < 1e-9, "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn oversized_batches_are_refused_whole() {
+        let mut s = first_fix();
+        let messages = vec![hello(); MAX_BATCH + 1];
+        let LiveIngestEventDto::Error { code, message } = s.push_batch(&messages) else {
+            panic!("expected an error");
+        };
+        assert_eq!(code, LiveBatchErrorCode::BatchTooLarge);
+        assert!(message.contains("257"));
+        assert_eq!(s.status().counts, LiveCountsDto::default());
+        let b = batch(&mut s, &vec![hello(); MAX_BATCH]);
+        assert_eq!((b.processed, b.accepted, b.duplicates), (256, 1, 255));
+    }
+
+    #[test]
+    fn a_full_journal_stops_processing_and_later_batches() {
+        let mut s = LiveSession::with_journal_limit(AnchorPolicy::default(), 1).unwrap();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                site_fix(0, T0 + 100_000),
+                motion(1, T0 + 150_000),
+                orientation(2, T0 + 200_000, true, [0.0, 0.0, 0.0, 1.0]),
+                motion(3, T0 + 300_000),
+            ],
+        );
+        assert_eq!(b.stopped, Some(LiveRejectCode::JournalFull));
+        assert_eq!(b.processed, 4);
+        assert_eq!(b.events, 1);
+        let b = batch(&mut s, &[motion(4, T0 + 400_000)]);
+        assert_eq!(
+            (b.processed, b.stopped),
+            (0, Some(LiveRejectCode::JournalFull))
+        );
+        assert_eq!(s.history("motion").count(), 1);
+    }
+
+    #[test]
+    fn history_and_pose_logs_are_bounded() {
+        let mut s = LiveSession::new(AnchorPolicy::Configured(
+            GeodeticAnchor::new(-98.35, 38.75, 0.0).unwrap(),
+        ))
+        .unwrap();
+        batch(&mut s, &[hello()]);
+        let mut seq = 0;
+        for chunk in 0..4u64 {
+            let messages: Vec<String> = (0..200u64)
+                .map(|i| {
+                    seq += 1;
+                    let t = T0 + (chunk * 200 + i) * 10_000;
+                    if i % 2 == 0 {
+                        motion(seq, t)
+                    } else {
+                        site_fix(seq, t)
+                    }
+                })
+                .collect();
+            let b = batch(&mut s, &messages);
+            assert_eq!(b.rejected, 0);
+        }
+        assert_eq!(s.history("motion").count(), 400);
+        assert_eq!(s.history("gps").count(), 400);
+        assert_eq!(s.poses().len(), POSE_LOG_LIMIT);
+        for _ in 0..3 {
+            let messages: Vec<String> = (0..200u64)
+                .map(|i| {
+                    seq += 1;
+                    motion(seq, T0 + 10_000_000 + seq * 1000 + i)
+                })
+                .collect();
+            batch(&mut s, &messages);
+        }
+        assert_eq!(s.history("motion").count(), HISTORY_LIMIT);
+        assert_eq!(s.status().counts.poses, U64String(400));
+    }
+
+    #[test]
+    fn splitting_a_stream_into_batches_does_not_change_the_outcome() {
+        let stream = fixture("valid.jsonl");
+        let mut whole = first_fix();
+        batch(&mut whole, &stream);
+        let mut single = first_fix();
+        for line in &stream {
+            batch(&mut single, std::slice::from_ref(line));
+        }
+        assert_eq!(whole.status(), single.status());
+        assert_eq!(
+            whole.authority().unwrap().journal(),
+            single.authority().unwrap().journal()
+        );
+        assert!(whole.poses().eq(single.poses()));
+    }
+
+    fn fixture(name: &str) -> Vec<String> {
+        let text = match name {
+            "valid.jsonl" => include_str!("../../../../fixtures/live-sensors-v1/valid.jsonl"),
+            _ => include_str!("../../../../fixtures/live-sensors-v1/invalid.jsonl"),
+        };
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The checked-in expected outcomes are what this build produces; the
+    /// browser WASM check compares against the same file.
+    #[test]
+    fn fixtures_match_their_expected_outcomes() {
+        let expected: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/live-sensors-v1/expected.json"
+        ))
+        .unwrap();
+        for (name, key) in [("valid.jsonl", "valid"), ("invalid.jsonl", "invalid")] {
+            let mut s = first_fix();
+            let got = serde_json::to_value(s.push_batch(&fixture(name))).unwrap();
+            assert_eq!(got, expected[key], "{name}");
+        }
+    }
+
+    fn arbitrary_message() -> impl Strategy<Value = String> {
+        let seq = 0u64..64;
+        let t = T0 - 50_000..T0 + 5_000_000;
+        prop_oneof![
+            Just(hello()),
+            (seq.clone(), t.clone()).prop_map(|(s, t)| motion(s, t)),
+            (seq.clone(), t.clone(), any::<bool>()).prop_map(|(s, t, a)| orientation(
+                s,
+                t,
+                a,
+                [0.0, 0.0, 0.0, 1.0]
+            )),
+            (
+                seq.clone(),
+                t.clone(),
+                -0.01f64..0.01,
+                -0.01f64..0.01,
+                1.0f64..40.0
+            )
+                .prop_map(|(s, t, dlat, dlon, acc)| gps(
+                    s,
+                    t,
+                    38.75 + dlat,
+                    -98.35 + dlon,
+                    Some(1.0),
+                    acc
+                )),
+            ".{0,40}",
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn any_stream_keeps_counters_balanced_and_is_deterministic(
+            messages in prop::collection::vec(arbitrary_message(), 0..80),
+        ) {
+            let mut a = first_fix();
+            let first = a.push_batch(&messages);
+            let mut b = first_fix();
+            prop_assert_eq!(&first, &b.push_batch(&messages));
+            let status = a.status();
+            let c = &status.counts;
+            prop_assert_eq!(c.received.0, c.accepted.0 + c.duplicates.0 + c.rejected.0);
+            prop_assert!(c.poses.0 + c.unresolved.0 + c.pose_rejected.0 <= c.gps.0);
+            if let Some(authority) = a.authority() {
+                // The clock never runs backwards and replay rebuilds the state.
+                let ticks: Vec<u64> = authority
+                    .journal()
+                    .iter()
+                    .map(|e| e.tick)
+                    .collect();
+                prop_assert!(ticks.windows(2).all(|w| w[0] < w[1]));
+                let rebuilt = authority.replay_to(authority.store().last_sequence()).unwrap();
+                prop_assert_eq!(rebuilt.state_hash(), authority.store().state_hash());
+            }
+        }
+    }
+
+    fn screen(seq: u64, t_us: u64, angle: u64) -> String {
+        json!({"v":1,"kind":"screen","seq":seq.to_string(),"t_us":t_us.to_string(),"angle_deg":angle})
+        .to_string()
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+    }
+
+    #[test]
+    fn camera_transform_follows_screen_rotation() {
+        let image_axes = |angle| {
+            let [x, y, z, w] = device_from_camera_xyzw(angle);
+            let q = Quaternion::from_xyzw(x, y, z, w).unwrap();
+            let r = |v| q.rotate(v).unwrap();
+            (r([1.0, 0.0, 0.0]), r([0.0, 1.0, 0.0]), r([0.0, 0.0, 1.0]))
+        };
+        assert_eq!(device_from_camera_xyzw(0), DEVICE_FROM_CAMERA_XYZW);
+        // Portrait: image right = device x, image down = -device y.
+        let (right, down, forward) = image_axes(0);
+        assert!(near(right, [1.0, 0.0, 0.0]) && near(down, [0.0, -1.0, 0.0]));
+        assert!(near(forward, [0.0, 0.0, -1.0]));
+        // Screen content rotated 90 degrees (phone turned counter-clockwise, top
+        // to the left): world up is device +x, so image down = -device x and
+        // image right = -device y.
+        let (right, down, forward) = image_axes(90);
+        assert!(near(right, [0.0, -1.0, 0.0]) && near(down, [-1.0, 0.0, 0.0]));
+        assert!(near(forward, [0.0, 0.0, -1.0]));
+        let (right, down, _) = image_axes(180);
+        assert!(near(right, [-1.0, 0.0, 0.0]) && near(down, [0.0, 1.0, 0.0]));
+        let (right, down, _) = image_axes(270);
+        assert!(near(right, [0.0, 1.0, 0.0]) && near(down, [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn orientation_uses_newest_in_order_screen_angle() {
+        let mut s = first_fix();
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let b = batch(&mut s, &[hello(), orientation(0, T0 + 10, true, q)]);
+        let o = b.orientation.unwrap();
+        assert_eq!((o.screen_angle_deg, o.screen_reported), (0, false));
+        assert_eq!(o.camera_xyzw, DEVICE_FROM_CAMERA_XYZW);
+        let b = batch(
+            &mut s,
+            &[
+                screen(1, T0 + 20, 90),
+                screen(2, T0 + 15, 270), // late: history only
+                orientation(3, T0 + 30, true, q),
+            ],
+        );
+        assert!(codes(&b).is_empty());
+        assert_eq!(b.late, 1);
+        let o = b.orientation.unwrap();
+        assert_eq!((o.screen_angle_deg, o.screen_reported), (90, true));
+        assert_eq!(o.camera_xyzw, device_from_camera_xyzw(90));
+        assert_eq!(s.history("screen").count(), 2);
+        let status = s.status();
+        assert_eq!(status.counts.screen.0, 2);
+        assert_eq!(status.camera_transform_version, 2);
+        balanced(&status);
+    }
+
+    #[test]
+    fn refused_clock_and_invalid_fixes_do_not_produce_poses() {
+        assert!(matches!(
+            LiveSession::clock_error(CommandError::NothingToChange),
+            Stop(LiveRejectCode::SceneRefused)
+        ));
+        let mut session = first_fix();
+        let mut output = batch(&mut session, &[hello()]);
+        let mut fix = GpsSample {
+            fix_unix_ms: 0,
+            lat_deg: 0.0,
+            lon_deg: f64::NAN,
+            alt_ellipsoid_m: Some(0.0),
+            h_acc_m: 1.0,
+            v_acc_m: None,
+            heading_deg: None,
+            speed_mps: None,
+        };
+        session.try_anchor(1, T0, &fix, &mut output);
+        assert!(session.anchored.is_none());
+        fix.lon_deg = 0.0;
+        session.try_anchor(2, T0, &fix, &mut output);
+        assert!(session.anchored.is_some());
+        fix.lat_deg = 91.0;
+        assert!(session.place(3, T0, 1, &fix, &mut output).is_ok());
+        assert_eq!(session.counts.pose_rejected, 1);
+        fix.lat_deg = 0.0;
+        assert!(session.place(4, T0, 2, &fix, &mut output).is_ok());
+        // Duplicate sequence at the normalizer boundary.
+        assert!(session.place(4, T0, 2, &fix, &mut output).is_ok());
+        assert_eq!(session.counts.pose_rejected, 2);
+        assert_eq!(session.poses().len(), 1);
+    }
+}
