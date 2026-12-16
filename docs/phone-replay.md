@@ -1,11 +1,43 @@
 # Recorded phone camera replay
 
+For a Pixel 7, follow the [HTTPS setup](demo-lan.md) and open `/pixel.html`.
+To check the exporter and Rust importer together without hardware, run
+`node scripts/check-pixel-replay.mjs` from the repository root. It compares
+coverage after one synthetic exposure and a 300-frame walk. This checks
+format compatibility and scene growth. It cannot validate device tracking.
+
 The [synthetic phone sidecar](../fixtures/replay/phone-v1.json) is the
 executable example for [ADR 0002](adr/0002-phone-camera-first.md). Run
 `cargo test -p verimap-sim --lib session::phone` to replay it. The first
 exposure produces one vehicle and one known cell. The second updates that
 vehicle, adds an obstacle and expands coverage across the site origin to
 three cells. The last pose advances time without adding evidence.
+
+## Check a recording
+
+From the repository root, replace the fixture path with your downloaded
+phone-v1 JSON file to check a capture locally.
+
+```sh
+cargo run -q -p verimap-sim --example phone_replay -- fixtures/replay/phone-v1.json
+```
+
+The command imports the file twice into independent scenes, compares
+journals, ingestion counters and final state hashes, then checks the
+hash again after rebuilding from the journal. A failed check or invalid
+input exits nonzero. Success prints a JSON summary. The fixture yields
+3 frames, 8 events, 2 chunks, 3 known cells and state hash
+`ce8301a71f179380`. Known cells count distinct observed square metres,
+including observed-empty cells. A valid pose-only capture can have zero
+known cells. Matching hashes check reproducibility. Spatial accuracy needs
+separate validation against measured landmarks.
+
+For local WebXR experiments, map the session origin to the demo site
+origin. The resulting coordinates have no surveyed alignment. Normalize
+each quaternion to within `1e-9` of unit length after converting axes.
+Keep poses and projected samples within the site (±100 m horizontally
+and −20 to +80 m vertically). Export short clips to stay under the limits
+below. A single frame can produce one clock event and several chunk updates.
 
 Call `verimap_sim::phone::replay(json_bytes)` for a fresh `Authority` and
 `IngestStats`. Use `authority.replay_to(sequence)` for earlier states.

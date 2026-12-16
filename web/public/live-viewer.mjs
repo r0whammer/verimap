@@ -1,0 +1,95 @@
+/* global document, location */
+import { connectLive } from './live-peer.mjs';
+
+const get = (selector) => document.querySelector(selector);
+const video = get('video');
+const status = get('#status');
+const code = get('#code');
+const stop = get('#stop');
+const retry = get('#retry');
+const play = get('#play');
+const link = get('#url');
+const copy = get('#copy');
+link.href = link.textContent = location.origin + '/camera.html';
+copy.hidden = !navigator.clipboard;
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(link.href);
+    copy.textContent = 'Copied';
+  } catch {
+    copy.textContent = 'Copy manually';
+  }
+  setTimeout(() => {
+    copy.textContent = 'Copy link';
+  }, 2500);
+};
+
+// Ignore callbacks from a previous attempt, including a late pairing response.
+let current;
+function finish(message) {
+  const session = current;
+  current = undefined;
+  session?.close?.();
+  video.srcObject = null;
+  video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
+  code.textContent = '';
+  get('section').hidden = retry.hidden = false;
+  get('h1').textContent = 'Session ended';
+  status.classList.remove('live');
+  status.textContent = message || 'Phone disconnected.';
+}
+
+async function pair() {
+  const session = {};
+  current = session;
+  retry.hidden = true;
+  get('#instructions').hidden = stop.hidden = false;
+  stop.textContent = 'Stop pairing';
+  get('h1').textContent = 'Pair your phone';
+  code.textContent = '······';
+  status.textContent = 'Starting pairing…';
+  try {
+    const close = await connectLive({
+      role: 'desktop',
+      onCode(value) {
+        if (current !== session || video.srcObject) return;
+        code.textContent = value;
+        status.textContent = 'Waiting for phone…';
+      },
+      onStatus(message) {
+        if (current === session) status.textContent = message;
+      },
+      onStream(stream) {
+        if (current !== session) return;
+        get('section').hidden = true;
+        code.textContent = '';
+        stop.textContent = 'Stop stream';
+        video.hidden = false;
+        video.srcObject = stream;
+        status.textContent = 'Waiting for video…';
+        video.play().catch(() => {
+          if (current === session && video.srcObject === stream) play.hidden = false;
+        });
+      },
+      onEnd(message) {
+        if (current === session) finish(message);
+      },
+    });
+    if (current === session) session.close = close;
+    else close();
+  } catch (error) {
+    if (current === session) finish(error.message || 'Could not start pairing.');
+  }
+}
+
+video.onplaying = () => {
+  if (!video.srcObject) return;
+  play.hidden = true;
+  status.classList.add('live');
+  status.textContent = 'Live';
+};
+play.onclick = () => video.play().catch(() => finish('Could not play video.'));
+stop.onclick = () => finish('Stopped on this desktop.');
+retry.onclick = pair;
+globalThis.addEventListener('pagehide', () => finish('Pair again to reconnect.'));
+void pair();

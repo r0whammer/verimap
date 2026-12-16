@@ -1,6 +1,9 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react';
 import { readFileSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
 /** `web.unit` from scripts/coverage-scope.json, relative to web/. */
@@ -15,6 +18,50 @@ function unitTestedModules(): string[] {
 
 // Set by the justfile from git; identifies the UI bundle in the handshake.
 const uiBuild = process.env['VERIMAP_BUILD_ID'] ?? 'dev';
+
+// Use an explicit interface and the built site only. Keep the key outside
+// the project tree so neither the dev server nor the build can serve it.
+function lanPreview() {
+  const host = process.env['VERIMAP_LAN_IP'] ?? '';
+  if (!isIPv4(host) || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)/.test(host)) {
+    throw new Error('Set VERIMAP_LAN_IP to one private IPv4 address. See docs/demo-lan.md.');
+  }
+  const dir = join(homedir(), '.config', 'verimap');
+  const port = 4173;
+  const authority = `${host}:${port}`;
+  const guard: Plugin = {
+    name: 'verimap-lan-origin',
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const { host, origin, ':authority': http2Host } = req.headers;
+        if (
+          (http2Host ?? host) !== authority ||
+          (host !== undefined && host !== authority) ||
+          (origin !== undefined && origin !== `https://${authority}`)
+        ) {
+          res.writeHead(403).end();
+          return;
+        }
+        next();
+      });
+    },
+  };
+  return {
+    guard,
+    preview: {
+      host,
+      port,
+      strictPort: true,
+      cors: false,
+      https: {
+        cert: readFileSync(join(dir, 'lan.pem')),
+        key: readFileSync(join(dir, 'lan-key.pem')),
+      },
+    },
+  };
+}
+
+const lan = process.env['VERIMAP_LAN_PREVIEW'] === '1' ? lanPreview() : undefined;
 
 // Production pages may load only what they ship: no CDN, telemetry, map
 // service, or other origin. 'wasm-unsafe-eval' permits compiling the core's
@@ -49,13 +96,13 @@ function contentSecurityPolicyMeta(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicyMeta()],
+  plugins: [react(), contentSecurityPolicyMeta(), lan?.guard],
   define: {
     __VERIMAP_UI_BUILD__: JSON.stringify(uiBuild),
   },
   // Loopback only by default; LAN exposure is an explicit, documented step.
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
-  preview: { host: '127.0.0.1', port: 4173, strictPort: true },
+  preview: lan?.preview ?? { host: '127.0.0.1', port: 4173, strictPort: true },
   worker: { format: 'es' },
   build: {
     target: 'es2022',

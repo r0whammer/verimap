@@ -1,0 +1,164 @@
+import { createServer } from "node:https";
+import { readFileSync } from "node:fs";
+import { randomBytes, randomInt } from "node:crypto";
+import { join } from "node:path";
+import { isIPv4 } from "node:net";
+
+const [ip, port, dir] = process.argv.slice(2);
+if (
+  !isIPv4(ip) ||
+  !/^(127\.0\.0\.1$|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(ip) ||
+  !dir ||
+  !/^\d{1,5}$/.test(port)
+)
+  throw Error(
+    "Usage: node scripts/live-server.mjs PRIVATE_IPV4 PORT CERT_DIRECTORY",
+  );
+const host = ip + ":" + port;
+const files = new Set([
+  "camera.html",
+  "camera.mjs",
+  "pixel.html",
+  "pixel.mjs",
+  "pixel-depth.mjs",
+  "live.html",
+  "live-viewer.mjs",
+  "live-peer.mjs",
+]);
+const token = () => randomBytes(32).toString("hex");
+let room;
+function expire() {
+  if (
+    room &&
+    Date.now() >
+      Math.min(room.desktop.deadline, room.phone?.deadline ?? room.expires)
+  )
+    room = undefined;
+}
+setInterval(expire, 1000).unref();
+const peer = () => ({
+  token: token(),
+  deadline: Date.now() + 20000,
+  queue: [],
+});
+const server = createServer(
+  {
+    key: readFileSync(join(dir, "lan.key")),
+    cert: readFileSync(join(dir, "lan.pem")),
+  },
+  async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const reply = (status, data = {}) =>
+      res
+        .writeHead(status, { "Content-Type": "application/json" })
+        .end(JSON.stringify(data));
+    if (req.headers.host !== host) return reply(403);
+    const file = req.url.split("?")[0].slice(1);
+    if (req.method === "GET" && files.has(file)) {
+      try {
+        const body = readFileSync(
+          new URL("../web/public/" + file, import.meta.url),
+        );
+        return res
+          .writeHead(200, {
+            "Content-Type":
+              (file.endsWith("html") ? "text/html" : "text/javascript") +
+              "; charset=utf-8",
+          })
+          .end(body);
+      } catch {
+        return reply(404);
+      }
+    }
+    if (
+      req.method !== "POST" ||
+      req.url !== "/signal" ||
+      req.headers.origin !== "https://" + host ||
+      req.headers["content-type"] !== "application/json"
+    )
+      return reply(403);
+    try {
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const part of req) {
+        raw += part;
+        if (raw.length > 65536) return reply(413);
+      }
+      const { action, code, key, message } = JSON.parse(raw);
+      expire();
+      if (action === "create") {
+        if (req.socket.remoteAddress !== ip)
+          return reply(403, {
+            error: "Open the viewer on the computer running VeriMap.",
+          });
+        room = {
+          code: String(randomInt(100000, 1000000)),
+          desktop: peer(),
+          expires: Date.now() + 300000,
+          attempts: 0,
+        };
+        return reply(200, { key: room.desktop.token, code: room.code });
+      }
+      if (action === "join") {
+        if (!room || room.phone || room.code !== code) {
+          if (room && !room.phone && ++room.attempts >= 8) room = undefined;
+          return reply(403, {
+            error: "Invalid or expired code. Check the desktop viewer.",
+          });
+        }
+        room.phone = peer();
+        return reply(200, { key: room.phone.token });
+      }
+      if (!room || !key) return reply(410);
+      const local =
+        key === room.desktop.token
+          ? room.desktop
+          : key === room.phone?.token
+            ? room.phone
+            : null;
+      if (!local) return reply(410);
+      const other = local === room.desktop ? room.phone : room.desktop;
+      local.deadline = Date.now() + 20000;
+      if (action === "leave") {
+        room = undefined;
+        return reply(200);
+      }
+      if (action === "poll")
+        return reply(200, { messages: local.queue.splice(0) });
+      if (
+        action === "send" &&
+        other &&
+        other.queue.length < 64 &&
+        ["offer", "answer"].includes(message?.type) &&
+        typeof message.sdp === "string"
+      ) {
+        // Chrome hides host addresses behind random mDNS ".local" names unless
+        // the page has camera permission. Windows Firewall blocks Chrome's
+        // inbound mDNS on Public networks, so peers often cannot resolve each
+        // other. Substitute the sender's LAN address, which this server sees.
+        const from = req.socket.remoteAddress?.replace(/^::ffff:/, "");
+        const sdp = isIPv4(from)
+          ? message.sdp.replace(/\b[0-9a-f-]{36}\.local\b/gi, from)
+          : message.sdp;
+        const candidates = sdp.match(/^a=candidate:.*$/gm) ?? [];
+        console.log(
+          `${local === room.desktop ? "desktop" : "phone"} ${message.type} from ${from}: ` +
+            candidates
+              .map((line) => line.split(" ").slice(2, 8).join(" "))
+              .join(" | "),
+        );
+        other.queue.push({ type: message.type, sdp });
+        return reply(200);
+      }
+      return reply(400);
+    } catch {
+      return reply(400);
+    }
+  },
+);
+server.requestTimeout = 10000;
+server.listen(Number(port), ip, () =>
+  console.log("Viewer https://" + host + "/live.html"),
+);

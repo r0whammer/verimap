@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VeriMap · Phone camera</title>
+    <style>
+      body {
+        background: #091721;
+        color: #edf6ff;
+        font: 1rem/1.5 system-ui;
+        max-width: 36rem;
+        margin: auto;
+        padding: 1.2rem;
+      }
+      a {
+        color: #73e8c6;
+      }
+      h1 {
+        margin: 0.5rem 0;
+      }
+      section {
+        background: #102837;
+        border-radius: 1rem;
+        padding: 1rem;
+        margin-bottom: 1rem;
+      }
+      label {
+        display: block;
+        margin: 0.75rem 0 0.35rem;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        border: 1px solid #65869b;
+        border-radius: 0.6rem;
+        padding: 0.6rem 1rem;
+        background: #091721;
+        color: inherit;
+        font: 1.45rem monospace;
+        letter-spacing: 0.35em;
+      }
+      #stream {
+        width: 100%;
+        margin-top: 0.75rem;
+      }
+      #stop {
+        background: #ffb3a7;
+        width: 100%;
+        margin-bottom: 1rem;
+      }
+      #record {
+        background: #c4daea;
+      }
+      video {
+        width: 100%;
+        max-height: 45vh;
+        background: black;
+        border-radius: 1rem;
+      }
+      button,
+      #save {
+        border: none;
+        border-radius: 0.6rem;
+        padding: 0.8rem 1rem;
+        font: inherit;
+        font-weight: 600;
+        color: #08202a;
+        background: #73e8c6;
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      output {
+        display: block;
+        margin: 1rem 0;
+      }
+      details {
+        margin-top: 1.5rem;
+        border-top: 1px solid #284351;
+        padding-top: 1rem;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        min-height: 44px;
+        display: flex;
+        align-items: center;
+      }
+      details h2 {
+        font-size: 1rem;
+        margin: 1rem 0 0.25rem;
+      }
+      details p,
+      details ol {
+        margin: 0.25rem 0;
+        color: #c5d7df;
+      }
+    </style>
+    <script type="module" src="./camera.mjs"></script>
+  </head>
+  <body>
+    <a href="./pixel.html">VeriMap / Depth scan</a>
+    <h1>Phone camera</h1>
+    <video muted playsinline hidden></video>
+    <output aria-live="polite">Enter the code shown on your desktop viewer.</output>
+    <button id="stop" hidden>Stop recording</button>
+    <section id="pair">
+      Send live video to your paired desktop on the same Wi-Fi. Keep this tab open. No microphone,
+      GPS or depth data is sent.
+      <form>
+        <label for="code">Desktop pairing code</label>
+        <input
+          id="code"
+          inputmode="numeric"
+          maxlength="6"
+          pattern="[0-9]{6}"
+          required
+          placeholder="000000"
+          autocomplete="off"
+          title="Enter six digits"
+        />
+        <button id="stream" type="submit">Start streaming</button>
+      </form>
+    </section>
+    <div id="local">
+      <strong>Local recording</strong>
+      <p>Save up to 30 seconds of silent video on this phone without streaming.</p>
+      <button id="record">Record video</button>
+      <a id="save" hidden>Save video</a>
+    </div>
+    <details id="help">
+      <summary>Troubleshooting</summary>
+      <h2>Stuck on "Connecting…", then the session ends</h2>
+      <p>
+        Your browser may block direct Wi-Fi connections between devices (WebRTC). This is a privacy
+        default in some browsers, including Vanadium on GrapheneOS.
+      </p>
+      <ol>
+        <li>
+          In Vanadium, open
+          <strong>Settings → Privacy and security → WebRTC IP handling policy</strong> and choose an
+          option that allows local connections.
+        </li>
+        <li>Or open this page in Google Chrome instead.</li>
+        <li>Reload this page and the desktop viewer, then pair again with the new code.</li>
+      </ol>
+      <h2>Still not connecting</h2>
+      <p>
+        Put both devices on the same Wi-Fi network. Guest networks, networks that isolate devices
+        from each other, and VPNs on either device can all block the connection.
+      </p>
+      <h2>"Invalid or expired code"</h2>
+      <p>
+        Codes work once and expire after 5 minutes. Too many wrong attempts also cancel the code.
+        Reload the desktop viewer for a new one.
+      </p>
+      <h2>Camera blocked</h2>
+      <p>
+        Allow camera access for this site (tap the icon left of the address), and for your browser
+        in Android <strong>Settings → Apps → Permissions</strong>. Close other apps using the
+        camera.
+      </p>
+      <h2>Certificate warning</h2>
+      <p>
+        The development server uses a self-signed certificate. Continue only if the address matches
+        the one shown on your computer.
+      </p>
+    </details>
+  </body>
+</html>

@@ -97,6 +97,10 @@ dev: web-install wasm
 build: web-install wasm
     cd web && pnpm run build
 
+# Trusted HTTPS preview on one private address (see docs/demo-lan.md)
+demo-lan: build
+    cd web && VERIMAP_LAN_PREVIEW=1 pnpm run preview
+
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build
     cd web && verimap-xvfb pnpm run e2e

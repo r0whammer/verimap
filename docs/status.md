@@ -345,11 +345,21 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
-- [Phone replay](phone-replay.md) accepts synthetic frame products and
-  derived poses through the Rust API. Real recordings and streaming remain
-  under #30 and #31.
-- `just bench` records rendering and playback metrics. The LAN demo and
-  gateway remain planned.
+- [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
+  `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
+  #31). Physical-device validation is pending. The recording uses a local
+  origin at the demo site and makes no GPS alignment claim.
+- `/camera.html` records camera-only video without WebXR. Paired live video
+  (#77, first step): `node scripts/live-server.mjs <LAN-IP> 4173 <cert-dir>`
+  serves `/live.html` (desktop) and `/camera.html` (phone), relays WebRTC
+  offers with a one-time six-digit code, and the video flows directly between
+  devices. Verified by `web/scripts/test-live.mjs` (two Chromium pages) and
+  manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
+  local WebRTC in Vanadium ([troubleshooting](demo-lan.md)). Video only: no
+  motion, GPS, depth, or map integration yet.
+- [Phone replay](phone-replay.md) accepts derived poses and depth samples.
+  Real walk validation (#30) and desktop map import (#76) remain open.
+- `just bench` records rendering and playback metrics. The gateway remains planned.
 
 ### Debug truth (#9)
 

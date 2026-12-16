@@ -1,0 +1,163 @@
+﻿/* global document, MediaRecorder */
+const video = document.querySelector('video');
+const status = document.querySelector('output');
+const record = document.querySelector('#record');
+const stop = document.querySelector('#stop');
+const save = document.querySelector('#save');
+const pair = document.querySelector('#pair');
+const local = document.querySelector('#local');
+const code = document.querySelector('#code');
+const start = document.querySelector('#stream');
+let active;
+
+if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+  status.textContent = 'Open this page directly in Chrome over trusted HTTPS for camera access.';
+  record.disabled = start.disabled = true;
+} else {
+  if (!globalThis.MediaRecorder) local.hidden = true;
+  if (!globalThis.RTCPeerConnection) {
+    pair.hidden = true;
+    status.textContent = 'WebRTC streaming is unavailable in this browser.';
+  }
+}
+
+function stopTracks(stream) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
+function finish(session, message) {
+  if (session !== active) return;
+  active = undefined;
+  clearTimeout(session.timer);
+  stopTracks(session.stream);
+  session.controller.abort();
+  session.disconnect?.();
+  video.srcObject = null;
+  video.controls = true;
+  video.hidden = save.hidden;
+  if (!save.hidden) video.src = save.href;
+  stop.hidden = true;
+  pair.hidden = !globalThis.RTCPeerConnection;
+  local.hidden = !globalThis.MediaRecorder;
+  status.textContent = message;
+}
+
+async function streamLive(session, pairingCode) {
+  const { connectLive } = await import('./live-peer.mjs');
+  if (active !== session) return;
+  const disconnect = await connectLive({
+    role: 'phone',
+    code: pairingCode,
+    stream: session.stream,
+    signal: session.controller.signal,
+    onStatus(message) {
+      if (active === session) status.textContent = message;
+    },
+    onEnd(message) {
+      finish(session, message || 'Stream ended. Camera off.');
+    },
+  });
+  if (session === active) session.disconnect = disconnect;
+  else disconnect();
+}
+
+function recordLocal(session) {
+  const recorder = new MediaRecorder(session.stream);
+  session.recorder = recorder;
+  const parts = [];
+  recorder.ondataavailable = ({ data }) => {
+    if (data.size) parts.push(data);
+  };
+  recorder.onerror = () => finish(session, 'Recording failed. Close other camera apps and retry.');
+  recorder.onstop = () => {
+    if (active !== session) return;
+    if (!parts.length) {
+      finish(session, 'No video captured. Try recording for a few seconds.');
+      return;
+    }
+    const type = parts[0].type || recorder.mimeType;
+    if (!save.hidden) URL.revokeObjectURL(save.href);
+    save.href = URL.createObjectURL(new Blob(parts, { type }));
+    save.download = 'verimap-' + Date.now() + (type.includes('mp4') ? '.mp4' : '.webm');
+    save.hidden = false;
+    finish(session, 'Camera off. Preview your clip or save it before leaving.');
+  };
+  recorder.start(1000);
+  status.textContent = 'Recording video · stops automatically after 30 seconds.';
+  session.timer = setTimeout(closeCamera, 30000);
+}
+
+async function begin(pairingCode) {
+  if (active) return;
+  const session = { controller: new AbortController() };
+  active = session;
+  pair.hidden = local.hidden = true;
+  video.pause();
+  video.removeAttribute('src');
+  video.hidden = true;
+  stop.hidden = false;
+  stop.textContent = 'Cancel';
+  status.textContent = 'Waiting for camera permission…';
+  try {
+    session.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+      audio: false,
+    });
+    if (session !== active) {
+      stopTracks(session.stream);
+      return;
+    }
+    if (document.hidden) {
+      finish(session, 'Camera closed while the tab was hidden.');
+      return;
+    }
+    session.stream.getVideoTracks()[0].onended = () => {
+      if (active === session) closeCamera();
+    };
+    video.controls = false;
+    video.hidden = false;
+    video.srcObject = session.stream;
+    await video.play();
+    if (active !== session) return;
+    if (pairingCode) {
+      stop.textContent = 'Stop streaming';
+      status.textContent = 'Connecting to desktop…';
+      await streamLive(session, pairingCode);
+    } else {
+      stop.textContent = 'Stop recording';
+      recordLocal(session);
+    }
+  } catch (error) {
+    finish(
+      session,
+      error.name === 'NotAllowedError'
+        ? 'Camera blocked. Check camera access for this site and for Chrome in Android settings.'
+        : error.message || 'Unable to start. Please retry.',
+    );
+  }
+}
+
+function closeCamera() {
+  if (!active) return;
+  if (active.recorder) {
+    if (active.recorder.state === 'recording') active.recorder.stop();
+    stopTracks(active?.stream);
+    return;
+  }
+  finish(active, 'Camera off. Streaming stopped.');
+}
+
+document.querySelector('form').onsubmit = (event) => {
+  event.preventDefault();
+  if (start.disabled || !/^[0-9]{6}$/.test(code.value)) return;
+  void begin(code.value);
+};
+record.onclick = () => {
+  if (!save.hidden && !globalThis.confirm('Replace this clip? Save it first to keep it.')) return;
+  void begin();
+};
+stop.onclick = closeCamera;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) closeCamera();
+});
+globalThis.addEventListener('pagehide', closeCamera);
