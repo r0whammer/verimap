@@ -355,8 +355,20 @@ Phone-path tracking: #63. Simulated LiDAR
   offers with a one-time six-digit code, and the video flows directly between
   devices. Verified by `web/scripts/test-live.mjs` (two Chromium pages) and
   manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
-  local WebRTC in Vanadium ([troubleshooting](demo-lan.md)). Video only: no
-  motion, GPS, depth, or map integration yet.
+  local WebRTC in Vanadium ([troubleshooting](demo-lan.md)).
+- Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
+  sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
+  (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion
+  first under back-pressure; `live.html` validates each message and shows a
+  text panel with rates, ages, stale state, rejects and sequence gaps.
+  Tested in Chromium only: `web/scripts/test-live-sensors-unit.mjs`
+  (quaternion angles, sender throttle/drop/size, validator, sequencing) and
+  `web/scripts/test-live-sensors.mjs` (two headless pages over a real data
+  channel with synthetic DOM sensor events and emulated geolocation, plus
+  malformed messages and forced drops). **Not yet tried on a real phone**:
+  sensor permissions (including GrapheneOS's Sensors permission), event
+  timestamps, rates and the reported altitude datum are unverified. No depth,
+  clock alignment or map integration.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
 - `just bench` records rendering and playback metrics. The gateway remains planned.

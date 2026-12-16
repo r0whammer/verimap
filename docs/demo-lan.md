@@ -59,3 +59,8 @@ server only relays the connection offers.
   networks. The pairing server replaces those names with the sender's LAN address and logs
   each offer's candidates.
 - **Still failing.** Both devices must be on the same Wi-Fi without client isolation or a VPN.
+- **"GPS denied" or "No motion sensors" on the phone.** Location must be allowed both for
+  the browser app (Android Settings → Apps → browser → Permissions → Location) and for the
+  site. GrapheneOS adds a per-app **Sensors** permission; without it motion and orientation
+  deliver no data. Reload `camera.html` after changing either. Video streams regardless. The
+  sensor contract is in [live-sensors.md](live-sensors.md).

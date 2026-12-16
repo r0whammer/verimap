@@ -24,6 +24,8 @@ const files = new Set([
   "live.html",
   "live-viewer.mjs",
   "live-peer.mjs",
+  "live-sensors.mjs",
+  "live-sensors-view.mjs",
 ]);
 const token = () => randomBytes(32).toString("hex");
 let room;
