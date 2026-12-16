@@ -1,4 +1,6 @@
 /* global document, ImageData, OffscreenCanvas, Option */
+import { intrinsics, mountCalibration } from './live-intrinsics.mjs';
+
 // Desktop frame tap for the live viewer (ADR 0004).
 //
 // Samples decoded frames from a <video> at a bounded rate, downsizes them to a
@@ -31,6 +33,7 @@ import { clockForStream } from './live-clock.mjs';
  * @property {ImageData} image      RGBA pixels at the bounded resolution
  * @property {number} width
  * @property {number} height
+ * @property {object} [camera]     estimated pinhole intrinsics at the tap size, if calibrated
  * @property {number} sourceWidth   decoded video size before downsizing
  * @property {number} sourceHeight
  * @property {'rvfc'|'timer'} source how the frame was sampled
@@ -151,6 +154,7 @@ export function createFrameTap(video, options = {}) {
       width: size.width,
       height: size.height,
       sourceWidth: video.videoWidth,
+      camera: intrinsics(size.width, size.height, options.longFov?.()),
       sourceHeight: video.videoHeight,
       source: metadata ? 'rvfc' : 'timer',
       time,
@@ -165,6 +169,7 @@ export function createFrameTap(video, options = {}) {
     const start = performance.now();
     try {
       const result = await target.process(frame);
+      if (target !== processor) return;
       const latency = performance.now() - start;
       stats.processed++;
       latencyTotal += latency;
@@ -175,6 +180,7 @@ export function createFrameTap(video, options = {}) {
       if (result && typeof result.summary === 'string') stats.lastSummary = result.summary;
       if (target === processor) options.onResult?.(result, frame);
     } catch (error) {
+      if (target !== processor) return;
       stats.errors++;
       stats.lastError = String(error?.message ?? error);
       options.onError?.(error);
@@ -270,6 +276,7 @@ function formatMs(value) {
 export function mountFrameTap(container, video, { extraProcessors = {}, ...options } = {}) {
   // Declared before the elements it uses; only called after they exist.
   const showPreview = (result, frame) => {
+    if (benchmark && result?.timings) measure(result);
     options.onResult?.(result, frame);
     if (panel.hidden || !(result?.preview instanceof ImageData)) return;
     preview.width = result.preview.width;
@@ -279,6 +286,11 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
   const tap = createFrameTap(video, {
     ...options,
     onResult: showPreview,
+    longFov: () => calibration(),
+    onError(error) {
+      if (benchmark) endBenchmark('Benchmark failed. Check the error below.');
+      options.onError?.(error);
+    },
     processor: createMotionProcessor(),
   });
   const toggle = document.createElement('button');
@@ -295,6 +307,8 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
     right: '0.75rem',
     bottom: '4.5rem',
     zIndex: '2',
+    maxHeight: 'calc(100dvh - 6rem)',
+    overflow: 'auto',
     maxWidth: 'min(22rem, calc(100% - 1.5rem))',
     padding: '0.6rem 0.75rem',
     borderRadius: '0.55rem',
@@ -315,11 +329,64 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
   preview.setAttribute('aria-label', 'Processor preview');
   preview.style.width = '100%';
   preview.style.imageRendering = 'pixelated';
-  panel.append(select, text, preview);
+  const run = document.createElement('button');
+  run.type = 'button';
+  run.hidden = true;
+  run.textContent = 'Benchmark depth';
+  const report = document.createElement('output');
+  report.style.display = 'block';
+  report.setAttribute('aria-live', 'polite');
+  panel.append(select, run, report);
+  const calibration = mountCalibration(panel, video);
+  panel.append(text, preview);
   container.append(toggle, panel);
 
+  let benchmark;
+  function endBenchmark(message) {
+    benchmark = undefined;
+    report.textContent = message;
+    run.disabled = false;
+  }
+  run.onclick = () => {
+    if (!tap.running) return endBenchmark('Start the live video first.');
+    benchmark = { samples: [] };
+    run.disabled = true;
+    report.textContent = 'Warming up…';
+  };
+  function measure(result) {
+    const { samples } = benchmark;
+    if (!benchmark.size) {
+      benchmark.size = [result.width, result.height];
+      benchmark.dropped = tap.stats().dropped;
+      benchmark.start = performance.now();
+    } else {
+      const [width, height] = benchmark.size;
+      if (width !== result.width || height !== result.height)
+        return endBenchmark('Frame shape changed. Run the benchmark again.');
+      samples.push(result.timings.inferenceMs);
+      if (samples.length === 5) {
+        const fps = (samples.length * 1000) / (performance.now() - benchmark.start);
+        samples.sort((a, b) => a - b);
+        return endBenchmark(
+          `${tap.processor.provider} · ${width}×${height} · 5 frames · median inference ${formatMs(samples[2])} · ${fps.toFixed(1)} processed fps · ${tap.stats().dropped - benchmark.dropped} busy drops`,
+        );
+      }
+    }
+    report.textContent = `Measuring ${samples.length}/5…`;
+  }
+  video.addEventListener('pause', () => {
+    if (benchmark) endBenchmark('Benchmark interrupted.');
+  });
+  let controller;
   let loading = '';
   select.onchange = async () => {
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    run.hidden = true;
+    endBenchmark('');
+    loading = '';
+    preview.width = 0;
     const label = select.value;
     if (label === labels[0]) {
       tap.setProcessor(createMotionProcessor());
@@ -328,14 +395,20 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
     loading = `Loading ${label}…`;
     tap.setProcessor(undefined);
     try {
-      const next = await extraProcessors[label]();
-      if (select.value === label) tap.setProcessor(next);
-      else next.dispose?.();
+      const next = await extraProcessors[label]({ signal });
+      if (signal.aborted) return next.dispose?.();
+      tap.setProcessor(next);
+      run.hidden = !next.provider;
       loading = '';
     } catch (error) {
+      if (signal.aborted) return;
       loading = `${label} unavailable: ${error?.message ?? error}`;
     }
   };
+  video.addEventListener('emptied', () => {
+    select.selectedIndex = 0;
+    void select.onchange();
+  });
   const render = () => {
     const s = tap.stats();
     const t = s.lastTime ?? {};
@@ -385,8 +458,8 @@ export function attachLiveFrames(video, container = document.getElementById('fra
   if (!container) return undefined;
   const mounted = mountFrameTap(container, video, {
     extraProcessors: {
-      'Depth (experimental, local model)': async () =>
-        (await import('./live-depth.mjs')).createDepthProcessor(),
+      'Depth (experimental, local model)': async ({ signal }) =>
+        (await import('./live-depth.mjs')).createDepthProcessor({ signal }),
     },
   });
   video.addEventListener('playing', () => mounted.tap.start());

@@ -29,6 +29,9 @@ const files = new Set([
   "live-sensors-view.mjs",
   "live-frames.mjs",
   "live-depth.mjs",
+  "live-depth-worker.mjs",
+  "live-depth-client.mjs",
+  "live-intrinsics.mjs",
 ]);
 // Experimental live-depth assets (ADR 0004), downloaded and hash-checked by
 // scripts/fetch-live-depth.sh into the gitignored .cache/live-depth/.
