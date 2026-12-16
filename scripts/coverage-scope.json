@@ -72,6 +72,10 @@
         "reason": "generated from verimap-protocol schemas; checked by just check-generated"
       },
       {
+        "path": "web/src/generated/live.ts",
+        "reason": "generated from the live sensor schema; checked by just check-generated"
+      },
+      {
         "path": "web/src/components/DetailsPanel.tsx",
         "reason": "React presentation component; exercised by the Playwright suite"
       },
