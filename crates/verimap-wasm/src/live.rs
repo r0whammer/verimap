@@ -24,9 +24,7 @@ impl LiveIngest {
     /// A stream that anchors at its first accurate GPS fix (docs/live-ingest.md).
     #[wasm_bindgen(constructor)]
     pub fn new() -> Result<LiveIngest, String> {
-        LiveSession::new(AnchorPolicy::default())
-            .map(|session| LiveIngest { session })
-            .map_err(|e| e.to_string())
+        from_policy(Ok(AnchorPolicy::default()))
     }
 
     /// A stream with a configured WGS84 anchor (ellipsoidal height).
@@ -36,10 +34,10 @@ impl LiveIngest {
         latitude_deg: f64,
         ellipsoidal_height_m: f64,
     ) -> Result<LiveIngest, String> {
-        GeodeticAnchor::new(longitude_deg, latitude_deg, ellipsoidal_height_m)
-            .and_then(|anchor| LiveSession::new(AnchorPolicy::Configured(anchor)))
-            .map(|session| LiveIngest { session })
-            .map_err(|e| e.to_string())
+        from_policy(
+            GeodeticAnchor::new(longitude_deg, latitude_deg, ellipsoidal_height_m)
+                .map(AnchorPolicy::Configured),
+        )
     }
 
     /// Processes up to 256 raw data-channel messages in order and returns
@@ -52,6 +50,15 @@ impl LiveIngest {
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
     }
+}
+
+fn from_policy(
+    policy: Result<AnchorPolicy, verimap_domain::DomainError>,
+) -> Result<LiveIngest, String> {
+    policy
+        .and_then(LiveSession::new)
+        .map(|session| LiveIngest { session })
+        .map_err(|e| e.to_string())
 }
 
 fn to_json(event: &LiveIngestEventDto) -> String {
