@@ -95,6 +95,18 @@ the extracted kernel: every component is `f64`.
   or inversion, return `GeometryError::NonFinite`. Round-trip tests use an absolute tolerance of `1e-8` m on
   points within a kilometre of the origin with metre-scale translations.
 
+## Geodesy
+
+`verimap-geometry` converts WGS84 geodetic positions (`Wgs84Position`:
+longitude, latitude, **ellipsoidal** height) to ECEF and to a local ENU
+frame at an anchor (`EnuFrame`), and back, in `f64` with the WGS84
+constants a = 6 378 137 m, f = 1/298.257 223 563. ECEF→geodetic iterates a
+fixed eight times. Tests compare with closed-form reference points and
+with values from an independent Python implementation
+(`scripts/enu_reference.py`), including points with negative east, north
+and up, to 1e-6 m. Round trips hold within 1e-6 m over ±2 km of any anchor
+with |latitude| ≤ 85°. Live phone ingest uses it (docs/live-ingest.md).
+
 ## Specified, not yet implemented
 
 These come from CLAUDE.md §5 and are listed here so the first code that uses

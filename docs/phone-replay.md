@@ -89,7 +89,8 @@ limit failures discard the entire private import. The input budget is
 ## Follow-up
 
 Issue #30 covers a real recorded dataset. Live capture and streaming
-remain in #31. Browser camera and geolocation access require a secure
+remain in #31; the Rust side of live sensor samples is described in
+[live-ingest.md](live-ingest.md). Browser camera and geolocation access require a secure
 context and device permissions. A live adapter must feed the active
 authority. In connected mode, send proposals to the gateway and surface
 disconnects explicitly. Never start a local writer as a fallback.

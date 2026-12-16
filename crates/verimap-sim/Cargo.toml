@@ -12,6 +12,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 verimap-geometry = { path = "../verimap-geometry" }
 verimap-domain.workspace = true
+verimap-protocol.workspace = true
 
 [lints]
 workspace = true

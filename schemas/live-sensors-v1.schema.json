@@ -1,0 +1,978 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LiveSensorsSchema",
+  "description": "Root type for `schemas/live-sensors-v1.schema.json`.",
+  "type": "object",
+  "properties": {
+    "event": {
+      "description": "One live ingest answer (core → worker).",
+      "$ref": "#/$defs/LiveIngestEventDto"
+    },
+    "message": {
+      "description": "One data-channel message (phone → desktop).",
+      "$ref": "#/$defs/LiveMessageDto"
+    }
+  },
+  "required": [
+    "message",
+    "event"
+  ],
+  "x-verimap-live-contract-version": 1,
+  "$defs": {
+    "LiveAnchorDto": {
+      "description": "The immutable WGS84 anchor of the live scene frame.",
+      "type": "object",
+      "properties": {
+        "ellipsoidal_height_m": {
+          "description": "Height above the WGS84 ellipsoid, metres (not mean sea level).",
+          "type": "number",
+          "format": "double"
+        },
+        "fix_seq": {
+          "description": "Sequence of the anchoring fix (first-fix policy only).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fix_t_us": {
+          "description": "`phone-perf` microseconds of the anchoring fix (first-fix only).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "h_acc_m": {
+          "description": "Horizontal 95 % accuracy of the anchoring fix, metres.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "latitude_deg": {
+          "description": "Latitude, degrees north.",
+          "type": "number",
+          "format": "double"
+        },
+        "longitude_deg": {
+          "description": "Longitude, degrees east.",
+          "type": "number",
+          "format": "double"
+        },
+        "origin": {
+          "description": "How it was chosen.",
+          "$ref": "#/$defs/LiveAnchorOriginDto"
+        },
+        "v_acc_m": {
+          "description": "Vertical 95 % accuracy of the anchoring fix, metres.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "longitude_deg",
+        "latitude_deg",
+        "ellipsoidal_height_m",
+        "origin"
+      ]
+    },
+    "LiveAnchorOriginDto": {
+      "description": "How the live session's anchor was chosen.",
+      "oneOf": [
+        {
+          "description": "Supplied when the session was created.",
+          "type": "string",
+          "const": "configured"
+        },
+        {
+          "description": "The first GPS fix that met the accuracy threshold.",
+          "type": "string",
+          "const": "first_fix"
+        }
+      ]
+    },
+    "LiveBatchErrorCode": {
+      "description": "Why a whole batch was refused.",
+      "oneOf": [
+        {
+          "description": "More messages than the batch limit.",
+          "type": "string",
+          "const": "batch_too_large"
+        }
+      ]
+    },
+    "LiveCountsDto": {
+      "description": "Counters since the live session started. Every processed message\n(accepted, duplicate or rejected) is counted once in `received`.",
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "description": "Valid, new messages (including late ones).",
+          "$ref": "#/$defs/U64String"
+        },
+        "duplicates": {
+          "description": "Exact repeats of accepted messages; no effect.",
+          "$ref": "#/$defs/U64String"
+        },
+        "gps": {
+          "description": "Accepted GPS fixes.",
+          "$ref": "#/$defs/U64String"
+        },
+        "late": {
+          "description": "Accepted samples older than the newest of their kind; kept in\nhistory, not applied.",
+          "$ref": "#/$defs/U64String"
+        },
+        "motion": {
+          "description": "Accepted motion samples.",
+          "$ref": "#/$defs/U64String"
+        },
+        "orientation": {
+          "description": "Accepted orientations.",
+          "$ref": "#/$defs/U64String"
+        },
+        "pose_rejected": {
+          "description": "Fixes whose pose scene normalization refused.",
+          "$ref": "#/$defs/U64String"
+        },
+        "poses": {
+          "description": "Poses admitted to the scene.",
+          "$ref": "#/$defs/U64String"
+        },
+        "received": {
+          "description": "Messages processed.",
+          "$ref": "#/$defs/U64String"
+        },
+        "rejected": {
+          "description": "Refused messages.",
+          "$ref": "#/$defs/U64String"
+        },
+        "unresolved": {
+          "description": "Newest fixes that could not be placed: before the anchor or without\nan ellipsoidal altitude.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "received",
+        "accepted",
+        "duplicates",
+        "rejected",
+        "late",
+        "gps",
+        "orientation",
+        "motion",
+        "poses",
+        "unresolved",
+        "pose_rejected"
+      ]
+    },
+    "LiveIngestEventDto": {
+      "description": "A live ingest answer.",
+      "oneOf": [
+        {
+          "description": "The batch was processed (possibly with per-message rejects).",
+          "type": "object",
+          "properties": {
+            "accepted": {
+              "description": "New valid messages.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "anchor": {
+              "description": "The anchor, if it was chosen during this batch.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveAnchorDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "duplicates": {
+              "description": "Exact repeats.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "events": {
+              "description": "Committed scene events during this batch.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "late": {
+              "description": "Accepted but late samples (also counted in `accepted`).",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "orientation": {
+              "description": "Newest orientation accepted during this batch.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveOrientationDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pose_rejects": {
+              "description": "Valid fixes whose pose was refused.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LivePoseRejectDto"
+              }
+            },
+            "poses": {
+              "description": "Poses admitted during this batch, in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LivePoseDto"
+              }
+            },
+            "processed": {
+              "description": "Messages in this batch that were processed (all of them, unless\nprocessing stopped).",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "rejected": {
+              "description": "Refused messages.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "rejects": {
+              "description": "One entry per refused message, in batch order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LiveRejectDto"
+              }
+            },
+            "status": {
+              "description": "State after the batch.",
+              "$ref": "#/$defs/LiveStatusDto"
+            },
+            "stopped": {
+              "description": "Why processing stopped early, if it did.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveRejectCode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "batch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "processed",
+            "accepted",
+            "duplicates",
+            "late",
+            "rejected",
+            "rejects",
+            "poses",
+            "pose_rejects",
+            "events",
+            "status"
+          ]
+        },
+        {
+          "description": "The whole batch was refused before any message was processed.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "Why.",
+              "$ref": "#/$defs/LiveBatchErrorCode"
+            },
+            "message": {
+              "description": "Human-readable detail.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "code",
+            "message"
+          ]
+        }
+      ]
+    },
+    "LiveMessageDto": {
+      "description": "One message as it appears on the data channel. The schema documents the\ncontract; parsing goes through [`parse_live_message`], which checks more\nthan the types express.",
+      "oneOf": [
+        {
+          "description": "First message per source; later messages carry no source.",
+          "type": "object",
+          "properties": {
+            "clock": {
+              "description": "Clock domain of every `t_us`; must be `phone-perf`.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "hello"
+            },
+            "source": {
+              "description": "128-bit stream source identifier, 32 hex digits.",
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{32}$"
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds at hello.",
+              "$ref": "#/$defs/U64String"
+            },
+            "ua": {
+              "description": "Browser user agent, at most 200 characters, no control characters.",
+              "type": "string",
+              "maxLength": 200
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            },
+            "wall_unix_ms": {
+              "description": "Phone wall clock at hello, Unix milliseconds. Informational only:\nnever compared with `t_us`.",
+              "$ref": "#/$defs/U64String"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "source",
+            "clock",
+            "wall_unix_ms",
+            "t_us",
+            "ua"
+          ]
+        },
+        {
+          "description": "One geolocation fix. Accuracies are the browser's 95 % radii.",
+          "type": "object",
+          "properties": {
+            "alt_ellipsoid_m": {
+              "description": "Height above the WGS84 ellipsoid, metres, if reported.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "fix_unix_ms": {
+              "description": "Fix wall-clock time, Unix milliseconds. Never compared with `t_us`.",
+              "$ref": "#/$defs/U64String"
+            },
+            "h_acc_m": {
+              "description": "Horizontal accuracy, metres, > 0.",
+              "type": "number",
+              "format": "double"
+            },
+            "heading_deg": {
+              "description": "Course over ground, degrees clockwise from true north, in [0, 360).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "kind": {
+              "type": "string",
+              "const": "gps"
+            },
+            "lat_deg": {
+              "description": "WGS84 latitude, degrees.",
+              "type": "number",
+              "format": "double",
+              "maximum": 90,
+              "minimum": -90
+            },
+            "lon_deg": {
+              "description": "WGS84 longitude, degrees.",
+              "type": "number",
+              "format": "double",
+              "maximum": 180,
+              "minimum": -180
+            },
+            "seq": {
+              "description": "Per-source message sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "speed_mps": {
+              "description": "Ground speed, m/s.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds when the fix was delivered.",
+              "$ref": "#/$defs/U64String"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            },
+            "v_acc_m": {
+              "description": "Vertical accuracy, metres, > 0, if reported.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "seq",
+            "t_us",
+            "fix_unix_ms",
+            "lat_deg",
+            "lon_deg",
+            "h_acc_m"
+          ]
+        },
+        {
+          "description": "Device attitude: `T_enu_from_device` rotation.",
+          "type": "object",
+          "properties": {
+            "absolute": {
+              "description": "False when the yaw reference is arbitrary (not true north).",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "orientation"
+            },
+            "quat_xyzw": {
+              "description": "Rotation from the W3C device frame to ENU, `[x, y, z, w]`.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 4,
+              "minItems": 4
+            },
+            "seq": {
+              "description": "Per-source message sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds of the reading.",
+              "$ref": "#/$defs/U64String"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "seq",
+            "t_us",
+            "absolute",
+            "quat_xyzw"
+          ]
+        },
+        {
+          "description": "Raw motion in the device frame. Retained, never integrated.",
+          "type": "object",
+          "properties": {
+            "accel_incl_gravity_mps2": {
+              "description": "Acceleration including gravity, m/s².",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "accel_mps2": {
+              "description": "Linear acceleration without gravity, m/s².",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "gyro_rps": {
+              "description": "Angular rate, rad/s.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "interval_ms": {
+              "description": "Sampling interval, milliseconds, in (0, 1000].",
+              "type": "number",
+              "format": "double"
+            },
+            "kind": {
+              "type": "string",
+              "const": "motion"
+            },
+            "seq": {
+              "description": "Per-source message sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds of the reading.",
+              "$ref": "#/$defs/U64String"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "seq",
+            "t_us",
+            "interval_ms"
+          ]
+        }
+      ]
+    },
+    "LiveOrientationDto": {
+      "description": "Device attitude, as the camera sees it.",
+      "type": "object",
+      "properties": {
+        "absolute": {
+          "description": "False when yaw is arbitrary: do not read a heading from it.",
+          "type": "boolean"
+        },
+        "camera_xyzw": {
+          "description": "`T_enu_from_camera` rotation `[x, y, z, w]`, camera axes right,\ndown, forward (device→camera transform version in the status).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "seq": {
+          "description": "Sequence of the orientation message.",
+          "$ref": "#/$defs/U64String"
+        },
+        "t_us": {
+          "description": "`phone-perf` microseconds.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "t_us",
+        "absolute",
+        "camera_xyzw"
+      ]
+    },
+    "LivePhaseDto": {
+      "description": "Lifecycle of a live ingest session.",
+      "oneOf": [
+        {
+          "description": "No hello yet.",
+          "type": "string",
+          "const": "awaiting_hello"
+        },
+        {
+          "description": "Hello received; no anchor, so positions are unresolved.",
+          "type": "string",
+          "const": "awaiting_anchor"
+        },
+        {
+          "description": "Anchored; poses resolve to scene coordinates.",
+          "type": "string",
+          "const": "anchored"
+        }
+      ]
+    },
+    "LivePoseDto": {
+      "description": "A platform pose admitted by scene normalization.",
+      "type": "object",
+      "properties": {
+        "orientation": {
+          "description": "Nearest orientation within the pairing window, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveOrientationDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position": {
+          "description": "Device position, scene millimetres (ENU from the anchor).",
+          "$ref": "#/$defs/PointMmDto"
+        },
+        "seq": {
+          "description": "Sequence of the GPS message.",
+          "$ref": "#/$defs/U64String"
+        },
+        "sigma_mm": {
+          "description": "Horizontal 1σ, millimetres.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "t_us": {
+          "description": "`phone-perf` microseconds of the fix.",
+          "$ref": "#/$defs/U64String"
+        },
+        "tick": {
+          "description": "Live scene tick of the fix.",
+          "$ref": "#/$defs/U64String"
+        },
+        "vertical_sigma_mm": {
+          "description": "Vertical 1σ, millimetres, if the fix reported a vertical accuracy.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "t_us",
+        "tick",
+        "position",
+        "sigma_mm"
+      ]
+    },
+    "LivePoseRejectDto": {
+      "description": "A valid GPS fix whose pose was not admitted to the scene.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Always `pose_rejected`.",
+          "$ref": "#/$defs/LiveRejectCode"
+        },
+        "field": {
+          "description": "Field reported by normalization.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "description": "Sequence of the GPS message.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "code"
+      ]
+    },
+    "LiveRejectCode": {
+      "description": "Stable reason for refusing one message or pose.",
+      "oneOf": [
+        {
+          "description": "Message over 2048 bytes.",
+          "type": "string",
+          "const": "too_large"
+        },
+        {
+          "description": "Not a well-formed contract message.",
+          "type": "string",
+          "const": "malformed"
+        },
+        {
+          "description": "Contract major version other than 1.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "Unknown `kind`.",
+          "type": "string",
+          "const": "unknown_kind"
+        },
+        {
+          "description": "A u64 field is not a canonical decimal string.",
+          "type": "string",
+          "const": "invalid_u64"
+        },
+        {
+          "description": "A u64 field exceeds the u64 range.",
+          "type": "string",
+          "const": "u64_overflow"
+        },
+        {
+          "description": "NaN or infinity.",
+          "type": "string",
+          "const": "non_finite"
+        },
+        {
+          "description": "A value outside its documented range.",
+          "type": "string",
+          "const": "out_of_range"
+        },
+        {
+          "description": "Text too long, with control characters, or not a hex source.",
+          "type": "string",
+          "const": "invalid_text"
+        },
+        {
+          "description": "Clock other than `phone-perf`.",
+          "type": "string",
+          "const": "unsupported_clock"
+        },
+        {
+          "description": "Quaternion norm outside the tolerance.",
+          "type": "string",
+          "const": "rotation_not_unit"
+        },
+        {
+          "description": "A sample arrived before any hello on this channel.",
+          "type": "string",
+          "const": "no_hello"
+        },
+        {
+          "description": "A second hello that differs from the first; start a new live\nsession instead.",
+          "type": "string",
+          "const": "hello_conflict"
+        },
+        {
+          "description": "Same sequence as an accepted sample but different content.",
+          "type": "string",
+          "const": "conflicting_duplicate"
+        },
+        {
+          "description": "Too far below the highest accepted sequence to deduplicate.",
+          "type": "string",
+          "const": "outside_window"
+        },
+        {
+          "description": "`t_us` earlier than the hello's `t_us`.",
+          "type": "string",
+          "const": "before_hello"
+        },
+        {
+          "description": "The pose failed scene normalization (outside the live site, or an\nuncertainty beyond the scene limit).",
+          "type": "string",
+          "const": "pose_rejected"
+        },
+        {
+          "description": "The scene journal is full; nothing after this was processed.",
+          "type": "string",
+          "const": "journal_full"
+        },
+        {
+          "description": "The scene refused a clock advance for another reason; nothing after\nthis was processed.",
+          "type": "string",
+          "const": "scene_refused"
+        }
+      ]
+    },
+    "LiveRejectDto": {
+      "description": "One refused message in a batch.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Why.",
+          "$ref": "#/$defs/LiveRejectCode"
+        },
+        "field": {
+          "description": "Offending field, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Zero-based position in the submitted batch.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "code"
+      ]
+    },
+    "LiveStatusDto": {
+      "description": "Live session state after a batch.",
+      "type": "object",
+      "properties": {
+        "anchor": {
+          "description": "The anchor, once chosen.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveAnchorDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "camera_transform_version": {
+          "description": "Device→camera transform version applied to orientations.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "counts": {
+          "description": "Counters.",
+          "$ref": "#/$defs/LiveCountsDto"
+        },
+        "journal_events": {
+          "description": "Committed scene events.",
+          "$ref": "#/$defs/U64String"
+        },
+        "motion_rate_hz": {
+          "description": "Motion rate over the retained samples, Hz, when two or more exist.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "phase": {
+          "description": "Lifecycle.",
+          "$ref": "#/$defs/LivePhaseDto"
+        },
+        "source": {
+          "description": "Bound source, once hello arrived.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_hash": {
+          "description": "Canonical scene state hash, 16 hex digits, once anchored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tick": {
+          "description": "Live scene tick (100 ms from the hello's `t_us`).",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "phase",
+        "camera_transform_version",
+        "tick",
+        "journal_events",
+        "counts"
+      ]
+    },
+    "PointMmDto": {
+      "description": "A scene position in integer millimetres (ENU from the anchor). Values\nare within ±10⁸, so they are exact as JSON numbers.",
+      "type": "object",
+      "properties": {
+        "x_mm": {
+          "description": "East.",
+          "type": "integer",
+          "format": "int64",
+          "maximum": 100000000,
+          "minimum": -100000000
+        },
+        "y_mm": {
+          "description": "North.",
+          "type": "integer",
+          "format": "int64",
+          "maximum": 100000000,
+          "minimum": -100000000
+        },
+        "z_mm": {
+          "description": "Up.",
+          "type": "integer",
+          "format": "int64",
+          "maximum": 100000000,
+          "minimum": -100000000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x_mm",
+        "y_mm",
+        "z_mm"
+      ]
+    },
+    "U64String": {
+      "description": "A u64 as a canonical decimal string (no sign or leading zeros). Never convert it to a JavaScript Number unless it is known to be below 2^53.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    }
+  }
+}
