@@ -613,6 +613,7 @@ dependencies = [
  "sha2",
  "verimap-domain",
  "verimap-geometry",
+ "verimap-protocol",
 ]
 
 [[package]]

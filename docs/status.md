@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-14.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -357,6 +357,18 @@ Phone-path tracking: #63. Simulated LiDAR
   manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
   local WebRTC in Vanadium ([troubleshooting](demo-lan.md)). Video only: no
   motion, GPS, depth, or map integration yet.
+- [Live sensor ingest](live-ingest.md) (contract v1, Rust side only):
+  `verimap-protocol::live` parses and bounds `verimap-sensors` data-channel
+  messages (typed rejects); `verimap-sim::live::LiveSession` sequences them
+  per source, anchors at a configured point or the first fix with ≤ 20 m
+  accuracy ([ADR 0003](adr/0003-live-anchor-and-camera-frame.md)), converts
+  GPS to ENU (`verimap-geometry::EnuFrame`, fixture-tested) and passes poses
+  through the shared normalizer; orientation is paired through a versioned
+  device→camera transform; motion is validated, counted and retained only.
+  The WASM `LiveIngest` binding exists and matches native outcomes on the
+  fixtures (`just live-replay`, `just test-wasm`), but the desktop page and
+  worker bridge do not call it yet, the live scene is not rendered, and no
+  real phone stream has been ingested.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
 - `just bench` records rendering and playback metrics. The gateway remains planned.

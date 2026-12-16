@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bridge;
+pub mod live;
 pub mod scene;
 pub mod site;
 mod u64s;

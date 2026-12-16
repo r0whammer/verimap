@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { chromium, expect } from '@playwright/test';
 import fixture from '../../fixtures/replay/demo-seed-1.json' with { type: 'json' };
 import { PROTOCOL_VERSION } from '../src/generated/protocol.ts';
@@ -57,6 +58,26 @@ try {
   expect(result.live, 'live checkpoints').toEqual(expected);
   expect(result.replay, 'replayed checkpoints').toEqual(expected);
   console.log(`Chromium WASM matched all ${expected.length} live and replayed checkpoints.`);
+
+  // Live phone-sensor ingest: the same fixtures and expected outcomes as
+  // the native test (fixtures/live-sensors-v1/README.md).
+  const liveDir = '../fixtures/live-sensors-v1/';
+  const lines = async (name) =>
+    (await readFile(liveDir + name, 'utf8')).split('\n').filter((line) => line !== '');
+  const streams = { valid: await lines('valid.jsonl'), invalid: await lines('invalid.jsonl') };
+  const liveExpected = JSON.parse(await readFile(liveDir + 'expected.json', 'utf8'));
+  const liveResult = await page.evaluate(async (inputs) => {
+    const { LiveIngest } = await import('/verimap_core.js');
+    const out = {};
+    for (const [name, messages] of Object.entries(inputs)) {
+      const ingest = new LiveIngest();
+      out[name] = JSON.parse(ingest.push(messages));
+      ingest.free();
+    }
+    return out;
+  }, streams);
+  expect(liveResult, 'live sensor fixtures').toEqual(liveExpected);
+  console.log('Chromium WASM matched the live sensor fixture outcomes.');
 } finally {
   await browser.close();
 }

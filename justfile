@@ -47,7 +47,7 @@ mutations:
     python3 scripts/mutations.py
 
 # Deterministic Rust and web unit/integration tests
-test: web-install chunk-replay
+test: web-install chunk-replay live-replay
     just rust-test
     cd web && pnpm run test
 
@@ -196,3 +196,17 @@ chunk-replay:
     wasm-bindgen --target nodejs --out-dir "$tmp" target/wasm32-unknown-unknown/debug/examples/chunk_replay.wasm
     node -e 'console.log(require(process.argv[1]).chunk_hashes())' "$tmp/chunk_replay.js" > "$tmp/wasm"
     diff -u "$tmp/native" "$tmp/wasm"
+
+# Compare live phone-sensor fixture outcomes from native Rust and Node-hosted
+# WASM with fixtures/live-sensors-v1/expected.json.
+live-replay:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cargo run -q -p verimap-wasm --example live_replay > "$tmp/native"
+    cargo build -p verimap-wasm --target wasm32-unknown-unknown --example live_replay
+    wasm-bindgen --target nodejs --out-dir "$tmp" target/wasm32-unknown-unknown/debug/examples/live_replay.wasm
+    node -e 'console.log(require(process.argv[1]).live_outcomes())' "$tmp/live_replay.js" > "$tmp/wasm"
+    diff -u "$tmp/native" "$tmp/wasm"
+    python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a!=b)' "$tmp/native" fixtures/live-sensors-v1/expected.json

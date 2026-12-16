@@ -1,0 +1,258 @@
+{
+  "invalid": {
+    "accepted": 3,
+    "anchor": null,
+    "duplicates": 0,
+    "events": 0,
+    "late": 0,
+    "orientation": null,
+    "pose_rejects": [],
+    "poses": [],
+    "processed": 22,
+    "rejected": 19,
+    "rejects": [
+      {
+        "code": "no_hello",
+        "field": null,
+        "index": 0
+      },
+      {
+        "code": "conflicting_duplicate",
+        "field": "seq",
+        "index": 3
+      },
+      {
+        "code": "hello_conflict",
+        "field": "source",
+        "index": 4
+      },
+      {
+        "code": "unsupported_version",
+        "field": "v",
+        "index": 5
+      },
+      {
+        "code": "unknown_kind",
+        "field": "kind",
+        "index": 6
+      },
+      {
+        "code": "too_large",
+        "field": null,
+        "index": 7
+      },
+      {
+        "code": "malformed",
+        "field": null,
+        "index": 8
+      },
+      {
+        "code": "u64_overflow",
+        "field": "seq",
+        "index": 9
+      },
+      {
+        "code": "invalid_u64",
+        "field": "seq",
+        "index": 10
+      },
+      {
+        "code": "out_of_range",
+        "field": "lat_deg",
+        "index": 11
+      },
+      {
+        "code": "rotation_not_unit",
+        "field": "quat_xyzw",
+        "index": 12
+      },
+      {
+        "code": "unsupported_clock",
+        "field": "clock",
+        "index": 13
+      },
+      {
+        "code": "malformed",
+        "field": null,
+        "index": 14
+      },
+      {
+        "code": "before_hello",
+        "field": "t_us",
+        "index": 15
+      },
+      {
+        "code": "outside_window",
+        "field": "seq",
+        "index": 17
+      },
+      {
+        "code": "invalid_text",
+        "field": "ua",
+        "index": 18
+      },
+      {
+        "code": "out_of_range",
+        "field": "gyro_rps",
+        "index": 19
+      },
+      {
+        "code": "malformed",
+        "field": null,
+        "index": 20
+      },
+      {
+        "code": "out_of_range",
+        "field": "h_acc_m",
+        "index": 21
+      }
+    ],
+    "status": {
+      "anchor": null,
+      "camera_transform_version": 1,
+      "counts": {
+        "accepted": "3",
+        "duplicates": "0",
+        "gps": "1",
+        "late": "0",
+        "motion": "1",
+        "orientation": "0",
+        "pose_rejected": "0",
+        "poses": "0",
+        "received": "22",
+        "rejected": "19",
+        "unresolved": "1"
+      },
+      "journal_events": "0",
+      "motion_rate_hz": null,
+      "phase": "awaiting_anchor",
+      "source": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "state_hash": null,
+      "tick": "0"
+    },
+    "stopped": null,
+    "type": "batch"
+  },
+  "valid": {
+    "accepted": 16,
+    "anchor": {
+      "ellipsoidal_height_m": 0.0,
+      "fix_seq": "3",
+      "fix_t_us": "7200000",
+      "h_acc_m": 6.0,
+      "latitude_deg": 38.75,
+      "longitude_deg": -98.35,
+      "origin": "first_fix",
+      "v_acc_m": 4.0
+    },
+    "duplicates": 1,
+    "events": 6,
+    "late": 3,
+    "orientation": {
+      "absolute": false,
+      "camera_xyzw": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        -0.7071067811865476
+      ],
+      "seq": "13",
+      "t_us": "9300000"
+    },
+    "pose_rejects": [
+      {
+        "code": "pose_rejected",
+        "field": "position",
+        "seq": "14"
+      }
+    ],
+    "poses": [
+      {
+        "orientation": null,
+        "position": {
+          "x_mm": 0,
+          "y_mm": 0,
+          "z_mm": 0
+        },
+        "seq": "3",
+        "sigma_mm": 2451,
+        "t_us": "7200000",
+        "tick": "22",
+        "vertical_sigma_mm": 2041
+      },
+      {
+        "orientation": {
+          "absolute": true,
+          "camera_xyzw": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "seq": "6",
+          "t_us": "8150000"
+        },
+        "position": {
+          "x_mm": 130395,
+          "y_mm": 55507,
+          "z_mm": 29998
+        },
+        "seq": "9",
+        "sigma_mm": 1634,
+        "t_us": "8200000",
+        "tick": "32",
+        "vertical_sigma_mm": 3061
+      },
+      {
+        "orientation": null,
+        "position": {
+          "x_mm": -86931,
+          "y_mm": -111010,
+          "z_mm": -12502
+        },
+        "seq": "12",
+        "sigma_mm": 2043,
+        "t_us": "9200000",
+        "tick": "42",
+        "vertical_sigma_mm": null
+      }
+    ],
+    "processed": 17,
+    "rejected": 0,
+    "rejects": [],
+    "status": {
+      "anchor": {
+        "ellipsoidal_height_m": 0.0,
+        "fix_seq": "3",
+        "fix_t_us": "7200000",
+        "h_acc_m": 6.0,
+        "latitude_deg": 38.75,
+        "longitude_deg": -98.35,
+        "origin": "first_fix",
+        "v_acc_m": 4.0
+      },
+      "camera_transform_version": 1,
+      "counts": {
+        "accepted": "16",
+        "duplicates": "1",
+        "gps": "7",
+        "late": "3",
+        "motion": "4",
+        "orientation": "4",
+        "pose_rejected": "1",
+        "poses": "3",
+        "received": "17",
+        "rejected": "0",
+        "unresolved": "2"
+      },
+      "journal_events": "6",
+      "motion_rate_hz": 59.880239520958085,
+      "phase": "anchored",
+      "source": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "state_hash": "6bac2677a9c05206",
+      "tick": "52"
+    },
+    "stopped": null,
+    "type": "batch"
+  }
+}
