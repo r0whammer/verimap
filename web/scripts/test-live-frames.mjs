@@ -57,6 +57,20 @@ try {
   }, code);
   await desktop.waitForFunction(() => globalThis.sink.videoWidth > 0, null, { timeout: 30000 });
 
+  await desktop.evaluate(async () => {
+    const { clockForStream } = await import('/live-clock.mjs');
+    globalThis.clock = clockForStream(globalThis.sink.srcObject);
+  });
+  await desktop.waitForFunction(() => globalThis.clock?.estimate(), null, { timeout: 15000 });
+  const phoneNow = await phone.evaluate(() => performance.now());
+  const mapped = await desktop.evaluate(
+    () => performance.now() + globalThis.clock.estimate().offsetMs,
+  );
+  assert.ok(
+    Math.abs(mapped - phoneNow) < 500,
+    'mapped clocks agree within loopback scheduling tolerance',
+  );
+
   // 1. Fast processor at a 4 fps cap: timestamps present, intervals ≥ 250 ms.
   results.capped = await desktop.evaluate(async () => {
     const { createFrameTap } = await import('/live-frames.mjs');
@@ -83,6 +97,17 @@ try {
         dropped: s.dropped,
         rateSkipped: s.rateSkipped,
       },
+      aligned: frames.filter(
+        (f) => Number.isSafeInteger(f.time.phoneCaptureUs) && f.time.clockUncertaintyUs > 0,
+      ).length,
+      mappedReceives: frames.filter((f) => Number.isSafeInteger(f.time.phoneReceiveUs)).length,
+      eligible: frames.filter(
+        ({ time: t }) =>
+          t.captureTime > 0 &&
+          t.captureTime <= t.receiveTime &&
+          t.captureTime <= t.sampledAt &&
+          t.sampledAt - t.captureTime < 2000,
+      ).length,
       minGap: Math.min(...gaps),
       sizes: [...new Set(frames.map((f) => `${f.width}x${f.height}`))],
       pixelsOk: frames.every((f) => f.image.data.length === f.width * f.height * 4),
@@ -101,6 +126,8 @@ try {
   });
   const c = results.capped;
   assert.ok(c.rvfc, 'requestVideoFrameCallback available');
+  assert.ok(c.mappedReceives > 0, 'received frames use the estimated offset');
+  if (c.eligible) assert.ok(c.aligned > 0, 'eligible frames have a mapped phone timestamp');
   assert.ok(c.stats.processed >= 8, `expected ≥8 frames in 3 s, got ${c.stats.processed}`);
   assert.ok(c.stats.processed <= Math.floor(c.elapsed / 248) + 1, 'rate cap exceeded');
   assert.ok(c.minGap >= 248, `min gap ${c.minGap} ms`);
@@ -196,6 +223,8 @@ try {
     globalThis.source.getTracks().forEach((track) => track.stop());
   });
   await desktop.evaluate(async () => (await globalThis.disconnect)());
+
+  assert.equal(await desktop.evaluate(() => globalThis.clock.estimate()), undefined);
 
   // 4. The viewer page mounts the toggle and overlay (no stream needed).
   const viewer = await browser.newPage({ ignoreHTTPSErrors: true });

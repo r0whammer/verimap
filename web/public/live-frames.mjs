@@ -21,7 +21,9 @@
 //     random initial offset chosen by the sender; it wraps at 2^32.
 // None of these is the phone's `phone-perf` clock used by the phone sensor
 // samples. Pairing frames with phone poses needs an explicit clock-offset
-// estimate; this module does not invent one.
+// estimate. Only mapped frames carry phoneCaptureUs and clockUncertaintyUs.
+// The latter excludes the browser's unknown captureTime estimation error.
+import { clockForStream } from './live-clock.mjs';
 
 /**
  * @typedef {object} TapFrame
@@ -141,6 +143,7 @@ export function createFrameTap(video, options = {}) {
       rtpTimestamp: finite(metadata?.rtpTimestamp),
       presentedFrames: finite(metadata?.presentedFrames),
     };
+    Object.assign(time, clockForStream(video.srcObject)?.frameTime(time));
     /** @type {TapFrame} */
     const frame = {
       index: stats.processed + stats.errors,
@@ -336,6 +339,7 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
   const render = () => {
     const s = tap.stats();
     const t = s.lastTime ?? {};
+    const sync = clockForStream(video.srcObject)?.estimate();
     text.textContent = [
       loading,
       `processor ${tap.processor?.name ?? 'none'}${s.busy ? ' (busy)' : ''}`,
@@ -345,6 +349,14 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
       `latency last ${formatMs(s.lastLatencyMs)} · mean ${formatMs(s.meanLatencyMs)} · max ${formatMs(s.maxLatencyMs)}`,
       `mediaTime ${t.mediaTime?.toFixed(3) ?? '—'} s · rtp ${t.rtpTimestamp ?? '—'}`,
       `capture−receive ${t.captureTime !== undefined && t.receiveTime !== undefined ? (t.receiveTime - t.captureTime).toFixed(1) + ' ms' : '—'}`,
+      sync
+        ? `phone offset ${formatMs(sync.offsetMs)} | RTT ${formatMs(sync.rttMs)}`
+        : 'phone clock unavailable or warming up',
+      sync && t.phoneCaptureUs !== undefined
+        ? `phone capture ~${t.phoneCaptureUs} us | clock only +/-${t.clockUncertaintyUs} us`
+        : sync && t.phoneReceiveUs !== undefined
+          ? `phone receive ~${t.phoneReceiveUs} us (capture unknown)`
+          : 'phone capture time unavailable',
       s.lastSummary ?? '',
       s.lastError ? `last error: ${s.lastError}` : '',
     ]

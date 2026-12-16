@@ -24,6 +24,7 @@ const files = new Set([
   "live.html",
   "live-viewer.mjs",
   "live-peer.mjs",
+  "live-clock.mjs",
   "live-sensors.mjs",
   "live-sensors-view.mjs",
   "live-frames.mjs",
