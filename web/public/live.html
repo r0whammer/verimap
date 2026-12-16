@@ -169,6 +169,38 @@
         display: flex;
         align-items: center;
       }
+      #map-panel {
+        margin-top: 1rem;
+        padding: 1rem;
+        border: 1px solid #284351;
+        border-radius: 1rem;
+        background: #102533;
+      }
+      #map-panel header {
+        margin-bottom: 0.65rem;
+      }
+      #map-status {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      #map {
+        height: clamp(17rem, 42vh, 34rem);
+        overflow: hidden;
+        border-radius: 0.65rem;
+      }
+      #map .cesium-widget,
+      #map canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #map .cesium-widget-credits {
+        position: absolute;
+        bottom: 0;
+      }
+      #map {
+        position: relative;
+      }
       details p {
         font-size: 0.95rem;
       }
@@ -234,6 +266,10 @@
         </details>
       </section>
     </main>
+    <aside id="map-panel" hidden>
+      <header><strong>Phone trail · North up</strong><output id="map-status"></output></header>
+      <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+    </aside>
     <aside id="sensors" hidden></aside>
     <footer>
       <output id="status">Starting pairing…</output>

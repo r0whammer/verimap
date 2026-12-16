@@ -9,7 +9,7 @@ turns them into validated, bounded VeriMap observations.
 What exists: the contract DTOs and parser (`verimap-protocol::live`),
 WGS84 geodesy (`verimap-geometry`, `EnuFrame`), the per-stream session
 (`verimap-sim::live::LiveSession`) and a WASM binding (`LiveIngest`). The
-desktop page does not call the binding yet; see [Next step](#next-step).
+desktop viewer invokes the binding in a [dedicated worker](#desktop-map).
 No accelerometer integration, VIO, detection or surface reconstruction
 happens here.
 
@@ -192,16 +192,31 @@ dropped silently.
   compared with `expected.json`. `just test-wasm` runs the same fixtures
   in headless Chromium.
 
-## Next step
+## Desktop map
 
-Wire it into the desktop receiver: create one `LiveIngest` per
-`verimap-sensors` channel in the core worker, forward channel messages in
-batches of ≤ 256 (for example every animation frame), and render
-`poses`/`orientation`/`status`. The live session has its own authority and
-site, separate from the demo `LocalSession`; showing it in the map needs a
-worker-bridge request and scene snapshot for that authority (a protocol
-version bump), which is not done yet. Detections and surface updates from
-the video remain M5 work.
+Run `just build` to prepare the local Cesium and WASM assets. Start
+`node scripts/live-server.mjs "$VERIMAP_LAN_IP" 4173 "$HOME/.config/verimap"`
+with the [LAN certificate](demo-lan.md). Open `/live.html` on the host and
+pair `/camera.html` on the phone. Allow location access. The map waits
+for an altitude and a horizontal accuracy of 20 m or better.
+
+Each sensor channel gets its own worker and volatile `LiveIngest` session.
+The viewer batches messages every 100 ms with at most one batch in flight
+and 256 messages waiting. Overflow stops mapping visibly and leaves video
+running. Disconnect discards the session. No demo journal is changed.
+
+The offline Cesium plan view follows the latest admitted position on a
+north-up local grid. The mint line covers up to 128 fixes. The blue ring
+shows horizontal 1σ. The gold line is the latest absolute optical bearing
+and disappears for near-vertical, relative, or stale (>2 s) orientation.
+The latest position is marked stale after 10 s. Ages use desktop receipt
+time. Altitude is used in geodesy, then flattened for this view. There
+are no remote imagery requests or reconstructed surfaces.
+
+To check on loopback, run the server with address `127.0.0.1` and port
+`4417`, then `node web/scripts/test-live-map.mjs`. The test sends fixture
+messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
+heading and teardown.
 
 ## Contract questions
 

@@ -5,9 +5,8 @@ viewer over a WebRTC data channel next to the video. The video never depends
 on sensors: a missing, denied or failing sensor is reported on the phone page
 and the stream continues.
 
-This is a live preview link. It does not enter the scene journal, the
-estimator or the map. A Rust parser for the same contract is being written
-separately; this page is the shared definition.
+The [live map](live-ingest.md#desktop-map) uses a separate in-memory Rust
+session. It leaves the demo journal untouched.
 
 Code: [`live-sensors.mjs`](../web/public/live-sensors.mjs) (phone collector,
 sender, quaternion conversion),
@@ -198,5 +197,5 @@ All values are written with `textContent`.
 - Tested in Chromium only (two headless pages on loopback with synthetic DOM
   sensor events and emulated geolocation). Real phone sensors, permissions,
   `timeStamp` behaviour and altitude datum are unverified.
-- No calibration, bias estimation or map placement. Clock alignment
+- No calibration or bias estimation. Clock alignment
   alone cannot establish the accuracy of a browser's exposure timestamp.

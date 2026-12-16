@@ -381,7 +381,7 @@ Phone-path tracking: #63. Simulated LiDAR
   version 2 (`R_device_from_camera = Rz(−θ)·Rx(π)`, unit-tested axes for all
   four angles, fixtures regenerated). Not verified on a real phone that the
   browser rotates WebRTC frames exactly with that angle.
-- [Live sensor ingest](live-ingest.md) (contract v1, Rust side only):
+- [Live sensor ingest](live-ingest.md) (contract v1):
   `verimap-protocol::live` parses and bounds `verimap-sensors` data-channel
   messages (typed rejects); `verimap-sim::live::LiveSession` sequences them
   per source, anchors at a configured point or the first fix with ≤ 20 m
@@ -389,10 +389,11 @@ Phone-path tracking: #63. Simulated LiDAR
   GPS to ENU (`verimap-geometry::EnuFrame`, fixture-tested) and passes poses
   through the shared normalizer; orientation is paired through a versioned
   device→camera transform; motion is validated, counted and retained only.
-  The WASM `LiveIngest` binding exists and matches native outcomes on the
-  fixtures (`just live-replay`, `just test-wasm`), but the desktop page and
-  worker bridge do not call it yet, the live scene is not rendered, and no
-  real phone stream has been ingested.
+  The WASM `LiveIngest` binding matches native fixture outcomes (`just live-replay`,
+  `just test-wasm`). A dedicated worker on `live.html` uses it to render a
+  north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
+  with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
+  walk and reconstructed surfaces are still pending.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the
