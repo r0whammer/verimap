@@ -370,8 +370,11 @@ Phone-path tracking: #63. Simulated LiDAR
   channel with synthetic DOM sensor events and emulated geolocation, plus
   malformed messages and forced drops). **Not yet tried on a real phone**:
   sensor permissions (including GrapheneOS's Sensors permission), event
-  timestamps, rates and the reported altitude datum are unverified. No depth,
-  clock alignment or map integration.
+  timestamps, rates and the reported altitude datum are unverified.
+- [Clock alignment](live-frames.md#frame-clocks) estimates phone time for
+  desktop frames via WebRTC probes. Chromium loopback confirms offset
+  transfer and mapped receipt times. Capture time can be absent, and
+  its accuracy remains unverified. These samples do not yet update the map.
 - Phone rotation: `camera.html` lays out for landscape and sends a `screen`
   message (W3C screen angle 0/90/180/270) at start and on each change; the
   desktop panel shows it, and the Rust ingest uses it in camera transform

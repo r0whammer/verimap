@@ -1,4 +1,6 @@
 ﻿/* global RTCPeerConnection */
+import { CLOCK_CHANNEL, createClockLink } from './live-clock.mjs';
+
 export async function connectLive({
   role,
   code,
@@ -10,6 +12,7 @@ export async function connectLive({
   onChannel,
   signal,
 }) {
+  const clock = createClockLink();
   const phone = role === 'phone';
   const pc = new RTCPeerConnection({ iceServers: [] });
   let key,
@@ -38,6 +41,7 @@ export async function connectLive({
     clearTimeout(timeout);
     globalThis.removeEventListener('pagehide', cancel);
     signal?.removeEventListener('abort', cancel);
+    clock.close();
     pc.close();
     leave();
     if (reason) onEnd?.(reason);
@@ -73,10 +77,14 @@ export async function connectLive({
     }
     await send(pc.localDescription);
   }
-  pc.ontrack = ({ streams }) => onStream?.(streams[0]);
-  // Sensor data (docs/live-sensors.md). The phone opens the only channel.
+  pc.ontrack = ({ streams }) => {
+    clock.bind(streams[0]);
+    onStream?.(streams[0]);
+  };
+  // The phone opens separate data channels for sensors and clock transfer.
   pc.ondatachannel = ({ channel }) => {
     if (!phone && channel.label === 'verimap-sensors' && onChannel) onChannel(channel);
+    else if (!phone && channel.label === CLOCK_CHANNEL) clock.attach(channel, false);
     else channel.close();
   };
   pc.onconnectionstatechange = () => {
@@ -123,7 +131,11 @@ export async function connectLive({
     if (phone) {
       watch();
       pc.addTrack(stream.getVideoTracks()[0], stream);
-      // Create the channel before the offer so the single non-trickle offer includes it.
+      // Include both channels in the initial non-trickle offer.
+      clock.attach(
+        pc.createDataChannel(CLOCK_CHANNEL, { ordered: false, maxRetransmits: 0 }),
+        true,
+      );
       if (onChannel) onChannel(pc.createDataChannel('verimap-sensors'));
       onStatus?.('Connecting…');
       await describe(await pc.createOffer());

@@ -25,8 +25,35 @@ rate-skipped frames, processor latency and the latest timestamps.
 | `mediaTime` | `<video>` media timeline, in seconds. Arbitrary origin for live streams |
 | `rtpTimestamp` | RTP 90 kHz media clock, random origin, wraps at 2^32 |
 
-None of these is the phone's `phone-perf` clock. Pairing frames with phone
-sensor samples needs an explicit offset estimate.
+### Phone clock transfer
+
+The phone opens a separate unordered WebRTC channel, `verimap-clock`, with
+zero retransmissions. Each probe is a JSON array `[d0]` and its reply is
+`[d0,p1,p2]`. All times are monotonic milliseconds on the respective page.
+The desktop records send time d0 and receive time d3. The phone stamps
+receipt p1 and reply p2. Wall clocks, RTP and media time never enter the fit.
+
+- Phone minus desktop offset = ((p1 - d0) + (p2 - d3)) / 2.
+- Network RTT = (d3 - d0) - (p2 - p1). Reject RTT outside 0 to 200 ms,
+  exchanges over 500 ms, malformed timestamps and unmatched replies.
+- Probe every 250 ms until three consistent samples, then every second.
+  Use the lowest RTT of the last eight samples. A contradictory interval
+  resets the fit. Four seconds without a valid exchange invalidates it.
+  Disconnect discards the estimate.
+- The desktop frame tap adds `time.phoneCaptureUs` on the sensor
+  `phone-perf` clock only when the browser reports a plausible capture
+  timestamp (positive, at most two seconds old and no later than receipt).
+  `time.clockUncertaintyUs` estimates only clock transfer error using half
+  RTT plus 1 ms for timer rounding and a 200 ppm relative drift allowance.
+  These are assumptions. Browser RTCP estimation error is unknown.
+- `time.phoneReceiveUs` maps desktop receipt into phone time. This is useful
+  for diagnostics when capture time is missing, never as an exposure time.
+  The overlay shows the offset, RTT, and whether capture time is available.
+
+Run `node web/scripts/test-live-clock-unit.mjs` for deterministic tests.
+The frame browser test below also checks a real loopback exchange, mapped
+receipt times and reset on disconnect. Confirm capture metadata availability
+on the physical device before using the timestamps to select poses.
 
 ## Experimental depth
 

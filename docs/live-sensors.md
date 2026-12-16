@@ -19,8 +19,8 @@ validator, statistics, panel), [`live-peer.mjs`](../web/public/live-peer.mjs)
 
 - Label `verimap-sensors`, default options (reliable, ordered).
 - The phone creates it **before** `createOffer()` so the single non-trickle
-  offer carries it. The desktop accepts only that label and closes any other
-  channel. The desktop never sends on it.
+  offer carries it. The desktop never sends on this channel. A separate
+  [clock channel](live-frames.md#frame-clocks) handles timing probes.
 - One text JSON message per `send`, at most **2048 bytes** UTF-8. Binary
   messages are invalid.
 
@@ -69,8 +69,8 @@ statistics.
 
 - `phone-perf`: integer microseconds since the page's `performance.timeOrigin`,
   `Math.round(ms * 1000)`. Monotonic within one page load. It is **not**
-  `timeOrigin + now()` (timeOrigin is wall-clock based) and it is never
-  compared with the desktop's clock.
+  `timeOrigin + now()` (timeOrigin is wall-clock based). Compare it with
+  desktop times only after an explicit conversion using the current stream's offset.
 - Motion and orientation `t_us` come from the DOM event's `timeStamp`, which
   shares the `performance.now()` origin in current browsers. If it is missing,
   non-positive, more than 1 s ahead of `performance.now()` or more than 60 s
@@ -198,5 +198,5 @@ All values are written with `textContent`.
 - Tested in Chromium only (two headless pages on loopback with synthetic DOM
   sensor events and emulated geolocation). Real phone sensors, permissions,
   `timeStamp` behaviour and altitude datum are unverified.
-- No calibration, bias estimation, clock alignment between phone and desktop,
-  or map placement.
+- No calibration, bias estimation or map placement. Clock alignment
+  alone cannot establish the accuracy of a browser's exposure timestamp.
