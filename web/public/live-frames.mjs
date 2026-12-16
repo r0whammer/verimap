@@ -1,0 +1,385 @@
+/* global document, ImageData, OffscreenCanvas, Option */
+// Desktop frame tap for the live viewer (ADR 0003).
+//
+// Samples decoded frames from a <video> at a bounded rate, downsizes them to a
+// bounded resolution and hands them to one pluggable processor at a time.
+// A frame that arrives while the processor is still busy is dropped and
+// counted; frames are never queued.
+//
+// Timestamps attached to each frame (all from requestVideoFrameCallback
+// metadata where available, https://wicg.github.io/video-rvfc/):
+//   sampledAt, presentationTime, expectedDisplayTime, captureTime, receiveTime
+//     DOMHighResTimeStamp milliseconds on THIS desktop page's performance.now()
+//     clock. captureTime is the browser's best-effort estimate of when the
+//     phone captured the frame, mapped onto the desktop clock using RTCP sender
+//     reports. It can be absent or unreliable, especially early in a call.
+//   mediaTime
+//     seconds on the <video> element's media timeline. It may be zero or start
+//     at an arbitrary value for a live WebRTC stream.
+//   rtpTimestamp
+//     the RTP media clock of the received track (90 kHz for video), with a
+//     random initial offset chosen by the sender; it wraps at 2^32.
+// None of these is the phone's `phone-perf` clock used by the phone sensor
+// samples. Pairing frames with phone poses needs an explicit clock-offset
+// estimate; this module does not invent one.
+
+/**
+ * @typedef {object} TapFrame
+ * @property {number} index         sequence number of frames handed to the processor
+ * @property {ImageData} image      RGBA pixels at the bounded resolution
+ * @property {number} width
+ * @property {number} height
+ * @property {number} sourceWidth   decoded video size before downsizing
+ * @property {number} sourceHeight
+ * @property {'rvfc'|'timer'} source how the frame was sampled
+ * @property {object} time          see the clock notes above; absent fields are undefined
+ *
+ * @typedef {object} FrameProcessor
+ * @property {string} name
+ * @property {(frame: TapFrame) => unknown | Promise<unknown>} process
+ *   May return { summary?: string, preview?: ImageData, timings?: object }.
+ * @property {() => void} [dispose]
+ */
+
+const finite = (value) => (Number.isFinite(value) ? value : undefined);
+
+export function fitWithin(width, height, maxWidth, maxHeight) {
+  if (!(width > 0 && height > 0)) return { width: 0, height: 0 };
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+function makeCanvas(width, height) {
+  if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(width, height);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+/**
+ * @param {HTMLVideoElement} video
+ * @param {{maxFps?: number, maxWidth?: number, maxHeight?: number,
+ *   processor?: FrameProcessor, onResult?: (result: unknown, frame: TapFrame) => void,
+ *   onError?: (error: unknown) => void}} [options]
+ */
+export function createFrameTap(video, options = {}) {
+  const config = {
+    // Bounded: at most 30 frames/s and 1280×1280 pixels handed to processors.
+    maxFps: Math.min(30, Math.max(0.1, options.maxFps ?? 5)),
+    maxWidth: Math.min(1280, Math.max(16, options.maxWidth ?? 320)),
+    maxHeight: Math.min(1280, Math.max(16, options.maxHeight ?? 240)),
+  };
+  let processor = options.processor;
+  let running = false;
+  let busy = false;
+  let handle;
+  let lastAccepted = -Infinity;
+  let canvas;
+  let context;
+  const completions = [];
+  const stats = {
+    seen: 0, // video frames observed by the tap
+    rateSkipped: 0, // not sampled because of the rate cap (expected, not a drop)
+    sampled: 0, // passed the rate cap
+    dropped: 0, // sampled while the processor was busy: discarded
+    processed: 0,
+    errors: 0,
+    lastLatencyMs: undefined,
+    maxLatencyMs: undefined,
+    meanLatencyMs: undefined,
+    fps: 0,
+    source: undefined,
+    lastTime: undefined,
+    lastSummary: undefined,
+    lastError: undefined,
+  };
+  let latencyTotal = 0;
+  const rvfc = typeof video.requestVideoFrameCallback === 'function';
+
+  function schedule() {
+    if (!running) return;
+    if (rvfc) handle = video.requestVideoFrameCallback(onFrame);
+    // Fallback: poll at the rate cap. Timestamps are then only sampledAt and
+    // mediaTime (video.currentTime); repeated frames cannot be detected.
+    else handle = setTimeout(() => onFrame(performance.now(), undefined), 1000 / config.maxFps);
+  }
+
+  function onFrame(now, metadata) {
+    if (!running) return;
+    schedule();
+    stats.seen++;
+    if (!(video.videoWidth > 0 && video.videoHeight > 0)) return;
+    // 2 ms tolerance so a 30 Hz source is not aliased down by jitter.
+    if (now - lastAccepted < 1000 / config.maxFps - 2) {
+      stats.rateSkipped++;
+      return;
+    }
+    lastAccepted = now;
+    stats.sampled++;
+    if (!processor) return; // none selected (e.g. still loading): nothing to drop
+    if (busy) {
+      stats.dropped++;
+      return;
+    }
+    const size = fitWithin(video.videoWidth, video.videoHeight, config.maxWidth, config.maxHeight);
+    if (!canvas || canvas.width !== size.width || canvas.height !== size.height) {
+      canvas = makeCanvas(size.width, size.height);
+      context = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    context.drawImage(video, 0, 0, size.width, size.height);
+    const time = {
+      sampledAt: now,
+      mediaTime: metadata ? finite(metadata.mediaTime) : finite(video.currentTime),
+      presentationTime: finite(metadata?.presentationTime),
+      expectedDisplayTime: finite(metadata?.expectedDisplayTime),
+      captureTime: finite(metadata?.captureTime),
+      receiveTime: finite(metadata?.receiveTime),
+      rtpTimestamp: finite(metadata?.rtpTimestamp),
+      presentedFrames: finite(metadata?.presentedFrames),
+    };
+    /** @type {TapFrame} */
+    const frame = {
+      index: stats.processed + stats.errors,
+      image: context.getImageData(0, 0, size.width, size.height),
+      width: size.width,
+      height: size.height,
+      sourceWidth: video.videoWidth,
+      sourceHeight: video.videoHeight,
+      source: metadata ? 'rvfc' : 'timer',
+      time,
+    };
+    stats.source = frame.source;
+    stats.lastTime = time;
+    void run(processor, frame);
+  }
+
+  async function run(target, frame) {
+    busy = true;
+    const start = performance.now();
+    try {
+      const result = await target.process(frame);
+      const latency = performance.now() - start;
+      stats.processed++;
+      latencyTotal += latency;
+      stats.lastLatencyMs = latency;
+      stats.maxLatencyMs = Math.max(stats.maxLatencyMs ?? 0, latency);
+      stats.meanLatencyMs = latencyTotal / stats.processed;
+      completions.push(performance.now());
+      if (result && typeof result.summary === 'string') stats.lastSummary = result.summary;
+      if (target === processor) options.onResult?.(result, frame);
+    } catch (error) {
+      stats.errors++;
+      stats.lastError = String(error?.message ?? error);
+      options.onError?.(error);
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    config,
+    get processor() {
+      return processor;
+    },
+    get running() {
+      return running;
+    },
+    get rvfc() {
+      return rvfc;
+    },
+    /** Swap processors. An in-flight call finishes but its result is not reported. */
+    setProcessor(next) {
+      if (processor && processor !== next) processor.dispose?.();
+      processor = next;
+    },
+    start() {
+      if (running) return;
+      running = true;
+      schedule();
+    },
+    stop() {
+      running = false;
+      if (handle === undefined) return;
+      if (rvfc) video.cancelVideoFrameCallback(handle);
+      else clearTimeout(handle);
+      handle = undefined;
+    },
+    /** Snapshot of counters; fps counts completed processor calls in the last 2 s. */
+    stats() {
+      const now = performance.now();
+      while (completions.length && completions[0] < now - 2000) completions.shift();
+      stats.fps = completions.length / 2;
+      return { ...stats, busy };
+    },
+  };
+}
+
+// Frame-difference motion: mean absolute luminance change from the previous
+// sampled frame, in grey levels (0–255), with a magnitude preview. It proves
+// the pipeline; it is not a spatial measurement.
+export function createMotionProcessor() {
+  let previous;
+  return {
+    name: 'Motion (frame difference)',
+    process(frame) {
+      const { data } = frame.image;
+      const pixels = frame.width * frame.height;
+      const luma = new Uint8ClampedArray(pixels);
+      for (let i = 0; i < pixels; i++) {
+        luma[i] = (data[4 * i] * 77 + data[4 * i + 1] * 150 + data[4 * i + 2] * 29) >> 8;
+      }
+      const preview = new ImageData(frame.width, frame.height);
+      let total = 0;
+      const comparable = previous?.length === pixels;
+      for (let i = 0; i < pixels; i++) {
+        const diff = comparable ? Math.abs(luma[i] - previous[i]) : 0;
+        total += diff;
+        const v = Math.min(255, diff * 4);
+        preview.data.set([v, v >> 1, 255 - v, 255], 4 * i);
+      }
+      previous = luma;
+      const motion = comparable ? total / pixels : undefined;
+      return {
+        motion,
+        preview,
+        summary: motion === undefined ? 'first frame' : `motion ${motion.toFixed(2)} grey levels`,
+      };
+    },
+    dispose() {
+      previous = undefined;
+    },
+  };
+}
+
+function formatMs(value) {
+  return value === undefined ? '—' : value.toFixed(1) + ' ms';
+}
+
+/**
+ * Adds a toggle button and a small stats overlay to `container`.
+ * `extraProcessors` maps option labels to async factories, e.g. the opt-in
+ * depth processor, so heavy code loads only when chosen.
+ */
+export function mountFrameTap(container, video, { extraProcessors = {}, ...options } = {}) {
+  // Declared before the elements it uses; only called after they exist.
+  const showPreview = (result, frame) => {
+    options.onResult?.(result, frame);
+    if (panel.hidden || !(result?.preview instanceof ImageData)) return;
+    preview.width = result.preview.width;
+    preview.height = result.preview.height;
+    preview.getContext('2d').putImageData(result.preview, 0, 0);
+  };
+  const tap = createFrameTap(video, {
+    ...options,
+    onResult: showPreview,
+    processor: createMotionProcessor(),
+  });
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.textContent = 'Frame stats';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.style.minHeight = '44px';
+  const panel = document.createElement('div');
+  panel.hidden = true;
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', 'Frame processing statistics');
+  Object.assign(panel.style, {
+    position: 'fixed',
+    right: '0.75rem',
+    bottom: '4.5rem',
+    zIndex: '2',
+    maxWidth: 'min(22rem, calc(100% - 1.5rem))',
+    padding: '0.6rem 0.75rem',
+    borderRadius: '0.55rem',
+    background: '#091721e6',
+    border: '1px solid #35505e',
+    font: '0.8rem/1.4 monospace',
+  });
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Frame processor');
+  select.style.minHeight = '44px';
+  select.style.maxWidth = '100%';
+  const labels = ['Motion (frame difference)', ...Object.keys(extraProcessors)];
+  for (const label of labels) select.append(new Option(label, label));
+  const text = document.createElement('pre');
+  text.style.margin = '0.4rem 0';
+  text.style.whiteSpace = 'pre-wrap';
+  const preview = document.createElement('canvas');
+  preview.setAttribute('aria-label', 'Processor preview');
+  preview.style.width = '100%';
+  preview.style.imageRendering = 'pixelated';
+  panel.append(select, text, preview);
+  container.append(toggle, panel);
+
+  let loading = '';
+  select.onchange = async () => {
+    const label = select.value;
+    if (label === labels[0]) {
+      tap.setProcessor(createMotionProcessor());
+      return;
+    }
+    loading = `Loading ${label}…`;
+    tap.setProcessor(undefined);
+    try {
+      const next = await extraProcessors[label]();
+      if (select.value === label) tap.setProcessor(next);
+      else next.dispose?.();
+      loading = '';
+    } catch (error) {
+      loading = `${label} unavailable: ${error?.message ?? error}`;
+    }
+  };
+  const render = () => {
+    const s = tap.stats();
+    const t = s.lastTime ?? {};
+    text.textContent = [
+      loading,
+      `processor ${tap.processor?.name ?? 'none'}${s.busy ? ' (busy)' : ''}`,
+      `cap ${tap.config.maxFps} fps · ${tap.config.maxWidth}×${tap.config.maxHeight} · ${s.source ?? '—'}`,
+      `processed ${s.fps.toFixed(1)} fps · total ${s.processed}`,
+      `dropped (busy) ${s.dropped} · rate-skipped ${s.rateSkipped} · errors ${s.errors}`,
+      `latency last ${formatMs(s.lastLatencyMs)} · mean ${formatMs(s.meanLatencyMs)} · max ${formatMs(s.maxLatencyMs)}`,
+      `mediaTime ${t.mediaTime?.toFixed(3) ?? '—'} s · rtp ${t.rtpTimestamp ?? '—'}`,
+      `capture−receive ${t.captureTime !== undefined && t.receiveTime !== undefined ? (t.receiveTime - t.captureTime).toFixed(1) + ' ms' : '—'}`,
+      s.lastSummary ?? '',
+      s.lastError ? `last error: ${s.lastError}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  };
+  let timer;
+  toggle.onclick = () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    clearInterval(timer);
+    if (!panel.hidden) {
+      render();
+      timer = setInterval(render, 500);
+    }
+  };
+  return { tap, toggle, panel };
+}
+
+/**
+ * Viewer hook: one call from live-viewer.mjs. Mounts the toggle into
+ * #frame-tap, runs the tap while the video plays and offers the experimental
+ * depth processor only on explicit selection.
+ */
+export function attachLiveFrames(video, container = document.getElementById('frame-tap')) {
+  if (!container) return undefined;
+  const mounted = mountFrameTap(container, video, {
+    extraProcessors: {
+      'Depth (experimental, local model)': async () =>
+        (await import('./live-depth.mjs')).createDepthProcessor(),
+    },
+  });
+  video.addEventListener('playing', () => mounted.tap.start());
+  for (const type of ['pause', 'ended', 'emptied']) {
+    video.addEventListener(type, () => mounted.tap.stop());
+  }
+  return mounted;
+}

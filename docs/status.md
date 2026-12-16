@@ -357,6 +357,19 @@ Phone-path tracking: #63. Simulated LiDAR
   manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
   local WebRTC in Vanadium ([troubleshooting](demo-lan.md)). Video only: no
   motion, GPS, depth, or map integration yet.
+- Desktop [frame tap](live-frames.md) (spike, [ADR 0003](adr/0003-live-video-depth.md)):
+  `/live.html` samples decoded frames at a capped rate and size, attaches
+  timestamps from the desktop's frame callbacks, drops frames while the
+  processor is busy, and shows stats in a toggled overlay. The default
+  processor is frame-difference motion. An opt-in experimental processor
+  runs Depth Anything V2 Small with ONNX Runtime Web. The model and runtime
+  come from `scripts/fetch-live-depth.sh`, pinned and SHA-256 checked into
+  the gitignored `.cache/`. It outputs relative inverse depth only: no
+  metric scale, 3D points or map updates. `web/scripts/test-live-frames.mjs`
+  passed in headless Chromium on WSL2 with a fake camera over loopback
+  WebRTC. The depth pass used the WASM provider at 1.1–1.4 s per 266 × 196
+  frame on the main thread. Not verified: WebGPU speed, real phone video,
+  depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
 - `just bench` records rendering and playback metrics. The gateway remains planned.

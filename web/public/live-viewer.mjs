@@ -1,8 +1,10 @@
 /* global document, location */
 import { connectLive } from './live-peer.mjs';
+import { attachLiveFrames } from './live-frames.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
+attachLiveFrames(video);
 const status = get('#status');
 const code = get('#code');
 const stop = get('#stop');

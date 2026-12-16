@@ -1,5 +1,5 @@
 import { createServer } from "node:https";
-import { readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { randomBytes, randomInt } from "node:crypto";
 import { join } from "node:path";
 import { isIPv4 } from "node:net";
@@ -24,6 +24,16 @@ const files = new Set([
   "live.html",
   "live-viewer.mjs",
   "live-peer.mjs",
+  "live-frames.mjs",
+  "live-depth.mjs",
+]);
+// Experimental live-depth assets (ADR 0003), downloaded and hash-checked by
+// scripts/fetch-live-depth.sh into the gitignored .cache/live-depth/.
+const depthFiles = new Map([
+  ["ort.webgpu.min.mjs", "text/javascript; charset=utf-8"],
+  ["ort-wasm-simd-threaded.asyncify.mjs", "text/javascript; charset=utf-8"],
+  ["ort-wasm-simd-threaded.asyncify.wasm", "application/wasm"],
+  ["depth-anything-v2-small.onnx", "application/octet-stream"],
 ]);
 const token = () => randomBytes(32).toString("hex");
 let room;
@@ -71,6 +81,15 @@ const server = createServer(
       } catch {
         return reply(404);
       }
+    }
+    const depth = file.startsWith("live-depth/") && file.slice(11);
+    if (["GET", "HEAD"].includes(req.method) && depthFiles.has(depth)) {
+      const path = new URL("../.cache/live-depth/" + depth, import.meta.url);
+      if (!existsSync(path))
+        return reply(404, { error: "Run scripts/fetch-live-depth.sh first." });
+      res.writeHead(200, { "Content-Type": depthFiles.get(depth) });
+      if (req.method === "HEAD") return res.end();
+      return createReadStream(path).pipe(res);
     }
     if (
       req.method !== "POST" ||
