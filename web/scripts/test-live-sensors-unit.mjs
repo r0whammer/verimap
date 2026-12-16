@@ -80,7 +80,7 @@ function fakeChannel() {
 }
 {
   const channel = fakeChannel();
-  const sender = createSensorSender(channel);
+  const sender = createSensorSender(channel, { originMs: 0 });
   const motion = {
     accel_mps2: [0, 0, 0],
     accel_incl_gravity_mps2: [0, 0, 9.81],
@@ -133,7 +133,7 @@ function fakeChannel() {
   channel.readyState = 'connecting';
   const listeners = {};
   channel.addEventListener = (type, fn) => (listeners[type] = fn);
-  const sender = createSensorSender(channel);
+  const sender = createSensorSender(channel, { originMs: 0 });
   sender.submit('orientation', { absolute: true, quat_xyzw: [0, 0, 0, 1] }, 5);
   sender.submit(
     'gps',
@@ -156,6 +156,17 @@ function fakeChannel() {
     ['hello', 'gps'],
   );
   assert.equal(sender.stats.notOpen, 1);
+}
+// Samples captured before the hello's origin are not sent (Rust: before_hello).
+{
+  const channel = fakeChannel();
+  const sender = createSensorSender(channel, { originMs: 100 });
+  assert.ok(!sender.submit('orientation', { absolute: true, quat_xyzw: [0, 0, 0, 1] }, 99));
+  assert.ok(sender.submit('orientation', { absolute: true, quat_xyzw: [0, 0, 0, 1] }, 100));
+  const [hello, sample] = channel.sent.map((t) => JSON.parse(t));
+  assert.equal(hello.t_us, '100000');
+  assert.equal(sample.t_us, '100000');
+  assert.equal(sender.stats.early, 1);
 }
 
 // Validator rejects.

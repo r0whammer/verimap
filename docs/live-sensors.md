@@ -103,8 +103,9 @@ statistics.
   `rotationRate` converted from deg/s to rad/s and reordered: `[beta, gamma, alpha]`
   = rotation about `[x, y, z]`. A vector is `null` if the browser
   gives any of its components as `null`; a motion event with all three `null`
-  is not sent. `interval_ms` is the DOM `interval`, or `0` when the browser
-  does not provide a finite non-negative value.
+  is not sent. `interval_ms` is the DOM `interval` when it is in (0, 1000],
+  otherwise the gap since the previous motion event; with neither, the
+  sample is skipped.
 - `gps`: WGS84 degrees. `alt_ellipsoid_m` is Geolocation `altitude`, which
   the W3C spec defines as height above the WGS84 ellipsoid; whether every
   browser follows that (rather than mean sea level) is **not verified**.
@@ -138,25 +139,29 @@ Geolocation uses `enableHighAccuracy: true`, `maximumAge: 0`, `timeout:
 Every message is checked before use; a failure increments `rejected` with a
 reason and never changes the displayed values.
 
-| Field                 | Accepted                                  |
-| --------------------- | ----------------------------------------- |
-| message               | text, ≤ 2048 UTF-8 bytes, JSON object     |
-| `v`                   | exactly `1`                               |
-| `kind`                | `hello`, `gps`, `orientation`, `motion`   |
-| fields                | exactly the set for the kind              |
-| u64 strings           | as above                                  |
-| `source`              | 32 lowercase hex digits                   |
-| `clock`               | `phone-perf`                              |
-| `ua`                  | string, ≤ 200 code points                 |
-| `lat_deg` / `lon_deg` | [−90, 90] / [−180, 180]                   |
-| `alt_ellipsoid_m`     | null or [−12 000, 100 000]                |
-| `h_acc_m` / `v_acc_m` | [0, 1e7] / null or [0, 1e7]               |
-| `heading_deg`         | null or [0, 360]                          |
-| `speed_mps`           | null or [0, 10 000]                       |
-| `quat_xyzw`           | 4 finite numbers, \|‖q‖ − 1\| ≤ 1e-3      |
-| accel vectors         | null or 3 finite numbers in [−1000, 1000] |
-| `gyro_rps`            | null or 3 finite numbers in [−200, 200]   |
-| `interval_ms`         | [0, 60 000]                               |
+These bounds mirror `verimap-protocol::live` ([live ingest](live-ingest.md)),
+which is authoritative; the desktop panel's checks only keep the display
+honest.
+
+| Field                 | Accepted                                |
+| --------------------- | --------------------------------------- |
+| message               | text, ≤ 2048 UTF-8 bytes, JSON object   |
+| `v`                   | exactly `1`                             |
+| `kind`                | `hello`, `gps`, `orientation`, `motion` |
+| fields                | exactly the set for the kind            |
+| u64 strings           | as above                                |
+| `source`              | 32 lowercase hex digits                 |
+| `clock`               | `phone-perf`                            |
+| `ua`                  | string, ≤ 200 code points               |
+| `lat_deg` / `lon_deg` | [−90, 90] / [−180, 180]                 |
+| `alt_ellipsoid_m`     | null or [−12 000, 100 000]              |
+| `h_acc_m` / `v_acc_m` | (0, 10 000] / null or (0, 10 000]       |
+| `heading_deg`         | null or [0, 360)                        |
+| `speed_mps`           | null or [0, 500]                        |
+| `quat_xyzw`           | 4 finite numbers, \|‖q‖ − 1\| ≤ 1e-3    |
+| accel vectors         | null or 3 finite numbers, ‖v‖ ≤ 200     |
+| `gyro_rps`            | null or 3 finite numbers, ‖v‖ ≤ 50      |
+| `interval_ms`         | (0, 1000]                               |
 
 The panel under the video shows, per kind, the latest value, the receive rate
 over the last 2 s, the time since the last valid sample, and `STALE` (text,
@@ -165,6 +170,12 @@ channel row shows open/closed, accepted, rejected and lost (sequence gaps).
 All values are written with `textContent`.
 
 ## Known limits
+
+- The hello's `t_us` is the sender's creation time, before any sensor
+  starts; a sample timestamped earlier is not sent (counted as `early`),
+  because the Rust ingest refuses it as `before_hello`. Motion without a
+  usable browser `interval` uses the gap since the previous event; the first
+  such sample is skipped rather than sent with an invented interval.
 
 - The desktop cannot see the phone's back-pressure drops: v1 has no stats
   message and dropped samples consume no `seq`. They are shown on the phone.

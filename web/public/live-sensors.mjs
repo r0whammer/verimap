@@ -86,10 +86,17 @@ export function createSensorSender(channel, options = {}) {
     dropped: { motion: 0, orientation: 0 },
     throttled: { motion: 0, orientation: 0 },
     notOpen: 0,
+    early: 0,
     oversize: 0,
     errors: 0,
   };
   const source = randomHex(16);
+  // The hello marks the stream origin on the phone-perf clock. Samples
+  // captured before it are refused by the Rust ingest (before_hello), so the
+  // origin is fixed here, before any sensor listener starts, not when the
+  // channel opens.
+  const originMs = options.originMs ?? performance.now(); // option for tests
+  const originWallMs = Date.now();
   let seq = 0n;
   let helloSent = false;
   let pendingGps;
@@ -110,20 +117,23 @@ export function createSensorSender(channel, options = {}) {
   }
   function hello() {
     if (helloSent) return true;
-    const now = performance.now();
     helloSent = write({
       v: SENSOR_VERSION,
       kind: 'hello',
       source,
       clock: 'phone-perf',
-      wall_unix_ms: String(Date.now()),
-      t_us: microseconds(now),
+      wall_unix_ms: String(originWallMs),
+      t_us: microseconds(originMs),
       ua: truncateChars(globalThis.navigator?.userAgent, UA_MAX_CHARS),
     });
     if (helloSent) stats.sent.hello++;
     return helloSent;
   }
   function submit(kind, fields, tMs) {
+    if (tMs < originMs) {
+      stats.early++;
+      return false;
+    }
     if (channel.readyState !== 'open' || !hello()) {
       if (kind === 'gps') pendingGps = [fields, tMs];
       else stats.notOpen++;
@@ -201,6 +211,7 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
   const state = { motion: 'waiting', orientation: 'waiting', gps: 'waiting', gpsAccuracy: null };
   let stopped = false;
   let absoluteSeen = false;
+  let lastMotionMs;
   let watch;
   const snapshot = () => ({ ...state, stats: sender.stats });
   const set = (kind, value) => {
@@ -229,7 +240,14 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
       return;
     }
     set('motion', 'active');
-    const interval = Number.isFinite(event.interval) && event.interval >= 0 ? event.interval : 0;
+    // The Rust ingest requires 0 < interval_ms <= 1000. Use the browser's
+    // interval, else the gap since the previous motion event; skip the
+    // sample when neither is known (normally only the first one).
+    const t = eventTime(event);
+    const gap = lastMotionMs === undefined ? NaN : t - lastMotionMs;
+    lastMotionMs = t;
+    const interval = [event.interval, gap].find((x) => Number.isFinite(x) && x > 0 && x <= 1000);
+    if (interval === undefined) return;
     sender.submit(
       'motion',
       {
@@ -238,7 +256,7 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
         gyro_rps: gyro,
         interval_ms: interval,
       },
-      eventTime(event),
+      t,
     );
   }
   function orientation(event, absoluteEvent) {
@@ -266,7 +284,7 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
     if (
       !Number.isFinite(c.latitude) ||
       !Number.isFinite(c.longitude) ||
-      !Number.isFinite(c.accuracy) ||
+      !(c.accuracy > 0) ||
       !Number.isFinite(position.timestamp)
     )
       return;
@@ -281,8 +299,8 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
         lon_deg: c.longitude,
         alt_ellipsoid_m: optional(c.altitude),
         h_acc_m: c.accuracy,
-        v_acc_m: optional(c.altitudeAccuracy),
-        heading_deg: optional(c.heading),
+        v_acc_m: c.altitudeAccuracy > 0 ? c.altitudeAccuracy : null,
+        heading_deg: Number.isFinite(c.heading) ? ((c.heading % 360) + 360) % 360 : null,
         speed_mps: optional(c.speed),
       },
       t,

@@ -15,7 +15,10 @@ const u64 = (x) =>
   typeof x === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(x) && BigInt(x) <= U64_MAX;
 const range = (lo, hi) => (x) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
 const nullable = (check) => (x) => x === null || check(x);
-const vec3 = (bound) => (x) => Array.isArray(x) && x.length === 3 && x.every(range(-bound, bound));
+// Bounds mirror verimap-protocol::live (the Rust ingest is authoritative).
+const vec3 = (bound) => (x) =>
+  Array.isArray(x) && x.length === 3 && x.every(range(-bound, bound)) && Math.hypot(...x) <= bound;
+const positive = (hi) => (x) => range(0, hi)(x) && x > 0;
 const quat = (x) =>
   Array.isArray(x) &&
   x.length === 4 &&
@@ -41,18 +44,18 @@ const SCHEMAS = {
     lat_deg: range(-90, 90),
     lon_deg: range(-180, 180),
     alt_ellipsoid_m: nullable(range(-12000, 100000)),
-    h_acc_m: range(0, 1e7),
-    v_acc_m: nullable(range(0, 1e7)),
-    heading_deg: nullable(range(0, 360)),
-    speed_mps: nullable(range(0, 1e4)),
+    h_acc_m: positive(10000),
+    v_acc_m: nullable(positive(10000)),
+    heading_deg: nullable((x) => range(0, 360)(x) && x < 360),
+    speed_mps: nullable(range(0, 500)),
   },
   orientation: { ...common, absolute: (x) => typeof x === 'boolean', quat_xyzw: quat },
   motion: {
     ...common,
-    accel_mps2: nullable(vec3(1000)),
-    accel_incl_gravity_mps2: nullable(vec3(1000)),
-    gyro_rps: nullable(vec3(200)),
-    interval_ms: range(0, 60000),
+    accel_mps2: nullable(vec3(200)),
+    accel_incl_gravity_mps2: nullable(vec3(200)),
+    gyro_rps: nullable(vec3(50)),
+    interval_ms: positive(1000),
   },
 };
 
