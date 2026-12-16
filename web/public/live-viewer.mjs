@@ -1,5 +1,6 @@
 /* global document, location */
 import { connectLive } from './live-peer.mjs';
+import { createSensorView } from './live-sensors-view.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
@@ -10,6 +11,7 @@ const retry = get('#retry');
 const play = get('#play');
 const link = get('#url');
 const copy = get('#copy');
+const sensors = createSensorView(get('#sensors'));
 link.href = link.textContent = location.origin + '/camera.html';
 copy.hidden = !navigator.clipboard;
 copy.onclick = async () => {
@@ -30,6 +32,7 @@ function finish(message) {
   const session = current;
   current = undefined;
   session?.close?.();
+  sensors.detach();
   video.srcObject = null;
   video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
   code.textContent = '';
@@ -73,6 +76,10 @@ async function pair() {
       },
       onEnd(message) {
         if (current === session) finish(message);
+      },
+      onChannel(channel) {
+        if (current === session) sensors.attach(channel);
+        else channel.close();
       },
     });
     if (current === session) session.close = close;

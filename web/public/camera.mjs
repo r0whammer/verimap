@@ -1,4 +1,10 @@
 ﻿/* global document, MediaRecorder */
+import {
+  createSensorSender,
+  describeSensors,
+  requestMotionPermission,
+  startPhoneSensors,
+} from './live-sensors.mjs';
 const video = document.querySelector('video');
 const status = document.querySelector('output');
 const record = document.querySelector('#record');
@@ -8,7 +14,21 @@ const pair = document.querySelector('#pair');
 const local = document.querySelector('#local');
 const code = document.querySelector('#code');
 const start = document.querySelector('#stream');
+const sensorStatus = document.querySelector('#sensor-status');
 let active;
+
+function showSensors(session) {
+  if (active !== session || !session.sensors) return;
+  const lines = describeSensors(session.sensors.snapshot());
+  sensorStatus.replaceChildren(
+    ...lines.map((text) => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }),
+  );
+  sensorStatus.hidden = false;
+}
 
 if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
   status.textContent = 'Open this page directly in Chrome over trusted HTTPS for camera access.';
@@ -29,6 +49,10 @@ function finish(session, message) {
   if (session !== active) return;
   active = undefined;
   clearTimeout(session.timer);
+  clearInterval(session.sensorTimer);
+  session.sensors?.stop();
+  sensorStatus.hidden = true;
+  sensorStatus.replaceChildren();
   stopTracks(session.stream);
   session.controller.abort();
   session.disconnect?.();
@@ -50,6 +74,20 @@ async function streamLive(session, pairingCode) {
     code: pairingCode,
     stream: session.stream,
     signal: session.controller.signal,
+    // Sensors are best effort: any failure here leaves the video untouched.
+    onChannel(channel) {
+      try {
+        session.sensors = startPhoneSensors({
+          sender: createSensorSender(channel),
+          permission: session.sensorPermission,
+          onState: () => showSensors(session),
+        });
+        session.sensorTimer = setInterval(() => showSensors(session), 1000);
+        showSensors(session);
+      } catch {
+        channel.close();
+      }
+    },
     onStatus(message) {
       if (active === session) status.textContent = message;
     },
@@ -87,9 +125,9 @@ function recordLocal(session) {
   session.timer = setTimeout(closeCamera, 30000);
 }
 
-async function begin(pairingCode) {
+async function begin(pairingCode, sensorPermission) {
   if (active) return;
-  const session = { controller: new AbortController() };
+  const session = { controller: new AbortController(), sensorPermission };
   active = session;
   pair.hidden = local.hidden = true;
   video.pause();
@@ -149,8 +187,9 @@ function closeCamera() {
 
 document.querySelector('form').onsubmit = (event) => {
   event.preventDefault();
-  if (start.disabled || !/^[0-9]{6}$/.test(code.value)) return;
-  void begin(code.value);
+  if (start.disabled || !/^[0-9]{6}$/.test(code.value) || active) return;
+  // iOS only grants motion access from inside the tap, before any await.
+  void begin(code.value, requestMotionPermission());
 };
 record.onclick = () => {
   if (!save.hidden && !globalThis.confirm('Replace this clip? Save it first to keep it.')) return;

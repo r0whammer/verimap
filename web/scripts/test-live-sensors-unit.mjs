@@ -1,0 +1,228 @@
+// Node checks for the live sensor contract: node scripts/test-live-sensors-unit.mjs
+import assert from 'node:assert/strict';
+import {
+  MAX_MESSAGE_BYTES,
+  createSensorSender,
+  quatFromEuler,
+  rotate,
+  truncateChars,
+} from '../public/live-sensors.mjs';
+import {
+  createSensorTracker,
+  headingDeg,
+  validateSensorMessage,
+} from '../public/live-sensors-view.mjs';
+
+const close = (actual, expected, label) =>
+  actual.forEach((value, i) =>
+    assert.ok(Math.abs(value - expected[i]) < 1e-12, `${label}: ${actual}`),
+  );
+const H = Math.SQRT1_2;
+
+// Known W3C angles. T_enu_from_device maps device axes (x right, y top edge,
+// z out of the screen) into ENU (x east, y north, z up).
+close(quatFromEuler(0, 0, 0), [0, 0, 0, 1], 'flat, top edge north');
+close(quatFromEuler(90, 0, 0), [0, 0, H, H], 'alpha 90');
+// alpha 90: turned counter-clockwise seen from above, so the top edge faces west.
+close(rotate(quatFromEuler(90, 0, 0), [0, 1, 0]), [-1, 0, 0], 'alpha 90 top edge');
+assert.equal(Math.round(headingDeg(quatFromEuler(90, 0, 0))), 270);
+assert.equal(Math.round(headingDeg(quatFromEuler(0, 0, 0))), 0);
+// beta 90: upright, top edge up, screen facing south (toward the user facing north).
+close(rotate(quatFromEuler(0, 90, 0), [0, 1, 0]), [0, 0, 1], 'beta 90 top edge');
+close(rotate(quatFromEuler(0, 90, 0), [0, 0, 1]), [0, -1, 0], 'beta 90 screen');
+// gamma 90: rolled right, right edge down.
+close(rotate(quatFromEuler(0, 0, 90), [1, 0, 0]), [0, 0, -1], 'gamma 90 right edge');
+// Composition is Z then X' then Y'': alpha 90 then beta 90 puts the screen east.
+const q = quatFromEuler(90, 90, 0);
+close(rotate(q, [0, 1, 0]), [0, 0, 1], 'alpha 90 beta 90 top edge');
+close(rotate(q, [0, 0, 1]), [1, 0, 0], 'alpha 90 beta 90 screen');
+// Matches the matrix Rz(a) Rx(b) Ry(g) written out for arbitrary angles.
+{
+  const [a, b, g] = [30, -40, 25].map((d) => (d * Math.PI) / 180);
+  const [ca, sa, cb, sb, cg, sg] = [
+    Math.cos(a),
+    Math.sin(a),
+    Math.cos(b),
+    Math.sin(b),
+    Math.cos(g),
+    Math.sin(g),
+  ];
+  const m = [
+    [ca * cg - sa * sb * sg, -sa * cb, ca * sg + sa * sb * cg],
+    [sa * cg + ca * sb * sg, ca * cb, sa * sg - ca * sb * cg],
+    [-cb * sg, sb, cb * cg],
+  ];
+  const quat = quatFromEuler(30, -40, 25);
+  for (let col = 0; col < 3; col++) {
+    const axis = [0, 0, 0];
+    axis[col] = 1;
+    close(rotate(quat, axis), [m[0][col], m[1][col], m[2][col]], 'matrix column ' + col);
+  }
+  assert.ok(Math.abs(Math.hypot(...quat) - 1) < 1e-15);
+  assert.ok(quat[3] >= 0);
+}
+// w >= 0 canonical sign even past 180 degrees.
+assert.ok(quatFromEuler(359, 0, 0)[3] > 0);
+
+// Code-point truncation never leaves a lone surrogate.
+assert.equal(truncateChars('a😀b', 2), 'a😀');
+
+// Sender: hello first, seq per sent message, throttling, back-pressure, size.
+function fakeChannel() {
+  return {
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(text) {
+      this.sent.push(text);
+    },
+  };
+}
+{
+  const channel = fakeChannel();
+  const sender = createSensorSender(channel);
+  const motion = {
+    accel_mps2: [0, 0, 0],
+    accel_incl_gravity_mps2: [0, 0, 9.81],
+    gyro_rps: [0, 0, 0],
+    interval_ms: 16,
+  };
+  assert.ok(sender.submit('motion', motion, 1000));
+  assert.ok(!sender.submit('motion', motion, 1005)); // throttled, under 60 Hz spacing
+  assert.ok(sender.submit('motion', motion, 1016.7));
+  channel.bufferedAmount = 64 * 1024 + 1;
+  assert.ok(!sender.submit('motion', motion, 1100)); // dropped
+  const gps = {
+    fix_unix_ms: '1765800000000',
+    lat_deg: 51.5,
+    lon_deg: -0.12,
+    alt_ellipsoid_m: null,
+    h_acc_m: 5,
+    v_acc_m: null,
+    heading_deg: null,
+    speed_mps: null,
+  };
+  assert.ok(sender.submit('gps', gps, 1101)); // never dropped
+  channel.bufferedAmount = 0;
+  assert.ok(!sender.write({ pad: 'x'.repeat(MAX_MESSAGE_BYTES) }));
+  assert.deepEqual(sender.stats.throttled, { motion: 1, orientation: 0 });
+  assert.deepEqual(sender.stats.dropped, { motion: 1, orientation: 0 });
+  assert.equal(sender.stats.oversize, 1);
+  const messages = channel.sent.map((text) => JSON.parse(text));
+  assert.deepEqual(
+    messages.map((m) => m.kind),
+    ['hello', 'motion', 'motion', 'gps'],
+  );
+  assert.deepEqual(
+    messages.slice(1).map((m) => m.seq),
+    ['0', '1', '2'],
+  );
+  assert.equal(messages[1].t_us, '1000000');
+  assert.match(messages[0].source, /^[0-9a-f]{32}$/);
+  // Everything the sender produces passes the desktop validator.
+  const tracker = createSensorTracker();
+  channel.sent.forEach((text, i) => assert.ok(tracker.receive(text, i), text));
+  const snap = tracker.snapshot(10);
+  assert.equal(snap.motion.count, 2);
+  assert.equal(snap.gps.count, 1);
+  assert.equal(snap.counts.gaps, 0);
+}
+// GPS before the channel opens is held and sent after hello.
+{
+  const channel = fakeChannel();
+  channel.readyState = 'connecting';
+  const listeners = {};
+  channel.addEventListener = (type, fn) => (listeners[type] = fn);
+  const sender = createSensorSender(channel);
+  sender.submit('orientation', { absolute: true, quat_xyzw: [0, 0, 0, 1] }, 5);
+  sender.submit(
+    'gps',
+    {
+      fix_unix_ms: '1',
+      lat_deg: 0,
+      lon_deg: 0,
+      alt_ellipsoid_m: 1,
+      h_acc_m: 1,
+      v_acc_m: 1,
+      heading_deg: 0,
+      speed_mps: 0,
+    },
+    6,
+  );
+  channel.readyState = 'open';
+  listeners.open();
+  assert.deepEqual(
+    channel.sent.map((t) => JSON.parse(t).kind),
+    ['hello', 'gps'],
+  );
+  assert.equal(sender.stats.notOpen, 1);
+}
+
+// Validator rejects.
+const good =
+  '{"v":1,"kind":"orientation","seq":"0","t_us":"5","absolute":false,"quat_xyzw":[0,0,0,1]}';
+assert.ok(validateSensorMessage(good).ok);
+for (const [data, reason] of [
+  [new ArrayBuffer(4), 'not text'],
+  ['x'.repeat(2049), 'too large'],
+  ['{"v":1', 'not JSON'],
+  ['[1]', 'not an object'],
+  [good.replace('"v":1', '"v":2'), 'unsupported version'],
+  [good.replace('orientation', 'toString'), 'unknown kind'],
+  [good.replace('"absolute":false,', ''), 'wrong fields'],
+  [good.replace('}', ',"extra":1}'), 'wrong fields'],
+  [good.replace('"seq":"0"', '"seq":"01"'), 'bad seq'],
+  [good.replace('"seq":"0"', '"seq":0'), 'bad seq'],
+  [good.replace('"seq":"0"', '"seq":"18446744073709551616"'), 'bad seq'],
+  [good.replace('[0,0,0,1]', '[0,0,0,2]'), 'bad quat_xyzw'],
+  [good.replace('[0,0,0,1]', '[0,0,1]'), 'bad quat_xyzw'],
+  [good.replace('false', '"no"'), 'bad absolute'],
+  [
+    '{"v":1,"kind":"gps","seq":"0","t_us":"0","fix_unix_ms":"0","lat_deg":91,"lon_deg":0,"alt_ellipsoid_m":null,"h_acc_m":1,"v_acc_m":null,"heading_deg":null,"speed_mps":null}',
+    'bad lat_deg',
+  ],
+  [
+    '{"v":1,"kind":"gps","seq":"0","t_us":"0","fix_unix_ms":"0","lat_deg":1,"lon_deg":0,"alt_ellipsoid_m":null,"h_acc_m":-1,"v_acc_m":null,"heading_deg":null,"speed_mps":null}',
+    'bad h_acc_m',
+  ],
+  [
+    '{"v":1,"kind":"motion","seq":"0","t_us":"0","accel_mps2":[1,2,1e400],"accel_incl_gravity_mps2":null,"gyro_rps":null,"interval_ms":16}',
+    'bad accel_mps2',
+  ],
+  [
+    '{"v":1,"kind":"hello","source":"ABC","clock":"phone-perf","wall_unix_ms":"1","t_us":"1","ua":""}',
+    'bad source',
+  ],
+]) {
+  assert.deepEqual(validateSensorMessage(data), { ok: false, reason }, String(data).slice(0, 80));
+}
+// Sequencing: before hello, duplicate, gap, new source resets.
+{
+  const tracker = createSensorTracker();
+  const hello = (s) =>
+    `{"v":1,"kind":"hello","source":"${s.repeat(32)}","clock":"phone-perf","wall_unix_ms":"1","t_us":"1","ua":"x"}`;
+  const at = (seq) => good.replace('"seq":"0"', `"seq":"${seq}"`);
+  assert.ok(!tracker.receive(good, 0));
+  assert.ok(tracker.receive(hello('a'), 0));
+  assert.ok(!tracker.receive(hello('a'), 0));
+  assert.ok(tracker.receive(at(0), 0));
+  assert.ok(!tracker.receive(at(0), 0));
+  assert.ok(tracker.receive(at(3), 0));
+  let snap = tracker.snapshot(1);
+  assert.equal(snap.counts.gaps, 2);
+  assert.deepEqual(snap.counts.reasons, {
+    'before hello': 1,
+    'duplicate hello': 1,
+    'stale or duplicate seq': 1,
+  });
+  assert.equal(snap.orientation.count, 2);
+  assert.equal(snap.orientation.stale, false);
+  assert.equal(snap.orientation.rateHz, 1);
+  snap = tracker.snapshot(2001);
+  assert.equal(snap.orientation.stale, true);
+  assert.equal(snap.orientation.rateHz, 0);
+  assert.ok(tracker.receive(hello('b'), 3000));
+  assert.ok(tracker.receive(at(0), 3000));
+  assert.equal(tracker.snapshot(3000).orientation.count, 1);
+}
+console.log('Live sensor contract checks passed');

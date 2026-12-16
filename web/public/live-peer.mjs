@@ -7,6 +7,7 @@ export async function connectLive({
   onStream,
   onStatus,
   onEnd,
+  onChannel,
   signal,
 }) {
   const phone = role === 'phone';
@@ -73,6 +74,11 @@ export async function connectLive({
     await send(pc.localDescription);
   }
   pc.ontrack = ({ streams }) => onStream?.(streams[0]);
+  // Sensor data (docs/live-sensors.md). The phone opens the only channel.
+  pc.ondatachannel = ({ channel }) => {
+    if (!phone && channel.label === 'verimap-sensors' && onChannel) onChannel(channel);
+    else channel.close();
+  };
   pc.onconnectionstatechange = () => {
     if (closed) return;
     const state = pc.connectionState;
@@ -117,6 +123,8 @@ export async function connectLive({
     if (phone) {
       watch();
       pc.addTrack(stream.getVideoTracks()[0], stream);
+      // Create the channel before the offer so the single non-trickle offer includes it.
+      if (onChannel) onChannel(pc.createDataChannel('verimap-sensors'));
       onStatus?.('Connecting…');
       await describe(await pc.createOffer());
     } else {
