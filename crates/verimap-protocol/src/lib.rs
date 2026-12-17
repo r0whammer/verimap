@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 
 pub mod bridge;
+pub mod gateway;
+pub mod journal;
 pub mod live;
 pub mod live_depth;
 pub mod scene;

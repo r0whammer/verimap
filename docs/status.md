@@ -431,7 +431,10 @@ Phone-path tracking: #63. Simulated LiDAR
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
-- `just bench` records rendering and playback metrics. The gateway remains planned.
+- `just bench` records rendering and playback metrics.
+- [Native gateway](gateway.md) serves a single demo scene with a SQLite
+  journal, authenticated commands, HTTP snapshots and ordered WebSocket
+  events. Browser replicas, sensor input and durable checkpoints remain planned.
 
 ### Debug truth (#9)
 
