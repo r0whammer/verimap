@@ -131,4 +131,23 @@ test('unsupported recovery metadata fails closed', async ({ page }) => {
   );
   await reload(page, 'Failed');
   await expect(page.getByRole('alert')).toContainText('Unsupported session schema');
+  // There is no migration yet (docs/offline.md): the saved journal is kept
+  // as it was, not overwritten by a fresh session.
+  const head = await page.evaluate(
+    () =>
+      new Promise<unknown>((resolve, reject) => {
+        const open = indexedDB.open('verimap');
+        open.onsuccess = () => {
+          const read = open.result.transaction('journal').objectStore('journal').get(0);
+          read.onsuccess = () => {
+            open.result.close();
+            resolve(read.result);
+          };
+          read.onerror = () => {
+            reject(read.error ?? new Error('metadata read failed'));
+          };
+        };
+      }),
+  );
+  expect(head).toEqual({ format: 'future', sequence: 1, bytes: 1 });
 });

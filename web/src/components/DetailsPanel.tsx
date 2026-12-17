@@ -38,6 +38,8 @@ export interface DetailsPanelProps {
   onSelect: (pick: Pick) => void;
   onClearSelection: () => void;
   onRestartMap: () => void;
+  /** Offline cache status, one sentence. */
+  offline: string;
 }
 
 const FAULT_LABELS: Record<FaultDto, string> = {
@@ -79,6 +81,7 @@ export function DetailsPanel({
   onSelect,
   onClearSelection,
   onRestartMap,
+  offline,
 }: DetailsPanelProps) {
   const [maxPoints] = useState(() =>
     matchMedia('(pointer: coarse), (max-width: 760px)').matches ? 160 : 484,
@@ -398,6 +401,8 @@ export function DetailsPanel({
               {core.state === 'ready' && ` · core ${version(core.protocol)}`}
               {core.state === 'incompatible' && ` · core ${version(core.coreProtocol)}`}
             </dd>
+            <dt>Offline</dt>
+            <dd data-testid="offline-status">{offline || 'Checking…'}</dd>
             <dt>Builds</dt>
             <dd className="mono">
               UI {UI_BUILD}

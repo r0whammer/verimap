@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { DetailsPanel } from './components/DetailsPanel.tsx';
 import { PlacementBar, type Placing } from './components/PlacementBar.tsx';
 import { EntityDetails, MarkerDetails } from './components/SelectionDetails.tsx';
@@ -6,6 +6,7 @@ import { Timeline } from './components/Timeline.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import type { CesiumMap, Pick, ViewMode } from './map/CesiumMap.ts';
 import { MapView } from './map/MapView.tsx';
+import type { OfflineShell } from './offline/shell.ts';
 import { previewPoints } from './scene/model.ts';
 import { useEntityDetail, useSession } from './session/useSession.ts';
 
@@ -19,8 +20,9 @@ function typingIn(target: EventTarget | null): boolean {
   );
 }
 
-export function App() {
+export function App({ offline }: { offline: OfflineShell }) {
   const session = useSession();
+  const shell = useSyncExternalStore(offline.subscribe, offline.getSnapshot);
   const { core, scene } = session;
   const [map, setMap] = useState<CesiumMap | null>(null);
   const [pointBudget, setPointBudget] = useState(0);
@@ -362,6 +364,23 @@ export function App() {
             }}
             onAddMarker={startAdd}
           />
+          {shell.update && (
+            <div className="notice" role="status" data-testid="update-ready">
+              <p>
+                {shell.update.blocked ??
+                  (shell.update.protocolChange
+                    ? 'Update ready. It changes the saved-session protocol, so this saved session may not open after reloading.'
+                    : 'Update ready. Reload to use it; the saved session reopens from this browser.')}
+              </p>
+              <button
+                type="button"
+                disabled={shell.update.applying || busy || session.transferring}
+                onClick={offline.applyUpdate}
+              >
+                {shell.update.applying ? 'Reloading…' : 'Reload'}
+              </button>
+            </div>
+          )}
           {session.notice && (
             <div className="notice" role="status">
               <p>{session.notice}</p>
@@ -426,6 +445,7 @@ export function App() {
           setSelection(null);
         }}
         onRestartMap={restartMap}
+        offline={shell.detail}
       />
     </div>
   );
