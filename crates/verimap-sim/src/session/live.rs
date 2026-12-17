@@ -5,7 +5,9 @@
 //! validates each message ([`parse_live_message`]), sequences it per source,
 //! anchors the scene frame, and turns the newest GPS fix into a platform
 //! pose that goes through the shared [`Normalizer`] exactly like simulated
-//! and replayed poses. Orientation is paired with poses; motion is
+//! and replayed poses. In local (indoor) mode no GPS is needed: the frame
+//! starts where the phone is, and a fix only records an optional
+//! georeference. Orientation is paired with poses; motion is
 //! validated, counted and retained but never integrated.
 //!
 //! The live scene clock is the bound source's `phone-perf` clock:
@@ -24,8 +26,8 @@ use verimap_protocol::U64String;
 use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
     LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
-    LivePoseRejectDto, LiveRejectCode, LiveRejectDto, LiveSample, LiveStatusDto, OrientationSample,
-    parse_live_message,
+    LivePoseRejectDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto, LiveSample, LiveStatusDto,
+    OrientationSample, parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -55,6 +57,9 @@ pub const LIVE_POSE_SOURCE: &str = "phone-live-pose";
 pub const HISTORY_LIMIT: usize = 512;
 /// Retained admitted poses.
 pub const POSE_LOG_LIMIT: usize = 128;
+/// Assumed horizontal 1σ of the local-mode origin pose, metres. Nothing
+/// measures it; it stands for "the phone is roughly where it started".
+pub const ASSUMED_ORIGIN_SIGMA_M: f64 = 0.5;
 
 /// Ratio of a circular bivariate normal's 95 % radius to its per-axis σ:
 /// `sqrt(−2 ln 0.05)`. Browsers report 95 % horizontal accuracy.
@@ -92,6 +97,26 @@ pub enum AnchorPolicy {
         /// Accuracy threshold, metres.
         max_h_acc_m: f64,
     },
+    /// Local (indoor) frame: no GPS needed. The scene is created at once
+    /// with a nominal anchor ([`LiveAnchorOriginDto::LocalNominal`]); the
+    /// origin is where the phone started. The first sample after the hello
+    /// places one pose there ([`LivePoseSourceDto::AssumedOrigin`]). A GPS
+    /// fix with an ellipsoidal altitude and horizontal 95 % accuracy at
+    /// most `georef_max_h_acc_m` is recorded as the georeference and never
+    /// moves poses.
+    Local {
+        /// Georeference accuracy threshold, metres.
+        georef_max_h_acc_m: f64,
+    },
+}
+
+impl AnchorPolicy {
+    /// Local mode with the default georeference threshold.
+    pub fn local() -> Self {
+        Self::Local {
+            georef_max_h_acc_m: ANCHOR_MAX_H_ACC_M,
+        }
+    }
 }
 
 impl Default for AnchorPolicy {
@@ -149,6 +174,9 @@ pub struct LiveSession {
     journal_limit: usize,
     hello: Option<LiveHello>,
     anchored: Option<Anchored>,
+    georeference: Option<LiveAnchorDto>,
+    /// Local mode: whether the origin pose has been placed.
+    origin_placed: bool,
     /// Accepted samples by sequence, within [`SEQ_WINDOW`] of the highest.
     recent: BTreeMap<u64, (u64, LiveSample)>,
     newest_gps_us: Option<u64>,
@@ -199,12 +227,34 @@ impl LiveSession {
                 }
                 None
             }
+            AnchorPolicy::Local { georef_max_h_acc_m } => {
+                if !(georef_max_h_acc_m.is_finite() && georef_max_h_acc_m > 0.0) {
+                    return Err(DomainError::OutOfRange {
+                        field: "anchor.georef_max_h_acc_m",
+                    });
+                }
+                Some(anchor_scene(
+                    LiveAnchorDto {
+                        longitude_deg: 0.0,
+                        latitude_deg: 0.0,
+                        ellipsoidal_height_m: 0.0,
+                        origin: LiveAnchorOriginDto::LocalNominal,
+                        fix_seq: None,
+                        fix_t_us: None,
+                        h_acc_m: None,
+                        v_acc_m: None,
+                    },
+                    journal_limit,
+                )?)
+            }
         };
         Ok(Self {
             policy,
             journal_limit,
             hello: None,
             anchored,
+            georeference: None,
+            origin_placed: false,
             recent: BTreeMap::new(),
             newest_gps_us: None,
             newest_motion_us: None,
@@ -264,6 +314,7 @@ impl LiveSession {
             rejected: 0,
             rejects: Vec::new(),
             anchor: None,
+            georeference: None,
             poses: Vec::new(),
             pose_rejects: Vec::new(),
             orientation: None,
@@ -375,6 +426,7 @@ impl LiveSession {
         self.recent = self.recent.split_off(&top.saturating_sub(SEQ_WINDOW));
         self.accept(batch);
         let tick = since_hello / TICK_US;
+        self.place_origin(seq, t_us, tick, batch)?;
         match sample {
             LiveSample::Motion(_) => {
                 self.counts.motion += 1;
@@ -408,8 +460,12 @@ impl LiveSession {
                 let late = newer(&mut self.newest_gps_us, t_us);
                 self.retain(seq, t_us, late, sample, batch);
                 if !late {
-                    self.try_anchor(seq, t_us, &g, batch);
-                    self.place(seq, t_us, tick, &g, batch)?;
+                    if let AnchorPolicy::Local { georef_max_h_acc_m } = self.policy {
+                        self.try_georeference(georef_max_h_acc_m, seq, t_us, &g, batch);
+                    } else {
+                        self.try_anchor(seq, t_us, &g, batch);
+                        self.place(seq, t_us, tick, &g, batch)?;
+                    }
                 }
             }
         }
@@ -491,6 +547,64 @@ impl LiveSession {
         }
     }
 
+    fn try_georeference(
+        &mut self,
+        georef_max_h_acc_m: f64,
+        seq: u64,
+        t_us: u64,
+        g: &GpsSample,
+        batch: &mut LiveBatchDto,
+    ) {
+        if self.georeference.is_some() || g.h_acc_m > georef_max_h_acc_m {
+            return;
+        }
+        let Some(height) = g.alt_ellipsoid_m else {
+            return;
+        };
+        if GeodeticAnchor::new(g.lon_deg, g.lat_deg, height).is_err() {
+            return;
+        }
+        let dto = LiveAnchorDto {
+            longitude_deg: g.lon_deg,
+            latitude_deg: g.lat_deg,
+            ellipsoidal_height_m: height,
+            origin: LiveAnchorOriginDto::FirstFix,
+            fix_seq: Some(seq.into()),
+            fix_t_us: Some(t_us.into()),
+            h_acc_m: Some(g.h_acc_m),
+            v_acc_m: g.v_acc_m,
+        };
+        self.georeference = Some(dto.clone());
+        batch.georeference = Some(dto);
+    }
+
+    /// Local mode: places the single assumed pose at the origin, once.
+    fn place_origin(
+        &mut self,
+        seq: u64,
+        t_us: u64,
+        tick: u64,
+        batch: &mut LiveBatchDto,
+    ) -> Result<(), Stop> {
+        // Local mode always has a scene, created with the session.
+        let (false, AnchorPolicy::Local { .. }, Some(anchored)) =
+            (self.origin_placed, self.policy, self.anchored.as_mut())
+        else {
+            return Ok(());
+        };
+        self.origin_placed = true;
+        Self::advance_clock(anchored, tick)?;
+        let normalized = normalize_pose(anchored, seq, tick, [0.0; 3], ASSUMED_ORIGIN_SIGMA_M);
+        self.admit(
+            (seq, t_us, tick),
+            LivePoseSourceDto::AssumedOrigin,
+            None,
+            normalized,
+            batch,
+        );
+        Ok(())
+    }
+
     fn place(
         &mut self,
         seq: u64,
@@ -510,45 +624,48 @@ impl LiveSession {
             return Ok(());
         };
         Self::advance_clock(anchored, tick)?;
-        let envelope = ObservationEnvelope {
-            source_id: LIVE_POSE_SOURCE.into(),
-            source_session: 1,
-            sequence: seq,
-            acquired_tick: tick,
-            clock_domain: SCENE_CLOCK_DOMAIN.into(),
-            received_tick: anchored.authority.store().tick(),
-            frame_id: SCENE_FRAME_ID.into(),
-            transform_version: 1,
-            payload: ObservationPayload::Pose {
-                position_m,
-                sigma_m: g.h_acc_m / H95_PER_SIGMA,
-            },
-        };
-        let pose = match anchored.normalizer.normalize(&envelope) {
-            Ok(AcceptedObservation::Pose(pose)) => pose,
-            other => {
-                let field = match other {
-                    Err(ObservationError::Invalid(d)) => Some(d.field()),
-                    _ => None,
-                };
+        let normalized = normalize_pose(anchored, seq, tick, position_m, g.h_acc_m / H95_PER_SIGMA);
+        let vertical_sigma_mm = g
+            .v_acc_m
+            .and_then(|v| metres_to_mm("v_acc_m", v / V95_PER_SIGMA).ok())
+            .and_then(|mm| u32::try_from(mm).ok());
+        self.admit(
+            (seq, t_us, tick),
+            LivePoseSourceDto::Gps,
+            vertical_sigma_mm,
+            normalized,
+            batch,
+        );
+        Ok(())
+    }
+
+    /// Logs a normalized pose, or records its refusal.
+    fn admit(
+        &mut self,
+        (seq, t_us, tick): (u64, u64, u64),
+        source: LivePoseSourceDto,
+        vertical_sigma_mm: Option<u32>,
+        normalized: Result<(PointMmDto, u32), Option<&'static str>>,
+        batch: &mut LiveBatchDto,
+    ) {
+        let (position, sigma_mm) = match normalized {
+            Ok(pose) => pose,
+            Err(field) => {
                 self.pose_refused(seq, field, batch);
-                return Ok(());
+                return;
             }
         };
         let orientation = self
             .newest_orientation
             .filter(|(_, at, _)| at.abs_diff(t_us) <= ORIENTATION_PAIR_US)
             .and_then(|(o_seq, at, o)| orientation_dto(o_seq, at, o, self.newest_screen));
-        let vertical_sigma_mm = g
-            .v_acc_m
-            .and_then(|v| metres_to_mm("v_acc_m", v / V95_PER_SIGMA).ok())
-            .and_then(|mm| u32::try_from(mm).ok());
         let dto = LivePoseDto {
             seq: seq.into(),
             t_us: t_us.into(),
             tick: tick.into(),
-            position: PointMmDto::from(&pose.position),
-            sigma_mm: pose.uncertainty.sigma_mm(),
+            source,
+            position,
+            sigma_mm,
             vertical_sigma_mm,
             orientation,
         };
@@ -558,7 +675,6 @@ impl LiveSession {
         }
         self.poses.push_back(dto.clone());
         batch.poses.push(dto);
-        Ok(())
     }
 
     fn pose_refused(&mut self, seq: u64, field: Option<&str>, batch: &mut LiveBatchDto) {
@@ -584,6 +700,7 @@ impl LiveSession {
             phase,
             source: self.hello.as_ref().map(|h| h.source.clone()),
             anchor: self.anchored.as_ref().map(|a| a.dto.clone()),
+            georeference: self.georeference.clone(),
             camera_transform_version: CAMERA_TRANSFORM_VERSION,
             tick: n(authority.map_or(0, |a| a.store().tick())),
             journal_events: n(u64::try_from(self.journal_len()).unwrap_or(u64::MAX)),
@@ -651,6 +768,40 @@ fn orientation_dto(
         screen_reported: screen.is_some(),
         camera_xyzw: (device * camera).xyzw(),
     })
+}
+
+/// Passes a scene position through the live normalizer. The scene clock
+/// must already be at `tick`. Returns the admitted position and horizontal
+/// 1σ, or the refused field.
+fn normalize_pose(
+    anchored: &mut Anchored,
+    seq: u64,
+    tick: u64,
+    position_m: [f64; 3],
+    sigma_m: f64,
+) -> Result<(PointMmDto, u32), Option<&'static str>> {
+    let envelope = ObservationEnvelope {
+        source_id: LIVE_POSE_SOURCE.into(),
+        source_session: 1,
+        sequence: seq,
+        acquired_tick: tick,
+        clock_domain: SCENE_CLOCK_DOMAIN.into(),
+        received_tick: anchored.authority.store().tick(),
+        frame_id: SCENE_FRAME_ID.into(),
+        transform_version: 1,
+        payload: ObservationPayload::Pose {
+            position_m,
+            sigma_m,
+        },
+    };
+    match anchored.normalizer.normalize(&envelope) {
+        Ok(AcceptedObservation::Pose(pose)) => Ok((
+            PointMmDto::from(&pose.position),
+            pose.uncertainty.sigma_mm(),
+        )),
+        Err(ObservationError::Invalid(d)) => Err(Some(d.field())),
+        _ => Err(None),
+    }
 }
 
 /// The live site at `anchor`, its ENU frame, normalizer and authority.
@@ -751,6 +902,108 @@ mod tests {
             c.accepted.0,
             1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0
         );
+    }
+
+    #[test]
+    fn local_mode_needs_no_gps_and_places_one_assumed_origin_pose() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let status = s.status();
+        assert_eq!(status.phase, LivePhaseDto::AwaitingHello);
+        let anchor = status.anchor.unwrap();
+        assert_eq!(anchor.origin, LiveAnchorOriginDto::LocalNominal);
+        assert_eq!(anchor.fix_seq, None);
+        assert!(s.authority().is_some());
+        assert!(status.state_hash.is_some());
+
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                orientation(0, T0 + 1_000, false, q),
+                orientation(1, T0 + 2_000, false, q),
+                motion(2, T0 + 250_000),
+            ],
+        );
+        assert_eq!(b.status.phase, LivePhaseDto::Anchored);
+        assert_eq!(b.poses.len(), 1, "one pose, at the first sample");
+        let pose = &b.poses[0];
+        assert_eq!(pose.source, LivePoseSourceDto::AssumedOrigin);
+        assert_eq!((pose.seq.0, pose.tick.0), (0, 0));
+        assert_eq!(
+            (pose.position.x_mm, pose.position.y_mm, pose.position.z_mm),
+            (0, 0, 0)
+        );
+        assert_eq!(pose.sigma_mm, 500);
+        assert_eq!(pose.vertical_sigma_mm, None);
+        // The pose was placed before its own orientation was applied.
+        assert_eq!(pose.orientation, None);
+        // Orientation still flows for the camera direction.
+        assert_eq!(b.orientation.as_ref().unwrap().seq, U64String(1));
+        // Motion does not advance the scene clock.
+        assert_eq!(b.status.tick, U64String(0));
+        assert_eq!(b.status.georeference, None);
+        assert_eq!(b.status.counts.unresolved, U64String(0));
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn local_mode_records_an_optional_georeference_without_moving_poses() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                // Too inaccurate, no altitude, invalid anchor: not recorded.
+                gps(0, T0 + 100_000, 38.75, -98.35, Some(0.0), 20.5),
+                gps(1, T0 + 200_000, 38.75, -98.35, None, 3.0),
+                gps(2, T0 + 300_000, 86.0, 0.0, Some(0.0), 3.0),
+            ],
+        );
+        assert_eq!(b.georeference, None);
+        assert_eq!(b.poses.len(), 1);
+        assert_eq!(b.poses[0].source, LivePoseSourceDto::AssumedOrigin);
+        let b = batch(
+            &mut s,
+            &[
+                gps(3, T0 + 400_000, 38.75, -98.35, Some(12.0), 20.0),
+                gps(4, T0 + 500_000, 38.76, -98.36, Some(15.0), 2.0),
+            ],
+        );
+        let georef = b.georeference.clone().unwrap();
+        assert_eq!(georef.origin, LiveAnchorOriginDto::FirstFix);
+        assert_eq!(georef.fix_seq, Some(U64String(3)));
+        assert!((georef.ellipsoidal_height_m - 12.0).abs() < 1e-12);
+        assert_eq!(b.status.georeference, Some(georef));
+        // Fixes never produce poses or unresolved counts in local mode, and
+        // the anchor stays the nominal local one.
+        assert!(b.poses.is_empty());
+        assert_eq!(b.status.counts.poses, U64String(1));
+        assert_eq!(b.status.counts.unresolved, U64String(0));
+        assert_eq!(
+            b.status.anchor.unwrap().origin,
+            LiveAnchorOriginDto::LocalNominal
+        );
+        assert_eq!(s.history("gps").count(), 5);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                LiveSession::new(AnchorPolicy::Local {
+                    georef_max_h_acc_m: bad
+                })
+                .unwrap_err(),
+                DomainError::OutOfRange {
+                    field: "anchor.georef_max_h_acc_m"
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn local_mode_stops_when_the_journal_cannot_hold_the_origin_pose() {
+        let mut s = LiveSession::with_journal_limit(AnchorPolicy::local(), 0).unwrap();
+        let b = batch(&mut s, &[hello(), motion(0, T0 + 300_000)]);
+        assert_eq!(b.stopped, Some(LiveRejectCode::JournalFull));
+        assert!(b.poses.is_empty());
     }
 
     #[test]

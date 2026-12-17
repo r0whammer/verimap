@@ -101,6 +101,11 @@
           "description": "The first GPS fix that met the accuracy threshold.",
           "type": "string",
           "const": "first_fix"
+        },
+        {
+          "description": "Local (indoor) mode: a nominal placeholder at 0°, 0°, 0 m that only\ngives the renderer a frame. Scene coordinates are metres from where\nthe phone started; they are not geographic positions.",
+          "type": "string",
+          "const": "local_nominal"
         }
       ]
     },
@@ -218,6 +223,17 @@
               "type": "integer",
               "format": "uint32",
               "minimum": 0
+            },
+            "georeference": {
+              "description": "The local-mode georeference, if it was recorded during this batch.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveAnchorDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "late": {
               "description": "Accepted but late samples (also counted in `accepted`).",
@@ -744,6 +760,10 @@
           "format": "uint32",
           "minimum": 0
         },
+        "source": {
+          "description": "Where the position came from.",
+          "$ref": "#/$defs/LivePoseSourceDto"
+        },
         "t_us": {
           "description": "`phone-perf` microseconds of the fix.",
           "$ref": "#/$defs/U64String"
@@ -767,6 +787,7 @@
         "seq",
         "t_us",
         "tick",
+        "source",
         "position",
         "sigma_mm"
       ]
@@ -795,6 +816,21 @@
       "required": [
         "seq",
         "code"
+      ]
+    },
+    "LivePoseSourceDto": {
+      "description": "Where a pose's position came from.",
+      "oneOf": [
+        {
+          "description": "A GPS fix converted to ENU from the anchor.",
+          "type": "string",
+          "const": "gps"
+        },
+        {
+          "description": "Local mode: assumed at the local origin with an assumed σ. No\nposition was measured (no visual tracking yet).",
+          "type": "string",
+          "const": "assumed_origin"
+        }
       ]
     },
     "LiveRejectCode": {
@@ -949,6 +985,17 @@
         "counts": {
           "description": "Counters.",
           "$ref": "#/$defs/LiveCountsDto"
+        },
+        "georeference": {
+          "description": "Local mode only: the first GPS fix that met the georeference\nthreshold (`origin: first_fix`). Recorded for reference; it never\nmoves local poses.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveAnchorDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "journal_events": {
           "description": "Committed scene events.",

@@ -394,6 +394,15 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- Indoor live mapping without GPS (local frame, ADR 0003 amendment):
+  `LiveIngest.local()` creates the scene at once with a nominal
+  placeholder anchor, places one assumed pose at the start point, and
+  records a good GPS fix only as an optional georeference. It is the
+  default on `live.html` (Map frame selector; Outdoor keeps first-fix GPS).
+  Rust tests cover the origin pose, georeference rules and a full journal;
+  `test-live-map.mjs` covers the indoor default, the reference and a
+  mid-stream switch to GPS. Positions are assumed, not measured: walking
+  indoors needs visual odometry, which is not implemented.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the

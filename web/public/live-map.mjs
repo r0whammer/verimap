@@ -15,10 +15,11 @@ function cesium() {
   }));
 }
 
-// Rotate the optical +Z axis into ENU. Very steep and relative orientations
-// cannot determine an absolute camera bearing.
-export function bearing(orientation) {
-  if (!orientation?.absolute) return null;
+// Rotate the optical +Z axis into ENU. Very steep orientations have no
+// bearing. A relative orientation's yaw is arbitrary, so it has no compass
+// bearing; in a local frame it still shows turning, when `relative` is set.
+export function bearing(orientation, relative = false) {
+  if (!orientation || !(orientation.absolute || relative)) return null;
   const [x, y, z, w] = orientation.camera_xyzw;
   const east = 2 * (x * z + y * w);
   const north = 2 * (y * z - x * w);
@@ -26,7 +27,7 @@ export function bearing(orientation) {
   return ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
 }
 
-function drawSite(C, element, anchor) {
+function drawSite(C, element, anchor, minRadius) {
   const widget = new C.CesiumWidget(element, {
     globe: false,
     baseLayer: false,
@@ -64,7 +65,7 @@ function drawSite(C, element, anchor) {
   const ring = line(C.Color.fromCssColorString('#6eaaff'), 2);
   const direction = line(C.Color.fromCssColorString('#ffc567'), 4);
   const grid = Array.from({ length: 26 }, () => line(C.Color.fromCssColorString('#213e50'), 1));
-  let radius = 40;
+  let radius = minRadius;
   let previousAngle;
   return {
     update(path) {
@@ -81,7 +82,7 @@ function drawSite(C, element, anchor) {
         return world(x + sigma * Math.cos(a), y + sigma * Math.sin(a));
       });
       radius = Math.max(
-        40,
+        minRadius,
         2 * sigma,
         ...path.map(({ position: p }) => 1.2 * Math.hypot(p.x_mm / 1000 - x, p.y_mm / 1000 - y)),
       );
@@ -129,35 +130,99 @@ function drawSite(C, element, anchor) {
   };
 }
 
+const MODE_KEY = 'verimap.live.mapMode';
+
+function savedMode() {
+  try {
+    return globalThis.localStorage?.getItem(MODE_KEY) === 'gps' ? 'gps' : 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+function saveMode(mode) {
+  try {
+    globalThis.localStorage?.setItem(MODE_KEY, mode);
+  } catch {
+    // Storage can be unavailable (private mode); the choice lasts this page.
+  }
+}
+
+// The sender sends hello once and screen only on rotation. Remember the
+// latest of each so a mode switch can start a fresh ingest mid-stream.
+function kind(text) {
+  if (!text.includes('"hello"') && !text.includes('"screen"')) return null;
+  try {
+    return JSON.parse(text).kind;
+  } catch {
+    return null;
+  }
+}
+
 export function attachLiveMap(channel) {
   const panel = document.querySelector('#map-panel');
   const status = document.querySelector('#map-status');
   const element = document.querySelector('#map');
+  const title = document.querySelector('#map-title');
+  const select = document.querySelector('#map-mode');
   panel.hidden = false;
-  status.textContent = 'Starting live GPS…';
-  const worker = new Worker('./live-map-worker.mjs', { type: 'module' });
-  let busy = true,
+  let mode = savedMode();
+  select.value = mode;
+  select.disabled = false;
+  let worker,
+    busy,
     closed = false,
     drawing = false,
     site,
     batch = [],
-    timer;
-  let lastFix = -Infinity,
-    lastOrientation = -Infinity,
-    heading = null,
+    timer,
+    hello,
+    screen,
+    lastFix,
+    lastOrientation,
+    heading,
+    relative,
     anchor,
-    spacing;
+    georeference,
+    spacing,
+    generation = 0;
   const path = [];
+  function stopWorker() {
+    worker?.terminate();
+    worker = undefined;
+    site?.destroy();
+    site = undefined;
+    element.replaceChildren();
+    element.hidden = true;
+  }
+  function start() {
+    stopWorker();
+    generation += 1;
+    const current = generation;
+    busy = true;
+    batch = [hello, screen].filter(Boolean);
+    path.length = 0;
+    lastFix = lastOrientation = -Infinity;
+    heading = anchor = georeference = spacing = undefined;
+    relative = false;
+    title.textContent = mode === 'gps' ? 'Phone trail · North up' : 'Indoor map · Start = origin';
+    status.textContent = mode === 'gps' ? 'Starting live GPS…' : 'Starting indoor map…';
+    worker = new Worker('./live-map-worker.mjs', { type: 'module' });
+    worker.onerror = fail;
+    worker.onmessage = ({ data }) => {
+      if (current === generation) handle(data);
+    };
+    worker.postMessage({ type: 'init', mode });
+  }
   function detach(error) {
     if (closed) return;
     closed = true;
     clearInterval(timer);
-    worker.terminate();
+    stopWorker();
+    select.disabled = true;
+    select.removeEventListener('change', change);
     channel.removeEventListener('message', receive);
     channel.removeEventListener('close', disconnect);
-    site?.destroy();
-    element.replaceChildren();
-    element.hidden = true;
     panel.hidden = !error;
     status.textContent = error || '';
   }
@@ -170,38 +235,63 @@ export function attachLiveMap(channel) {
       'Map unavailable. Build the WASM and Cesium assets and check WebGL. Video can continue.',
     );
   }
+  function change() {
+    mode = select.value === 'gps' ? 'gps' : 'local';
+    saveMode(mode);
+    start();
+  }
   function receive({ data }) {
     // The sensor panel counts invalid and oversized wire payloads.
     if (typeof data !== 'string' || data.length > 2048) return;
+    const k = kind(data);
+    if (k === 'hello') hello ??= data;
+    else if (k === 'screen') screen = data;
     if (batch.length >= 256) {
       detach('Map stopped: sensor buffer exceeded. Pair again.');
       return;
     }
     batch.push(data);
   }
+  function camera(angle) {
+    if (angle === null || angle === undefined) return 'No camera bearing';
+    return 'Camera ' + (Math.round(angle) % 360) + '°' + (relative ? ' (relative)' : '');
+  }
   function refresh() {
     if (!site) return;
     const now = performance.now();
     const angle = now - lastOrientation > 2000 ? null : heading;
-    const sigma = path.at(-1).sigma_mm / 1000;
-    status.textContent = [
-      now - lastFix > 10000 ? 'Last fix stale' : 'GPS',
-      'σ ' + sigma.toFixed(1) + ' m',
-      angle === null ? 'No camera bearing' : 'Camera ' + (Math.round(angle) % 360) + '°',
-      path.length + (path.length === 1 ? ' fix' : ' fixes'),
-      spacing + ' m grid',
-    ].join(' · ');
-    site.heading(angle);
+    if (mode === 'local') {
+      status.textContent = [
+        'Local frame',
+        'Position assumed at start (no visual tracking yet)',
+        camera(angle),
+        georeference
+          ? 'GPS reference ±' + georeference.h_acc_m.toFixed(0) + ' m'
+          : 'No GPS reference (optional)',
+        spacing + ' m grid',
+      ].join(' · ');
+    } else {
+      const sigma = path.at(-1).sigma_mm / 1000;
+      status.textContent = [
+        now - lastFix > 10000 ? 'Last fix stale' : 'GPS',
+        'σ ' + sigma.toFixed(1) + ' m',
+        camera(angle),
+        path.length + (path.length === 1 ? ' fix' : ' fixes'),
+        spacing + ' m grid',
+      ].join(' · ');
+    }
+    site.heading(angle ?? null);
   }
   async function render() {
     if (drawing) return;
     drawing = true;
+    const current = generation;
     try {
       if (!site) {
         const C = await cesium();
-        if (closed) return;
+        if (closed || current !== generation) return;
         element.hidden = false;
-        site = drawSite(C, element, anchor);
+        site = drawSite(C, element, anchor, mode === 'local' ? 8 : 40);
       }
       spacing = site.update(path);
       refresh();
@@ -209,22 +299,28 @@ export function attachLiveMap(channel) {
       fail();
     } finally {
       drawing = false;
+      // A pose that arrived while drawing for an older generation.
+      if (!closed && current !== generation && path.length) void render();
     }
   }
-  worker.onerror = fail;
-  worker.onmessage = ({ data }) => {
+  function handle(data) {
     busy = false;
     if (data.type === 'error' || data.stopped) {
       detach('Map stopped: ' + (data.code || data.stopped));
       return;
     }
     if (data.type === 'ready') {
-      status.textContent = 'Waiting for GPS with altitude and accuracy within 20 m.';
+      status.textContent =
+        data.mode === 'gps'
+          ? 'Waiting for GPS with altitude and accuracy within 20 m.'
+          : 'Indoor: the map starts where the phone is. Waiting for sensors…';
       return;
     }
+    if (data.georeference) georeference = data.georeference;
     if (data.orientation) {
       lastOrientation = performance.now();
-      heading = bearing(data.orientation);
+      relative = mode === 'local' && !data.orientation.absolute;
+      heading = bearing(data.orientation, mode === 'local');
     }
     if (data.poses.length) {
       anchor = data.status.anchor;
@@ -233,11 +329,13 @@ export function attachLiveMap(channel) {
       lastFix = performance.now();
       void render();
     }
-  };
+  }
+  select.addEventListener('change', change);
   channel.addEventListener('message', receive);
   channel.addEventListener('close', disconnect);
+  start();
   timer = setInterval(() => {
-    if (!busy && batch.length) {
+    if (!busy && batch.length && worker) {
       busy = true;
       worker.postMessage(batch);
       batch = [];
