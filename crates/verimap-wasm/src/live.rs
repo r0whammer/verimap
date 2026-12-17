@@ -53,6 +53,13 @@ impl LiveIngest {
         to_json(&self.session.push_batch(&messages))
     }
 
+    /// Processes one desktop depth frame (`LiveDepthFrameDto` JSON) and
+    /// returns a JSON `LiveIngestEventDto` of type `depth`.
+    #[wasm_bindgen(js_name = pushDepth)]
+    pub fn push_depth(&mut self, frame: &str) -> String {
+        to_json(&self.session.push_depth(frame))
+    }
+
     /// The current `LiveStatusDto` as JSON.
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
@@ -92,5 +99,8 @@ mod tests {
         assert!(err.contains("latitude"), "{err}");
         let local: Value = serde_json::from_str(&LiveIngest::local().unwrap().status()).unwrap();
         assert_eq!(local["anchor"]["origin"], "local_nominal");
+        let depth: Value = serde_json::from_str(&live.push_depth("{}")).unwrap();
+        assert_eq!(depth["type"], "depth");
+        assert_eq!(depth["reject"]["code"], "malformed");
     }
 }

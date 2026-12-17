@@ -33,6 +33,12 @@ use verimap_protocol::scene::PointMmDto;
 
 use crate::SCENE_CLOCK_DOMAIN;
 
+mod depth;
+pub use depth::{
+    DEPTH_MAX_RANGE_M, DEPTH_MIN_RANGE_M, DEPTH_POSE_MAX_AGE_US, DEPTH_SOURCE, ELEVATED_M,
+    MAX_RELATIVE_RMS, MIN_GROUND_RAYS,
+};
+
 /// Most messages one batch may carry; a larger batch is refused whole.
 pub const MAX_BATCH: usize = 256;
 /// Default first-fix anchor threshold: horizontal 95 % accuracy, metres.
@@ -162,6 +168,9 @@ struct Counts {
     poses: u64,
     unresolved: u64,
     pose_rejected: u64,
+    depth_frames: u64,
+    depth_accepted: u64,
+    depth_rejected: u64,
 }
 
 /// Why processing stopped inside a batch.
@@ -189,6 +198,8 @@ pub struct LiveSession {
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
     poses: VecDeque<LivePoseDto>,
+    /// Depth evidence per 1 m cell, fused across frames.
+    depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
     stopped: Option<LiveRejectCode>,
 }
@@ -265,6 +276,7 @@ impl LiveSession {
             motion: VecDeque::new(),
             screen: VecDeque::new(),
             poses: VecDeque::new(),
+            depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
         })
@@ -719,6 +731,9 @@ impl LiveSession {
                 poses: n(c.poses),
                 unresolved: n(c.unresolved),
                 pose_rejected: n(c.pose_rejected),
+                depth_frames: n(c.depth_frames),
+                depth_accepted: n(c.depth_accepted),
+                depth_rejected: n(c.depth_rejected),
             },
         }
     }

@@ -215,6 +215,16 @@
         font: 600 0.95rem system-ui;
         border-radius: 0.55rem;
       }
+      #map-height {
+        width: 5em;
+        min-height: 44px;
+        background: #132a38;
+        border: 1px solid #35505e;
+        color: inherit;
+        padding: 0 0.5rem;
+        font: 600 0.95rem system-ui;
+        border-radius: 0.55rem;
+      }
       #map-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
@@ -239,6 +249,53 @@
       }
       details p {
         font-size: 0.95rem;
+      }
+      #record-panel {
+        margin-top: 1rem;
+        padding: 1rem;
+        border: 1px solid #284351;
+        border-radius: 1rem;
+        background: #102533;
+      }
+      #record-panel .row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        margin: 0.65rem 0;
+      }
+      #record-panel label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-height: 44px;
+      }
+      #record-panel select,
+      #record-panel input {
+        min-height: 44px;
+        background: #132a38;
+        border: 1px solid #35505e;
+        color: inherit;
+        padding: 0 0.5rem;
+        font: 600 0.95rem system-ui;
+        border-radius: 0.55rem;
+      }
+      #record[aria-pressed='true'] {
+        color: #08202a;
+        background: #f6c579;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      #record-status,
+      #replay-status {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+      }
+      #record-panel p {
+        font-size: 0.9rem;
       }
     </style>
     <script type="module" src="./live-viewer.mjs"></script>
@@ -326,6 +383,13 @@
             starts where the phone is and does not need GPS; a good GPS fix, if any, is only
             recorded as a reference. Walking around is not tracked yet, so scan by turning in place.
           </p>
+          <p>
+            <strong>Depth mapping:</strong> press <em>Map with depth</em>. It runs a local depth
+            model; run <code>scripts/fetch-live-depth.sh</code> once on this computer first. Hold
+            the phone at the camera height shown and tilt it down so open floor is visible: the
+            floor sets the scale. Walls and furniture appear as orange cells, open floor as teal.
+            Calibrate the field of view under Frame stats for better distances.
+          </p>
         </details>
       </section>
     </main>
@@ -339,15 +403,58 @@
             <option value="gps">Outdoor (GPS)</option>
           </select>
         </label>
+        <label
+          >Camera height
+          <input
+            id="map-height"
+            type="number"
+            min="0.3"
+            max="3"
+            step="0.05"
+            value="1.4"
+            inputmode="decimal"
+          />
+          m</label
+        >
+        <button id="map-depth" type="button">Map with depth</button>
         <output id="map-status"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
     </aside>
     <aside id="sensors" hidden></aside>
+    <aside id="record-panel" aria-labelledby="record-title">
+      <strong id="record-title">Sensor recording</strong>
+      <div class="row">
+        <button id="record" aria-pressed="false">Record sensors</button>
+        <button id="record-download" disabled>Download recording</button>
+        <output id="record-status">Off. Nothing is recorded.</output>
+      </div>
+      <div class="row">
+        <label
+          >Replay recording
+          <input id="replay-file" type="file" accept=".jsonl,application/x-ndjson,text/plain"
+        /></label>
+        <label
+          >Speed
+          <select id="replay-speed">
+            <option value="1">1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+            <option value="8">8×</option>
+          </select></label
+        >
+        <button id="replay-stop" hidden>Stop replay</button>
+        <output id="replay-status"></output>
+      </div>
+      <p>
+        Records only the phone's sensor messages (no video), in memory, up to 48 MB or 200,000
+        messages. Recordings contain location and motion data: keep them private and off GitHub.
+      </p>
+    </aside>
     <footer>
       <output id="status">Starting pairing…</output>
       <div id="frame-tap"></div>
-      <span>Local video · No audio or recording</span>
+      <span>Local video · No audio · Sensors recorded only when asked</span>
     </footer>
   </body>
 </html>

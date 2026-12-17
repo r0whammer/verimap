@@ -112,6 +112,12 @@ The default scene makes no network requests: no Cesium ion, geocoder, CDN,
 imagery service, or telemetry. Cesium's static assets are copied from
 `node_modules` into the build.
 
+## Offline demo
+
+Open the production build over HTTPS or loopback and wait for the Offline
+status in the details panel before disconnecting. A phone needs trusted
+HTTPS on the LAN. See [offline setup and updates](docs/offline.md).
+
 ## Commands
 
 Run inside `nix develop`. Run `just` to list recipes.
