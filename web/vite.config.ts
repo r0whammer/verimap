@@ -30,8 +30,14 @@ function lanPreview() {
   if (!isIPv4(host) || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)/.test(host)) {
     throw new Error('Set VERIMAP_LAN_IP to one private IPv4 address. See docs/demo-lan.md.');
   }
-  const dir = join(homedir(), '.config', 'verimap');
-  const port = 4173;
+  // Unset and empty both select the defaults.
+  const certDir = process.env['VERIMAP_CERT_DIR'] ?? '';
+  const dir = certDir === '' ? join(homedir(), '.config', 'verimap') : certDir;
+  const portText = process.env['VERIMAP_LAN_PORT'] ?? '';
+  const port = portText === '' ? 4173 : Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('VERIMAP_LAN_PORT must be a port number. See docs/demo-lan.md.');
+  }
   const authority = `${host}:${port}`;
   const guard: Plugin = {
     name: 'verimap-lan-origin',

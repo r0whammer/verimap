@@ -50,9 +50,12 @@ console errors or warnings.
 
 ### Known limitations
 
-- **No real devices tested.** Mobile coverage is Chromium's Pixel 7
-  emulation, which checks layout and touch wiring only. Firefox, WebKit,
-  Android, and iOS have not been run.
+- **No real-device matrix yet.** Mobile coverage is Chromium's Pixel 7
+  emulation, which checks layout and touch wiring only. The only physical
+  device run so far is the live-video check below (Pixel 7, GrapheneOS,
+  Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
+  for Android and iOS map, touch, rotation, safe-area, suspend and offline
+  behavior has not been run (#24).
 - The [offline demo](offline.md) has a manifest, local icons, a verified
   bundle cache and an operator-controlled reload. Desktop Chromium on WSL2
   exercised cold startup, an interrupted update and recovery after an
@@ -355,6 +358,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
+- `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS
+  to one explicit private IPv4 address: an argument, `VERIMAP_LAN_IP`, or
+  the sole detected private address (printed). It refuses wildcard, public
+  and uncovered addresses and an in-repository certificate directory, and
+  prints the phone URL and certificate-trust steps. `just demo-lan-cert`
+  makes a mkcert or self-signed certificate in `~/.config/verimap`.
+  `live` mode starts the pairing server (`scripts/live-server.mjs`). Checked
+  on loopback by `scripts/test-demo-lan.sh` (not in `just verify`; needs
+  OpenSSL and curl). Not yet run against a phone. The real-device
+  checklist is written but has not been run.
 - [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
   `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
   #31). Physical-device validation is pending. The recording uses a local
@@ -366,6 +379,22 @@ Phone-path tracking: #63. Simulated LiDAR
   devices. Verified by `web/scripts/test-live.mjs` (two Chromium pages) and
   manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
   local WebRTC in Vanadium ([troubleshooting](demo-lan.md)).
+- QR pairing (#80): `live.html` shows a QR code by default for
+  `<origin>/camera.html#code=<code>` (fragment, not query), with the link
+  and typed code visible below it. `camera.html` validates the
+  fragment, pre-fills the code, clears it from the address bar and waits for
+  a tap on Start streaming. While no phone has joined, the QR code updates
+  automatically at expiry.
+  The encoder is first-party (`web/public/live-qr.mjs`: byte mode, level M,
+  versions 1–10, penalty-based mask choice). `web/scripts/test-live-qr-unit.mjs`
+  checks it module-for-module against libqrencode 4.1.1 fixtures (versions
+  1, 4, 6, 8, 10) and round-trips through an independent test decoder
+  (`web/scripts/qr-decode.mjs`: format/version BCH, Reed–Solomon syndromes,
+  byte-mode parsing). `web/scripts/test-live-qr.mjs` decodes the rendered QR
+  code in headless Chromium, opens the phone page at that URL, taps Start
+  streaming and receives video over loopback; it also covers an invalid
+  fragment, cancellation and Pair again.
+  **Not yet tried with a real phone camera scanning a monitor.**
 - Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
   sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
   (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion
@@ -427,7 +456,10 @@ Phone-path tracking: #63. Simulated LiDAR
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
-- `just bench` records rendering and playback metrics. The gateway remains planned.
+- `just bench` records rendering and playback metrics.
+- [Native gateway](gateway.md) serves a single demo scene with a SQLite
+  journal, authenticated commands, HTTP snapshots and ordered WebSocket
+  events. Browser replicas, sensor input and durable checkpoints remain planned.
 
 ### Debug truth (#9)
 

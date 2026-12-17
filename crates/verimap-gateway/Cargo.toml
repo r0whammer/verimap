@@ -1,0 +1,27 @@
+[package]
+name = "verimap-gateway"
+description = "Native VeriMap authority: durable SQLite journal behind loopback HTTP and WebSocket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Native only: never a dependency of verimap-wasm, verimap-domain, or
+# verimap-kernel. docs/gateway.md justifies each dependency.
+[dependencies]
+verimap-domain.workspace = true
+verimap-protocol.workspace = true
+verimap-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+getrandom = "0.4.3"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"

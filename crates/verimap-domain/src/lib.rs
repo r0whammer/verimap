@@ -38,7 +38,8 @@ pub use adapter::{
 };
 pub use annotation::{Annotation, Placement};
 pub use authority::{
-    Authority, Command, CommandError, OPERATOR_NAMESPACE, TRACK_NAMESPACE, TrackTarget, replay,
+    Authority, Command, CommandError, OPERATOR_NAMESPACE, RestoreError, TRACK_NAMESPACE,
+    TrackTarget, replay,
 };
 pub use canonical::fnv1a64;
 pub use chunk::{CELL_COUNT, CHUNK_EDGE, Cell, ChunkId, SCENE_FRAME, SurfaceChunk};
