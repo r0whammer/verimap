@@ -221,6 +221,38 @@ impl core::fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// Why [`Authority::restore`] could not rebuild a journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreError {
+    /// The journal has more events than the configured limit.
+    JournalFull {
+        /// The limit, in events.
+        limit: usize,
+    },
+    /// The reducer refused a recorded event.
+    Rejected {
+        /// Sequence of the refused event, as recorded.
+        sequence: u64,
+        /// Why it was refused.
+        error: ApplyError,
+    },
+}
+
+impl core::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::JournalFull { limit } => {
+                write!(f, "the journal is longer than the limit ({limit} events)")
+            }
+            Self::Rejected { sequence, error } => {
+                write!(f, "recorded event {sequence} does not apply: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
 impl From<DomainError> for CommandError {
     fn from(e: DomainError) -> Self {
         Self::Invalid(e)
@@ -542,7 +574,41 @@ impl Authority {
             provenance,
             payload,
         };
-        let changes = self.store.apply(&event).map_err(CommandError::Rejected)?;
+        self.commit(event).map_err(CommandError::Rejected)
+    }
+
+    /// Rebuilds an authority from a recorded journal, such as a durable
+    /// gateway journal, by applying every event with the shared reducer.
+    ///
+    /// The events must be the complete journal of `epoch` from sequence 1,
+    /// in order. The result is the same authority (state, journal, and seek
+    /// checkpoints) that submitting the original commands produced.
+    pub fn restore(
+        site: SiteFrame,
+        epoch: u32,
+        journal_limit: usize,
+        events: impl IntoIterator<Item = CommittedEvent>,
+    ) -> Result<Self, RestoreError> {
+        let mut authority = Self::new(site, epoch, journal_limit);
+        for event in events {
+            if authority.journal.len() >= journal_limit {
+                return Err(RestoreError::JournalFull {
+                    limit: journal_limit,
+                });
+            }
+            let sequence = event.sequence;
+            authority
+                .commit(event)
+                .map_err(|error| RestoreError::Rejected { sequence, error })?;
+        }
+        Ok(authority)
+    }
+
+    /// Applies a sequenced event, then journals it and takes a seek
+    /// checkpoint when due. A refused event changes nothing.
+    fn commit(&mut self, event: CommittedEvent) -> Result<Changes, ApplyError> {
+        let changes = self.store.apply(&event)?;
+        let sequence = event.sequence;
         self.journal.push(event);
         if sequence.is_multiple_of(self.interval) {
             self.checkpoints.push(Checkpoint {
@@ -672,6 +738,53 @@ mod tests {
             SceneBounds::new((-1_000, 1_000), (-1_000, 1_000), (-1_000, 1_000)).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn restore_rebuilds_the_same_authority_or_refuses() {
+        let mut live = Authority::new(site(), 3, 600);
+        for to_tick in 1..=300 {
+            live.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        live.submit(Command::AddMarker {
+            label: "Gate".into(),
+            position: ScenePoint::new(10, 20, 0).unwrap(),
+            placement: Placement::GroundPlane,
+        })
+        .unwrap();
+        let events = live.journal().to_vec();
+        let mut restored = Authority::restore(site(), 3, 600, events.clone()).unwrap();
+        assert_eq!(restored.store(), live.store());
+        assert_eq!(restored.journal(), live.journal());
+        assert_eq!(restored.interval, live.interval);
+        assert_eq!(restored.checkpoints.len(), live.checkpoints.len());
+        // The restored authority keeps sequencing where the journal ended.
+        restored
+            .submit(Command::AdvanceClock { to_tick: 301 })
+            .unwrap();
+        assert_eq!(restored.store().last_sequence(), 302);
+
+        let full = Authority::restore(site(), 3, 300, events.clone()).unwrap_err();
+        assert_eq!(full, RestoreError::JournalFull { limit: 300 });
+        assert_eq!(
+            full.to_string(),
+            "the journal is longer than the limit (300 events)"
+        );
+        let gap = Authority::restore(site(), 3, 600, events.into_iter().skip(1)).unwrap_err();
+        assert_eq!(
+            gap,
+            RestoreError::Rejected {
+                sequence: 2,
+                error: ApplyError::SequenceGap {
+                    expected: 1,
+                    found: 2
+                }
+            }
+        );
+        assert_eq!(
+            gap.to_string(),
+            "recorded event 2 does not apply: expected event 1, got 2"
+        );
     }
 
     #[test]
