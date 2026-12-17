@@ -221,6 +221,28 @@ A refused GPS fix is a lost observation, not a lost committed event: the
 inbox sits before the authority, and every committed event stays in the
 journal. Committed events reach the viewer in order in each batch answer.
 
+### Depth slot
+
+Desktop depth frames ([live depth → map](live-depth-map.md)) do not enter the
+message queue. The worker offers each one to a keep-only-latest depth slot
+(`LiveIngest.offerDepth(frame)`, `LiveSession::offer_depth`). The frame is
+parsed when offered, so the slot holds at most one bounded frame (or its
+parse refusal). A newer frame replaces a waiting one, and the replaced frame
+is counted in `depth_superseded`; it committed nothing.
+
+`drain` processes the waiting frame only when no sensor message is queued,
+so depth never delays a sensor batch, and the frame is fitted against the
+newest admitted pose and orientation. Processing is the same as
+`push_depth`; the `depth` answer carries the same `inbox` object. The
+counters satisfy `depth_offered` = `depth_drained` + `depth_superseded` +
+(1 if `depth_pending`). Committed depth chunks stay in the journal and reach
+the viewer in the answer that committed them; a full journal still stops the
+session visibly (`journal_full`).
+
+A frame can wait in the slot while sensor messages keep arriving faster than
+one batch per task; it is then superseded by the next frame rather than fitted
+late.
+
 ## Checks
 
 - `cargo test -p verimap-protocol --lib live` — parser unit and property
@@ -241,9 +263,9 @@ journal. Committed events reach the viewer in order in each batch answer.
 
 ## Desktop map
 
-Run `just build` to prepare the local Cesium and WASM assets. Start
-`node scripts/live-server.mjs "$VERIMAP_LAN_IP" 4173 "$HOME/.config/verimap"`
-with the [LAN certificate](demo-lan.md). Open `/live.html` on the host and
+Run `just demo-lan <LAN-IP> live`, which builds the local Cesium and WASM
+assets and starts `scripts/live-server.mjs` with the
+[LAN certificate](demo-lan.md). Open `/live.html` on the host and
 pair `/camera.html` on the phone. The **Map frame** selector chooses
 **Indoor (local, no GPS)** (default) or **Outdoor (GPS)**, and the choice is
 remembered in `localStorage`. Indoors the map starts at the phone, shows
@@ -286,6 +308,18 @@ heading and teardown. It also stalls a map worker by holding its WASM
 download, floods 5000 messages (one fix per 100), and checks the visible
 drop and shed counts and that all 41 fixes that reached the inbox are
 drawn.
+
+## Depth frames
+
+The live map worker offers desktop depth frames to the
+[depth slot](#depth-slot) (`LiveIngest.offerDepth`). The viewer posts each
+frame at once unless two are still on their way to a stalled worker
+(`DEPTH_TRANSIT_LIMIT`); it then holds only the newest frame and counts the
+ones it replaces as `depth frames superseded (map worker stalled)`. The ingest
+line also shows the core's `depth frames superseded` count and `depth frame
+waiting` while the slot is full. `LiveIngest.pushDepth(frameJson)` still
+processes one frame directly and returns a `depth` event. See
+[live depth → map](live-depth-map.md).
 
 ## Contract questions
 

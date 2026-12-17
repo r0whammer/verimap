@@ -20,6 +20,8 @@ const quiet = {
   refused: '0',
   oversized: '0',
   backlog_us: '0',
+  depth_superseded: '0',
+  depth_pending: false,
 };
 assert.equal(ingestSummary(undefined), 'no drops · no map update yet');
 assert.equal(ingestSummary(quiet, { ageMs: 200 }), 'Queue 0/1024 (peak 3) · no drops · map fresh');
@@ -35,12 +37,15 @@ assert.equal(
       refused: '4',
       oversized: '5',
       backlog_us: '2500000',
+      depth_superseded: '6',
+      depth_pending: true,
     },
-    { transit: 7, dropped: 3, ageMs: 4400 },
+    { transit: 7, dropped: 3, depthStalled: 2, ageMs: 4400 },
   ),
   'Queue 1024/1024 (peak 1024) · 18446744073709551615 motion shed, 2 orientations coalesced, ' +
-    '1 invalid shed, 4 refused (queue full), 5 oversized, 3 dropped (map worker stalled) · ' +
-    'behind 2.5 s (phone clock) · 7 in transit · last map update 4 s ago',
+    '1 invalid shed, 4 refused (queue full), 5 oversized, 6 depth frames superseded, ' +
+    '3 dropped (map worker stalled), 2 depth frames superseded (map worker stalled) · ' +
+    'behind 2.5 s (phone clock) · depth frame waiting · 7 in transit · last map update 4 s ago',
 );
 const fixture = readFileSync(
   new URL('../../fixtures/live-sensors-v1/valid.jsonl', import.meta.url),

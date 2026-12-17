@@ -5,14 +5,17 @@ import init, { LiveIngest } from './verimap_core.js';
 // without one; messages are processed in order once it has loaded.
 //
 // Messages: { type: 'init', mode: 'local' | 'gps' } first, then
-// { type: 'messages', messages: [...] }. Every message is offered to the Rust
-// session's bounded inbox as soon as it arrives (docs/live-ingest.md#bounded-inbox),
-// and at most one batch is drained per task, so a slow drain backs messages
-// up in Rust, where they are shed by meaning and counted, not in this worker.
-// Each answer carries `acked`: messages taken off the transport so far.
+// { type: 'messages', messages: [...] } and { type: 'depth', frame }. Every
+// message is offered to the Rust session's bounded inbox as soon as it
+// arrives (docs/live-ingest.md#bounded-inbox), and each depth frame to its
+// keep-only-latest depth slot. At most one batch, or else one depth frame, is
+// drained per task, so a slow drain backs input up in Rust, where it is shed
+// by meaning and counted, not in this worker. Each answer carries `acked` and
+// `depthAcked`: messages and depth frames taken off the transport so far.
 const ready = init();
 let ingest;
 let acked = 0;
+let depthAcked = 0;
 let scheduled = false;
 let queue = Promise.resolve();
 
@@ -25,8 +28,9 @@ function drain() {
   try {
     const answer = JSON.parse(ingest.drain());
     answer.acked = acked;
+    answer.depthAcked = depthAcked;
     globalThis.postMessage(answer);
-    if (ingest.queued() > 0) schedule();
+    if (ingest.hasPending()) schedule();
   } catch {
     fail();
   }
@@ -48,9 +52,14 @@ globalThis.onmessage = ({ data }) => {
         globalThis.postMessage({ type: 'ready', mode });
         return;
       }
-      const messages = Array.isArray(data?.messages) ? data.messages : [];
-      ingest.offer(messages);
-      acked += messages.length;
+      if (data?.type === 'depth') {
+        ingest.offerDepth(String(data.frame));
+        depthAcked += 1;
+      } else {
+        const messages = Array.isArray(data?.messages) ? data.messages : [];
+        ingest.offer(messages);
+        acked += messages.length;
+      }
       schedule();
     })
     .catch(fail);

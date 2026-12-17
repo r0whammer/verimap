@@ -10,7 +10,7 @@ globalThis.onmessage = async ({ data }) => {
       globalThis.postMessage({ provider: processor.provider, name: processor.name });
     } else {
       const result = await processor.process(data.frame);
-      globalThis.postMessage(result, [result.preview.data.buffer]);
+      globalThis.postMessage(result, [result.preview.data.buffer, result.grid.values.buffer]);
     }
   } catch (error) {
     globalThis.postMessage({ error: String(error?.message ?? error) });

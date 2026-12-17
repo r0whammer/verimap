@@ -16,6 +16,13 @@
 //!    screen messages are never removed.
 //!
 //! Each case has its own counter, so nothing leaves the inbox uncounted.
+//!
+//! Desktop depth frames have a separate keep-only-latest slot. A newer frame
+//! replaces a waiting one and the replaced frame is counted as superseded;
+//! it committed nothing. A frame is processed only once no sensor message is
+//! queued, so depth never delays a sensor batch and is fitted against the
+//! newest admitted pose and orientation. Committed events are never shed:
+//! only raw input waits or is replaced here.
 
 use std::collections::VecDeque;
 
@@ -24,6 +31,7 @@ use verimap_protocol::live::{
     LIVE_MAX_MESSAGE_BYTES, LiveInboxDto, LiveIngestEventDto, LiveMessage, LiveSample,
     parse_live_message,
 };
+use verimap_protocol::live_depth::{LiveDepthFrame, LiveDepthParseError, parse_live_depth};
 
 use super::{LiveSession, MAX_BATCH};
 
@@ -61,6 +69,12 @@ pub(super) struct Inbox {
     oversized: u64,
     /// Newest `t_us` of any sample offered.
     newest_us: Option<u64>,
+    /// The latest depth frame not yet processed, parsed (and so bounded)
+    /// when offered.
+    depth: Option<Result<LiveDepthFrame, LiveDepthParseError>>,
+    depth_offered: u64,
+    depth_drained: u64,
+    depth_superseded: u64,
 }
 
 fn classify(text: &str) -> (Class, Option<u64>) {
@@ -168,7 +182,24 @@ impl Inbox {
             refused: U64String(self.refused),
             oversized: U64String(self.oversized),
             backlog_us: U64String(backlog),
+            depth_offered: U64String(self.depth_offered),
+            depth_drained: U64String(self.depth_drained),
+            depth_superseded: U64String(self.depth_superseded),
+            depth_pending: self.depth.is_some(),
         }
+    }
+
+    fn offer_depth(&mut self, text: &str) {
+        self.depth_offered += 1;
+        let replaced = self.depth.replace(parse_live_depth(text));
+        self.depth_superseded += u64::from(replaced.is_some());
+    }
+
+    /// The waiting depth frame, once no sensor message is queued.
+    fn take_depth(&mut self) -> Option<Result<LiveDepthFrame, LiveDepthParseError>> {
+        let frame = self.depth.take_if(|_| self.queue.is_empty())?;
+        self.depth_drained += 1;
+        Some(frame)
     }
 }
 
@@ -186,14 +217,34 @@ impl LiveSession {
         self.inbox.queue.len()
     }
 
+    /// Offers one desktop depth frame (`LiveDepthFrameDto` JSON) to the
+    /// keep-only-latest depth slot. It is parsed now, so the slot holds at
+    /// most one bounded frame; a frame already waiting is superseded.
+    pub fn offer_depth(&mut self, text: &str) {
+        self.inbox.offer_depth(text);
+    }
+
+    /// Whether [`LiveSession::drain`] has anything to process: queued
+    /// messages or a waiting depth frame.
+    pub fn has_pending(&self) -> bool {
+        !self.inbox.queue.is_empty() || self.inbox.depth.is_some()
+    }
+
     /// The inbox counters and backlog now.
     pub fn inbox(&self) -> LiveInboxDto {
         self.inbox.dto()
     }
 
     /// Processes up to [`MAX_BATCH`] queued messages in arrival order, as
-    /// [`LiveSession::push_batch`] does, and attaches the inbox state.
+    /// [`LiveSession::push_batch`] does, and attaches the inbox state. Once
+    /// no message is queued, processes the waiting depth frame instead, as
+    /// [`LiveSession::push_depth`] does.
     pub fn drain(&mut self) -> LiveIngestEventDto {
+        if let Some(frame) = self.inbox.take_depth() {
+            let mut result = self.depth_result(frame);
+            result.inbox = Some(self.inbox.dto());
+            return LiveIngestEventDto::Depth(Box::new(result));
+        }
         let texts = self.inbox.take_batch();
         let mut batch = self.process(&texts);
         batch.inbox = Some(self.inbox.dto());
@@ -263,6 +314,7 @@ mod tests {
         }
         assert!(live.offer(&gps(300)));
         assert_eq!(live.queued(), 302);
+        assert!(live.has_pending());
         let LiveIngestEventDto::Batch(first) = live.drain() else {
             panic!("batch expected");
         };
@@ -285,6 +337,7 @@ mod tests {
             panic!("batch expected");
         };
         assert_eq!(empty.processed, 0);
+        assert!(!live.has_pending());
         let LiveIngestEventDto::Batch(direct) = live.push_batch(&[gps(301)]) else {
             panic!("batch expected");
         };

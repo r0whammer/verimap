@@ -4,6 +4,10 @@
   "description": "Root type for `schemas/live-sensors-v1.schema.json`.",
   "type": "object",
   "properties": {
+    "depth_frame": {
+      "description": "One pooled relative depth frame (desktop → core).",
+      "$ref": "#/$defs/LiveDepthFrameDto"
+    },
     "event": {
       "description": "One live ingest answer (core → worker).",
       "$ref": "#/$defs/LiveIngestEventDto"
@@ -15,7 +19,8 @@
   },
   "required": [
     "message",
-    "event"
+    "event",
+    "depth_frame"
   ],
   "x-verimap-live-contract-version": 1,
   "$defs": {
@@ -119,12 +124,96 @@
         }
       ]
     },
+    "LiveCellDto": {
+      "description": "One observed cell of a changed chunk.",
+      "type": "object",
+      "properties": {
+        "height_mm": {
+          "description": "Surface height, scene millimetres (relative to the anchor height).",
+          "type": "integer",
+          "format": "int32"
+        },
+        "index": {
+          "description": "Row-major index, `north × 32 + east`.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "occupancy_bp": {
+          "description": "Occupancy, basis points; 0 is observed empty.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "height_mm",
+        "occupancy_bp"
+      ]
+    },
+    "LiveChunkDto": {
+      "description": "A chunk changed by a depth frame, with all of its known cells.",
+      "type": "object",
+      "properties": {
+        "cells": {
+          "description": "Known cells (unknown cells are omitted).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LiveCellDto"
+          }
+        },
+        "ix": {
+          "description": "Chunk column.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "iy": {
+          "description": "Chunk row.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "origin_x_mm": {
+          "description": "West edge, scene millimetres.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "origin_y_mm": {
+          "description": "South edge, scene millimetres.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ix",
+        "iy",
+        "origin_x_mm",
+        "origin_y_mm",
+        "cells"
+      ]
+    },
     "LiveCountsDto": {
       "description": "Counters since the live session started. Every processed message\n(accepted, duplicate or rejected) is counted once in `received`.",
       "type": "object",
       "properties": {
         "accepted": {
           "description": "Valid, new messages (including late ones).",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_accepted": {
+          "description": "Depth frames that passed the scale fit and reached the map.",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_frames": {
+          "description": "Desktop depth frames submitted.",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_rejected": {
+          "description": "Depth frames refused (invalid, no pose or orientation, failed fit).",
           "$ref": "#/$defs/U64String"
         },
         "duplicates": {
@@ -185,7 +274,251 @@
         "screen",
         "poses",
         "unresolved",
-        "pose_rejected"
+        "pose_rejected",
+        "depth_frames",
+        "depth_accepted",
+        "depth_rejected"
+      ]
+    },
+    "LiveDepthFitDto": {
+      "description": "The ground-plane scale fit: `inverse_depth ≈ scale / Z + shift`.",
+      "type": "object",
+      "properties": {
+        "camera_height_m": {
+          "description": "Camera height used, metres.",
+          "type": "number",
+          "format": "double"
+        },
+        "fov_assumed": {
+          "description": "Whether the field of view was assumed rather than calibrated.",
+          "type": "boolean"
+        },
+        "ground_rays": {
+          "description": "Rays that hit the ground plane within range.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "inliers": {
+          "description": "Rays kept by the trimmed fit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "relative_rms": {
+          "description": "RMS divided by the kept rays' inverse-depth spread; at most 0.15.",
+          "type": "number",
+          "format": "double"
+        },
+        "rms": {
+          "description": "Root-mean-square residual of the kept rays, relative units.",
+          "type": "number",
+          "format": "double"
+        },
+        "scale": {
+          "description": "Scale `s` (relative units × metres).",
+          "type": "number",
+          "format": "double"
+        },
+        "shift": {
+          "description": "Shift `t` (relative units).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scale",
+        "shift",
+        "ground_rays",
+        "inliers",
+        "rms",
+        "relative_rms",
+        "camera_height_m",
+        "fov_assumed"
+      ]
+    },
+    "LiveDepthFrameDto": {
+      "description": "One pooled relative depth frame (desktop → core).",
+      "type": "object",
+      "properties": {
+        "camera_height_m": {
+          "description": "Declared camera height above the ground plane, metres (0.3–3).",
+          "type": "number",
+          "format": "double"
+        },
+        "cx": {
+          "description": "Principal point x, grid pixels from the left edge.",
+          "type": "number",
+          "format": "double"
+        },
+        "cy": {
+          "description": "Principal point y, grid pixels from the top edge.",
+          "type": "number",
+          "format": "double"
+        },
+        "fov_assumed": {
+          "description": "True when the field of view was not calibrated and a default was used.",
+          "type": "boolean"
+        },
+        "frame": {
+          "description": "Desktop depth frame counter, for provenance.",
+          "$ref": "#/$defs/U64String"
+        },
+        "fx": {
+          "description": "Focal length along x, grid pixels.",
+          "type": "number",
+          "format": "double"
+        },
+        "fy": {
+          "description": "Focal length along y, grid pixels.",
+          "type": "number",
+          "format": "double"
+        },
+        "height": {
+          "description": "Grid height, pixels (8–64).",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 8
+        },
+        "inverse_depth": {
+          "description": "Row-major relative inverse depth, `width × height` values; larger is\nnearer. Not metres.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "t_uncertainty_us": {
+          "description": "Uncertainty of that estimate, microseconds (at most 1 s).",
+          "$ref": "#/$defs/U64String"
+        },
+        "t_us": {
+          "description": "Estimated `phone-perf` microseconds of the exposure.",
+          "$ref": "#/$defs/U64String"
+        },
+        "v": {
+          "description": "Contract major version; must be 1.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 1,
+          "minimum": 1
+        },
+        "width": {
+          "description": "Grid width, pixels (8–64).",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 8
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "frame",
+        "t_us",
+        "t_uncertainty_us",
+        "width",
+        "height",
+        "fx",
+        "fy",
+        "cx",
+        "cy",
+        "fov_assumed",
+        "camera_height_m",
+        "inverse_depth"
+      ]
+    },
+    "LiveDepthRejectCode": {
+      "description": "Why a depth frame was refused or produced no map change.",
+      "oneOf": [
+        {
+          "description": "Frame over the byte limit.",
+          "type": "string",
+          "const": "too_large"
+        },
+        {
+          "description": "Not a well-formed depth frame.",
+          "type": "string",
+          "const": "malformed"
+        },
+        {
+          "description": "Contract major version other than 1.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "A value outside its documented range.",
+          "type": "string",
+          "const": "out_of_range"
+        },
+        {
+          "description": "No sensor hello yet, so there is no scene clock.",
+          "type": "string",
+          "const": "no_hello"
+        },
+        {
+          "description": "`t_us` earlier than the hello's.",
+          "type": "string",
+          "const": "before_hello"
+        },
+        {
+          "description": "No admitted pose (GPS mode before a good fix), or the newest GPS\npose is more than 2 s from the frame.",
+          "type": "string",
+          "const": "no_pose"
+        },
+        {
+          "description": "No orientation within 250 ms of the frame.",
+          "type": "string",
+          "const": "no_orientation"
+        },
+        {
+          "description": "GPS mode needs an absolute (compass) orientation.",
+          "type": "string",
+          "const": "relative_orientation"
+        },
+        {
+          "description": "Too few rays look down at the ground plane within range.",
+          "type": "string",
+          "const": "few_ground_rays"
+        },
+        {
+          "description": "The ground-plane scale fit failed its checks.",
+          "type": "string",
+          "const": "fit_failed"
+        },
+        {
+          "description": "The session has stopped (journal full or refused clock).",
+          "type": "string",
+          "const": "stopped"
+        },
+        {
+          "description": "The scene refused a chunk.",
+          "type": "string",
+          "const": "scene_refused"
+        }
+      ]
+    },
+    "LiveDepthRejectDto": {
+      "description": "A refused depth frame.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Why.",
+          "$ref": "#/$defs/LiveDepthRejectCode"
+        },
+        "field": {
+          "description": "Offending field, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
       ]
     },
     "LiveInboxDto": {
@@ -204,6 +537,22 @@
         },
         "coalesced_orientation": {
           "description": "Orientations dropped because a newer queued orientation superseded\nthem.",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_drained": {
+          "description": "Depth frames taken from the slot and processed.",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_offered": {
+          "description": "Desktop depth frames offered to the keep-only-latest depth slot.",
+          "$ref": "#/$defs/U64String"
+        },
+        "depth_pending": {
+          "description": "Whether a depth frame is waiting in the slot. It waits while sensor\nmessages are queued, so depth never delays a sensor batch.",
+          "type": "boolean"
+        },
+        "depth_superseded": {
+          "description": "Depth frames replaced in the slot by a newer frame before they were\nprocessed. A superseded frame committed nothing.",
           "$ref": "#/$defs/U64String"
         },
         "drained": {
@@ -255,7 +604,11 @@
         "shed_invalid",
         "refused",
         "oversized",
-        "backlog_us"
+        "backlog_us",
+        "depth_offered",
+        "depth_drained",
+        "depth_superseded",
+        "depth_pending"
       ]
     },
     "LiveIngestEventDto": {
@@ -397,6 +750,109 @@
             "rejects",
             "poses",
             "pose_rejects",
+            "events",
+            "status"
+          ]
+        },
+        {
+          "description": "A desktop depth frame was processed (possibly refused).",
+          "type": "object",
+          "properties": {
+            "cells": {
+              "description": "Cells written by this frame.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "chunks": {
+              "description": "Chunks this frame changed.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LiveChunkDto"
+              }
+            },
+            "events": {
+              "description": "Committed scene events.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "fit": {
+              "description": "The scale fit, when one was attempted and passed.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveDepthFitDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "frame": {
+              "description": "Desktop frame counter, when the frame parsed.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/U64String"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "inbox": {
+              "description": "Inbox state after the frame; present only when the frame was drained\nfrom the session's depth slot.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveInboxDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "points": {
+              "description": "Back-projected points within range and the site.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "reject": {
+              "description": "Why it was refused, if it was.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveDepthRejectDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "description": "State after the frame.",
+              "$ref": "#/$defs/LiveStatusDto"
+            },
+            "stopped": {
+              "description": "Why the session stopped, if it did.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveRejectCode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "depth"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "points",
+            "cells",
+            "chunks",
             "events",
             "status"
           ]

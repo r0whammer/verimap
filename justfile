@@ -101,9 +101,16 @@ dev: web-install wasm
 build: web-install wasm
     cd web && pnpm run build
 
-# Trusted HTTPS preview on one private address (see docs/demo-lan.md)
-demo-lan: build
-    cd web && VERIMAP_LAN_PREVIEW=1 pnpm run preview
+# HTTPS on one private address for phones (docs/demo-lan.md). host: an IPv4
+# address, else $VERIMAP_LAN_IP, else the only private address (printed).
+# mode: app (built map, /pixel.html) or live (/live.html + /camera.html).
+demo-lan host="" mode="app": build
+    scripts/demo-lan.sh "{{ host }}" "{{ mode }}"
+
+# Create the demo-lan certificate for host outside the repository
+# (~/.config/verimap): mkcert if installed, else self-signed with openssl
+demo-lan-cert host:
+    scripts/demo-lan.sh --cert "{{ host }}"
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build
 e2e: build

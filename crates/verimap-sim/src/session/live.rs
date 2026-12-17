@@ -33,6 +33,11 @@ use verimap_protocol::scene::PointMmDto;
 
 use crate::SCENE_CLOCK_DOMAIN;
 
+mod depth;
+pub use depth::{
+    DEPTH_MAX_RANGE_M, DEPTH_MIN_RANGE_M, DEPTH_POSE_MAX_AGE_US, DEPTH_SOURCE, ELEVATED_M,
+    MAX_RELATIVE_RMS, MIN_GROUND_RAYS,
+};
 mod inbox;
 
 pub use inbox::INBOX_CAPACITY;
@@ -167,6 +172,9 @@ struct Counts {
     poses: u64,
     unresolved: u64,
     pose_rejected: u64,
+    depth_frames: u64,
+    depth_accepted: u64,
+    depth_rejected: u64,
 }
 
 /// Why processing stopped inside a batch.
@@ -732,6 +740,9 @@ impl LiveSession {
                 poses: n(c.poses),
                 unresolved: n(c.unresolved),
                 pose_rejected: n(c.pose_rejected),
+                depth_frames: n(c.depth_frames),
+                depth_accepted: n(c.depth_accepted),
+                depth_rejected: n(c.depth_rejected),
             },
         }
     }

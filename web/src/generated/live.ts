@@ -2,6 +2,13 @@
 // Do not edit; run `just gen`. Types only: incoming data is validated in Rust.
 
 /**
+ * A u64 as a canonical decimal string (no sign or leading zeros). Never convert it to a JavaScript Number unless it is known to be below 2^53.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "U64String".
+ */
+export type U64String = string;
+/**
  * A live ingest answer.
  *
  * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
@@ -71,6 +78,47 @@ export type LiveIngestEventDto =
       type: 'batch';
     }
   | {
+      /**
+       * Cells written by this frame.
+       */
+      cells: number;
+      /**
+       * Chunks this frame changed.
+       */
+      chunks: LiveChunkDto[];
+      /**
+       * Committed scene events.
+       */
+      events: number;
+      /**
+       * The scale fit, when one was attempted and passed.
+       */
+      fit?: LiveDepthFitDto | null;
+      /**
+       * Desktop frame counter, when the frame parsed.
+       */
+      frame?: U64String | null;
+      /**
+       * Inbox state after the frame; present only when the frame was drained
+       * from the session's depth slot.
+       */
+      inbox?: LiveInboxDto | null;
+      /**
+       * Back-projected points within range and the site.
+       */
+      points: number;
+      /**
+       * Why it was refused, if it was.
+       */
+      reject?: LiveDepthRejectDto | null;
+      status: LiveStatusDto;
+      /**
+       * Why the session stopped, if it did.
+       */
+      stopped?: LiveRejectCode | null;
+      type: 'depth';
+    }
+  | {
       code: LiveBatchErrorCode;
       /**
        * Human-readable detail.
@@ -78,13 +126,6 @@ export type LiveIngestEventDto =
       message: string;
       type: 'error';
     };
-/**
- * A u64 as a canonical decimal string (no sign or leading zeros). Never convert it to a JavaScript Number unless it is known to be below 2^53.
- *
- * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
- * via the `definition` "U64String".
- */
-export type U64String = string;
 /**
  * How the live session's anchor was chosen.
  *
@@ -132,6 +173,26 @@ export type LivePoseSourceDto = 'gps' | 'assumed_origin';
  * via the `definition` "LivePhaseDto".
  */
 export type LivePhaseDto = 'awaiting_hello' | 'awaiting_anchor' | 'anchored';
+/**
+ * Why a depth frame was refused or produced no map change.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveDepthRejectCode".
+ */
+export type LiveDepthRejectCode =
+  | 'too_large'
+  | 'malformed'
+  | 'unsupported_version'
+  | 'out_of_range'
+  | 'no_hello'
+  | 'before_hello'
+  | 'no_pose'
+  | 'no_orientation'
+  | 'relative_orientation'
+  | 'few_ground_rays'
+  | 'fit_failed'
+  | 'stopped'
+  | 'scene_refused';
 /**
  * Why a whole batch was refused.
  *
@@ -279,8 +340,61 @@ export type LiveMessageDto =
  * Root type for `schemas/live-sensors-v1.schema.json`.
  */
 export interface LiveSensorsSchema {
+  depth_frame: LiveDepthFrameDto;
   event: LiveIngestEventDto;
   message: LiveMessageDto;
+}
+/**
+ * One pooled relative depth frame (desktop → core).
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveDepthFrameDto".
+ */
+export interface LiveDepthFrameDto {
+  /**
+   * Declared camera height above the ground plane, metres (0.3–3).
+   */
+  camera_height_m: number;
+  /**
+   * Principal point x, grid pixels from the left edge.
+   */
+  cx: number;
+  /**
+   * Principal point y, grid pixels from the top edge.
+   */
+  cy: number;
+  /**
+   * True when the field of view was not calibrated and a default was used.
+   */
+  fov_assumed: boolean;
+  frame: U64String;
+  /**
+   * Focal length along x, grid pixels.
+   */
+  fx: number;
+  /**
+   * Focal length along y, grid pixels.
+   */
+  fy: number;
+  /**
+   * Grid height, pixels (8–64).
+   */
+  height: number;
+  /**
+   * Row-major relative inverse depth, `width × height` values; larger is
+   * nearer. Not metres.
+   */
+  inverse_depth: number[];
+  t_uncertainty_us: U64String;
+  t_us: U64String;
+  /**
+   * Contract major version; must be 1.
+   */
+  v: number;
+  /**
+   * Grid width, pixels (8–64).
+   */
+  width: number;
 }
 /**
  * The immutable WGS84 anchor of the live scene frame.
@@ -335,6 +449,14 @@ export interface LiveInboxDto {
    */
   capacity: number;
   coalesced_orientation: U64String;
+  depth_drained: U64String;
+  depth_offered: U64String;
+  /**
+   * Whether a depth frame is waiting in the slot. It waits while sensor
+   * messages are queued, so depth never delays a sensor batch.
+   */
+  depth_pending: boolean;
+  depth_superseded: U64String;
   drained: U64String;
   offered: U64String;
   oversized: U64String;
@@ -505,6 +627,9 @@ export interface LiveStatusDto {
  */
 export interface LiveCountsDto {
   accepted: U64String;
+  depth_accepted: U64String;
+  depth_frames: U64String;
+  depth_rejected: U64String;
   duplicates: U64String;
   gps: U64String;
   late: U64String;
@@ -516,6 +641,107 @@ export interface LiveCountsDto {
   rejected: U64String;
   screen: U64String;
   unresolved: U64String;
+}
+/**
+ * A chunk changed by a depth frame, with all of its known cells.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveChunkDto".
+ */
+export interface LiveChunkDto {
+  /**
+   * Known cells (unknown cells are omitted).
+   */
+  cells: LiveCellDto[];
+  /**
+   * Chunk column.
+   */
+  ix: number;
+  /**
+   * Chunk row.
+   */
+  iy: number;
+  /**
+   * West edge, scene millimetres.
+   */
+  origin_x_mm: number;
+  /**
+   * South edge, scene millimetres.
+   */
+  origin_y_mm: number;
+}
+/**
+ * One observed cell of a changed chunk.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveCellDto".
+ */
+export interface LiveCellDto {
+  /**
+   * Surface height, scene millimetres (relative to the anchor height).
+   */
+  height_mm: number;
+  /**
+   * Row-major index, `north × 32 + east`.
+   */
+  index: number;
+  /**
+   * Occupancy, basis points; 0 is observed empty.
+   */
+  occupancy_bp: number;
+}
+/**
+ * The ground-plane scale fit: `inverse_depth ≈ scale / Z + shift`.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveDepthFitDto".
+ */
+export interface LiveDepthFitDto {
+  /**
+   * Camera height used, metres.
+   */
+  camera_height_m: number;
+  /**
+   * Whether the field of view was assumed rather than calibrated.
+   */
+  fov_assumed: boolean;
+  /**
+   * Rays that hit the ground plane within range.
+   */
+  ground_rays: number;
+  /**
+   * Rays kept by the trimmed fit.
+   */
+  inliers: number;
+  /**
+   * RMS divided by the kept rays' inverse-depth spread; at most 0.15.
+   */
+  relative_rms: number;
+  /**
+   * Root-mean-square residual of the kept rays, relative units.
+   */
+  rms: number;
+  /**
+   * Scale `s` (relative units × metres).
+   */
+  scale: number;
+  /**
+   * Shift `t` (relative units).
+   */
+  shift: number;
+}
+/**
+ * A refused depth frame.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveDepthRejectDto".
+ */
+export interface LiveDepthRejectDto {
+  code: LiveDepthRejectCode;
+  /**
+   * Offending field, when known.
+   */
+  field?: string | null;
 }
 
 /** Live sensor contract major version these types were generated from. */
