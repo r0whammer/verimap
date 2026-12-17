@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.9**.
+The messages between the UI thread and the core worker. Version **0.10**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,7 +23,8 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-The `recovering` event introduced in 0.4 remains part of the 0.9 bridge.
+The `recovering` event introduced in 0.4 remains part of the 0.10 bridge.
+The `gateway` event (0.10, below) is the second unsolicited event.
 
 After the handshake, an `error` with code `internal` stops the writer. The
 UI sets Failed, terminates the worker, and stays there until reload.
@@ -77,7 +78,7 @@ select about one in four envelopes independently of sensor randomness.
 including withheld and dropped reports. Ingest outcomes count deliveries
 that reach normalization. The simulator adapter health remains independent.
 
-## Messages (0.9)
+## Messages (0.10)
 
 `open_capture` carries a phone-v1 JSON string in `capture` through the
 bulk WASM entry point (4 MiB maximum). On success the scene is replaced
@@ -109,6 +110,9 @@ Requests (UI → core):
 | `export_session` | none | demo | Download the full live journal, including events beyond the review cursor. |
 | `import_session` | `archive`, `observations` | demo | Stage and validate a session, then replace the live view and leave review. |
 | `state_hash` | — | either | Canonical state hash of the current view. |
+| `connect_gateway` | `token?` (1–128 printable ASCII) | not following | Follow the same-origin gateway as a replica (0.10, below). Without a token the view is read-only. |
+| `leave_gateway` | none | following | Stop following and show the local demo session again. This is the explicit way to start an independent local session. |
+| `dismiss_pending` | `id` | following | Remove a refused or unconfirmed pending edit from the list. |
 
 Events (core → UI):
 
@@ -122,6 +126,52 @@ Events (core → UI):
 | `entity_detail` | `detail` | `inspect_entity`. |
 | `state_hash` | `tick`, `sequence`, `hash` | `state_hash`. |
 | `error` | `code`, `message` | Any request that was refused. No state changed. |
+| `pending` | `pending` | An edit sent to the gateway while following it (0.10). |
+| `gateway` | `status`, `pending`, `update?` | Nothing; pushed while following a gateway (0.10). |
+
+### Following a gateway (0.10)
+
+`connect_gateway` puts the worker into connected mode. The worker hosts
+the Rust replica (`verimap_domain::Replica` with
+`verimap_protocol::replica::ReplicaClient`, docs/gateway.md) and performs
+its actions with `fetch` and a `WebSocket` on the page's own origin
+(`/v1/checkpoint`, `/v1/events`, `/v1/stream`, `/v1/commands`). The
+gateway sends no CORS headers, so it must be served from the same origin,
+for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or a TLS
+reverse proxy. Rust decides what to fetch and when to retry. TypeScript
+only moves bytes and reports a monotonic time (`Core.gateway_input`,
+`Core.gateway_tick`, `Core.gateway_outbox`).
+
+Browsers cannot read the HTTP refusal of a WebSocket upgrade. A stream
+that closes before it ever opened is therefore probed with
+`GET /v1/events?after=N&limit=1`: a 409 is treated as a refused stream,
+a head more than 10,000 events ahead takes a newer checkpoint, and
+anything else is an ordinary disconnect with backoff.
+
+While following, the view is the replica's store. A `gateway` event
+carries the status, the pending edits and, when the replica changed, a
+scene update (`replace: true` after a checkpoint). `timeline.connected`
+is true and playback, review, simulation, import and export are refused
+with `wrong_mode`. `inspect_entity` and `state_hash` read the replica.
+
+`status.current` is true only when the stream is open, nothing is
+missing, buffered or behind the known head, and the checkpoint belongs to
+the same site. The UI shows green only then. A gap, a resync, a refused
+stream, a wrong site or a disconnect is shown as not current.
+
+Operator edits (`add_marker`, `edit_marker`, `put_path`,
+`put_correction`, `delete_annotation`, `undo_annotation`) are validated in
+Rust and sent to `POST /v1/commands` with the session token. They are not
+applied locally. The answer is a `pending` event in state `sending`. It
+moves to `accepted` (with the committed sequence) when the gateway
+replies, and leaves the list once the replica has applied that sequence.
+A refusal or a lost answer becomes `refused` or `unknown` and stays
+until dismissed. A lost answer is not retried, because creation has no
+idempotency key. At most 16 edits can be pending. Edits are refused with
+`wrong_mode` without a token, while the stream is not open, or for any
+other request. A disconnected viewer can still inspect the cached scene
+but never becomes a second writer: `leave_gateway` is the only way back
+to a local session.
 
 Error codes: `request_too_large`, `malformed_request`, `invalid_field`,
 `handshake_required`, `not_found`, `deleted`, `precondition_failed`,
@@ -256,7 +306,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.9**. The
+core are built from the same constant. This build speaks **0.10**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

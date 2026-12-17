@@ -1,6 +1,7 @@
 import { sceneTime } from '../format.ts';
-import type { TimelineDto, U64String } from '../generated/protocol.ts';
+import type { GatewayStatusDto, TimelineDto, U64String } from '../generated/protocol.ts';
 import { SPEEDS, type Speed } from '../session/useSession.ts';
+import { GATEWAY_STATE_LABEL } from './labels.ts';
 
 export interface TimelineProps {
   timeline: TimelineDto | null;
@@ -16,6 +17,8 @@ export interface TimelineProps {
   onCloseCapture: () => void;
   /** The core is not accepting commands (starting, recovering, or failed). */
   frozen?: boolean;
+  /** The gateway link, while the view follows one. */
+  gateway?: GatewayStatusDto | null;
 }
 
 /** A tick as a slider position, or null beyond what a slider can hold. */
@@ -39,8 +42,11 @@ export function Timeline({
   onLive,
   onCloseCapture,
   frozen = false,
+  gateway = null,
 }: TimelineProps) {
-  const disabled = timeline === null || frozen;
+  // A gateway replica has no local timeline: it shows the gateway's scene.
+  const connected = timeline?.connected === true;
+  const disabled = timeline === null || frozen || connected;
   const reviewing = timeline?.mode === 'review';
   // A recorded capture is always a read-only journal prefix; its end stands in for live.
   const capture = timeline?.capture != null;
@@ -84,12 +90,23 @@ export function Timeline({
             ))}
           </select>
         </label>
-        <span
-          className={`mode-badge mode-${capture ? 'capture' : (timeline?.mode ?? 'live')}`}
-          data-testid="timeline-mode"
-        >
-          {capture ? 'Phone capture' : reviewing ? 'Reviewing history' : 'Live'}
-        </span>
+        {connected ? (
+          // Green only when current; any gap, lag or disconnect says so in words.
+          <span
+            className={`mode-badge mode-gateway-${gateway?.current === true ? 'current' : 'stale'}`}
+            data-testid="timeline-mode"
+            data-current={gateway?.current === true}
+          >
+            Gateway: {gateway ? GATEWAY_STATE_LABEL[gateway.state] : 'Connecting'}
+          </span>
+        ) : (
+          <span
+            className={`mode-badge mode-${capture ? 'capture' : (timeline?.mode ?? 'live')}`}
+            data-testid="timeline-mode"
+          >
+            {capture ? 'Phone capture' : reviewing ? 'Reviewing history' : 'Live'}
+          </span>
+        )}
         {reviewing && (
           <button
             type="button"

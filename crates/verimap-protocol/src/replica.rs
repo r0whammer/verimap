@@ -9,8 +9,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verimap_domain::{
-    CheckpointError, CommittedEvent, DomainError, MAX_CHECKPOINT_BYTES, Replica, ReplicaAction,
-    ReplicaConfig, SceneStore, SiteFrame,
+    Changes, CheckpointError, CommittedEvent, DomainError, EventOutcome, MAX_CHECKPOINT_BYTES,
+    Replica, ReplicaAction, ReplicaConfig, SceneStore, SiteFrame,
 };
 
 use crate::U64String;
@@ -178,6 +178,20 @@ fn event(dto: &CommittedEventDto) -> Result<CommittedEvent, MessageError> {
 pub struct ReplicaClient {
     replica: Replica,
     last_error: Option<String>,
+    max_catch_up: u64,
+    changes: Changes,
+    replaced: bool,
+}
+
+/// What a view of the replicated state must redraw since it last asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewChange {
+    /// Nothing changed.
+    None,
+    /// These objects changed.
+    Delta(Changes),
+    /// A checkpoint replaced the state: redraw all of it.
+    Replace,
 }
 
 impl ReplicaClient {
@@ -186,6 +200,29 @@ impl ReplicaClient {
         Self {
             replica: Replica::new(config),
             last_error: None,
+            max_catch_up: config.max_catch_up,
+            changes: Changes::default(),
+            replaced: false,
+        }
+    }
+
+    /// What changed in the replicated state since the last call. A decoded
+    /// checkpoint counts as a replacement even if the replica refused it:
+    /// redrawing an unchanged state is harmless.
+    pub fn take_view_change(&mut self) -> ViewChange {
+        let changes = std::mem::take(&mut self.changes);
+        if std::mem::take(&mut self.replaced) {
+            ViewChange::Replace
+        } else if changes.is_empty() {
+            ViewChange::None
+        } else {
+            ViewChange::Delta(changes)
+        }
+    }
+
+    fn record(&mut self, outcome: EventOutcome) {
+        if let EventOutcome::Applied(changes) = outcome {
+            self.changes.merge(changes);
         }
     }
 
@@ -209,7 +246,10 @@ impl ReplicaClient {
         let decoded = parse::<CheckpointDto>(json, MAX_CHECKPOINT_JSON_BYTES)
             .and_then(|dto| dto.to_store().map_err(MessageError::Checkpoint));
         match self.note(decoded) {
-            Some((store, hash)) => self.replica.on_checkpoint(store, hash, now_ms),
+            Some((store, hash)) => {
+                self.replaced = true;
+                self.replica.on_checkpoint(store, hash, now_ms)
+            }
             None => self.replica.checkpoint_failed(true, now_ms),
         }
     }
@@ -221,7 +261,11 @@ impl ReplicaClient {
             Ok((events, page.head.0))
         });
         match self.note(decoded) {
-            Some((events, head)) => self.replica.on_events(events, head, now_ms).1,
+            Some((events, head)) => {
+                let (outcomes, actions) = self.replica.on_events(events, head, now_ms);
+                outcomes.into_iter().for_each(|o| self.record(o));
+                actions
+            }
             None => self.replica.events_failed(true, now_ms),
         }
     }
@@ -244,7 +288,11 @@ impl ReplicaClient {
             Some(Frame::Hello(epoch, head)) => {
                 self.replica.on_hello(connection, epoch, head, now_ms)
             }
-            Some(Frame::Event(e)) => self.replica.on_stream_event(connection, e, now_ms).1,
+            Some(Frame::Event(e)) => {
+                let (outcome, actions) = self.replica.on_stream_event(connection, e, now_ms);
+                self.record(outcome);
+                actions
+            }
             Some(Frame::Resnapshot) => self.replica.on_resnapshot_required(connection),
             None => self.replica.disconnected(connection, true, now_ms),
         }
@@ -267,6 +315,35 @@ impl ReplicaClient {
                 self.replica.on_resnapshot_required(connection)
             }
             _ => self.replica.disconnected(connection, false, now_ms),
+        }
+    }
+
+    /// A browser cannot read why a WebSocket upgrade was refused. After
+    /// stream `connection` closed without opening, the host asks
+    /// `GET /v1/events?after=N&limit=1` with the same `after` and reports
+    /// the HTTP `status` (0 when the request itself failed) and body here.
+    /// A 409 carries the stream's refusal code (`ahead_of_head`). A page
+    /// whose head is further ahead than a stream may catch up stands for
+    /// `backlog_too_large`. Both take a newer checkpoint; anything else
+    /// retries later.
+    pub fn on_stream_probe(
+        &mut self,
+        connection: u64,
+        status: u16,
+        body: &str,
+        now_ms: u64,
+    ) -> Vec<ReplicaAction> {
+        if status == 409 {
+            return self.on_stream_refused(connection, body, now_ms);
+        }
+        let last = self.replica.store().map_or(0, SceneStore::last_sequence);
+        let far = (status == 200)
+            && parse::<EventsPageDto>(body, MAX_PAGE_JSON_BYTES)
+                .is_ok_and(|page| page.head.0.saturating_sub(last) > self.max_catch_up);
+        if far {
+            self.replica.on_resnapshot_required(connection)
+        } else {
+            self.replica.disconnected(connection, false, now_ms)
         }
     }
 
@@ -493,5 +570,90 @@ mod tests {
                 LinkState::Waiting { retry_at_ms: 500 }
             );
         }
+    }
+
+    #[test]
+    fn view_changes_report_applied_events_and_checkpoints() {
+        let a = authority(4);
+        let mut c = ReplicaClient::new(ReplicaConfig::default());
+        assert_eq!(c.take_view_change(), ViewChange::None);
+        c.replica_mut().start();
+        c.on_checkpoint_json(&checkpoint_json(&a.replay_to(1).unwrap()), 0);
+        assert_eq!(c.take_view_change(), ViewChange::Replace);
+        c.on_frame_json(1, &hello(4), 0);
+        c.on_frame_json(1, &frame(&a, 2), 0);
+        let ViewChange::Delta(changes) = c.take_view_change() else {
+            panic!("expected a delta");
+        };
+        assert_eq!(changes.annotations.len(), 1);
+        // A buffered event changes nothing until the gap is filled.
+        c.on_frame_json(1, &frame(&a, 4), 0);
+        assert_eq!(c.take_view_change(), ViewChange::None);
+        let page = EventsPageDto {
+            events: vec![CommittedEventDto::from(&a.journal()[2])],
+            head: 4.into(),
+        };
+        c.on_events_json(&serde_json::to_string(&page).unwrap(), 0);
+        let ViewChange::Delta(changes) = c.take_view_change() else {
+            panic!("expected a delta");
+        };
+        assert_eq!(changes.annotations.len(), 2);
+        assert_eq!(c.replica().store(), Some(a.store()));
+    }
+
+    #[test]
+    fn a_stream_that_never_opened_is_probed_over_http() {
+        let a = authority(1);
+        let base = a.replay_to(0).unwrap();
+        let open = || {
+            let mut c = ReplicaClient::new(ReplicaConfig {
+                max_catch_up: 5,
+                ..ReplicaConfig::default()
+            });
+            c.replica_mut().start();
+            c.on_checkpoint_json(&checkpoint_json(&base), 0);
+            c
+        };
+        let page = |head: u64| {
+            serde_json::to_string(&EventsPageDto {
+                events: Vec::new(),
+                head: head.into(),
+            })
+            .unwrap()
+        };
+        let ahead = serde_json::to_string(&GatewayErrorDto {
+            code: "ahead_of_head".into(),
+            message: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            open().on_stream_probe(1, 409, &ahead, 0),
+            [Disconnect, FetchCheckpoint]
+        );
+        assert_eq!(
+            open().on_stream_probe(1, 200, &page(6), 0),
+            [Disconnect, FetchCheckpoint]
+        );
+        for (status, body) in [
+            (200, page(5)),
+            (200, "[".into()),
+            (503, page(9)),
+            (0, "".into()),
+        ] {
+            let mut c = open();
+            assert_eq!(
+                c.on_stream_probe(1, status, &body, 7),
+                [Disconnect],
+                "{status}"
+            );
+            assert_eq!(
+                c.replica().status(7).link,
+                LinkState::Waiting { retry_at_ms: 507 }
+            );
+        }
+        // Before any checkpoint the head is compared with zero.
+        let mut c = ReplicaClient::new(ReplicaConfig::default());
+        c.replica_mut().start();
+        assert!(c.on_stream_probe(1, 200, &page(1), 0).is_empty());
     }
 }
