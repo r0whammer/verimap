@@ -162,6 +162,7 @@ export class CesiumMap {
   // reused; individual primitives are added and removed as objects come
   // and go, so stable IDs keep stable render objects.
   readonly #depthPoints = new PointPrimitiveCollection();
+  readonly #cameraPoint = new PointPrimitiveCollection();
   readonly #truthLines = new PolylineCollection();
   readonly #truthPoints = new PointPrimitiveCollection();
   readonly #entityPoints = new PointPrimitiveCollection();
@@ -220,6 +221,7 @@ export class CesiumMap {
     for (const collection of [
       this.#rings,
       this.#depthPoints,
+      this.#cameraPoint,
       this.#truthLines,
       this.#truthPoints,
       this.#entityPoints,
@@ -559,6 +561,21 @@ export class CesiumMap {
       new Cartesian3(eMm / 1000, nMm / 1000, uMm / 1000),
       new Cartesian3(),
     );
+  }
+
+  setCaptureCamera(point?: PointMmDto | null): void {
+    this.#cameraPoint.removeAll();
+    if (point) {
+      this.#cameraPoint.add({
+        position: this.#position(point),
+        pixelSize: 12,
+        color: Color.CYAN,
+        outlineColor: Color.BLACK,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+    this.#requestRender();
   }
 
   /** One transient batch, independent of track and annotation graphics. */

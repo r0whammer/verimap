@@ -13,6 +13,16 @@ exposure produces one vehicle and one known cell. The second updates that
 vehicle, adds an obstacle and expands coverage across the site origin to
 three cells. The last pose advances time without adding evidence.
 
+## Open a recording on the map
+
+In the main app, choose **Session → Open phone capture** and select the
+phone-v1 JSON file. The map opens at the last exposure. Press **Play** to
+restart, or scrub back and use **Step**. Gaps between exposures are skipped.
+The cyan dot marks the camera centre. The observed cell count includes
+observed-empty cells. **Compute state hash** checks the current prefix.
+Use **Back to demo session** to restore the previous view. The recording
+is read-only, stays in memory and has no GPS or surveyed alignment.
+
 ## Check a recording
 
 From the repository root, replace the fixture path with your downloaded

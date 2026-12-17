@@ -261,6 +261,16 @@ export type UiRequest =
        */
       observations: boolean;
       type: 'import_session';
+    }
+  | {
+      /**
+       * UTF-8 phone-v1 JSON; the core enforces the 4 MiB input budget.
+       */
+      capture: string;
+      type: 'open_capture';
+    }
+  | {
+      type: 'close_capture';
     };
 /**
  * Fault applied to one simulated source during a live advance.
@@ -553,6 +563,11 @@ export interface IngestStatsDto {
 export interface TimelineDto {
   archive_object_limit: U64String;
   archive_objects: U64String;
+  /**
+   * Set while a recorded capture replaces the demo view. Its journal is
+   * in memory only; `live_*` then mean the end of the capture.
+   */
+  capture?: CaptureDto | null;
   journal_events: U64String;
   journal_limit: U64String;
   live_sequence: U64String;
@@ -560,6 +575,22 @@ export interface TimelineDto {
   mode: ViewModeDto;
   sequence: U64String;
   tick: U64String;
+}
+/**
+ * A recorded phone capture shown instead of the demo session. Its scene
+ * frame is the capture's local origin mapped onto the demo site, with no
+ * surveyed or GPS alignment.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "CaptureDto".
+ */
+export interface CaptureDto {
+  /**
+   * Last camera centre at or before this tick, absent before the first exposure.
+   */
+  camera?: PointMmDto | null;
+  frames: U64String;
+  known_cells: U64String;
 }
 /**
  * Versions and parameters of the running session.
@@ -770,4 +801,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 8 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 9 };

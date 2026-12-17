@@ -277,6 +277,11 @@ let journal: Journal | undefined;
 let failure: string | undefined;
 
 async function answer(request: UiRequest): Promise<CoreEvent> {
+  if (request.type === 'open_capture') {
+    // Bulk path like import. A capture replays into its own scene in Rust and
+    // commits nothing to the live journal, so IndexedDB is never touched.
+    return JSON.parse(core.open_capture(request.capture)) as CoreEvent;
+  }
   if (request.type === 'import_session') {
     // Speculative WASM import first; rejected archives leave IDB untouched.
     const event = JSON.parse(

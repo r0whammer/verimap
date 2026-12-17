@@ -15,7 +15,7 @@ import type {
 import { applyUpdate, type SceneSnapshot } from '../scene/model.ts';
 import { CoreBridge, type CoreAnswer, type CoreStatus } from '../worker/bridge.ts';
 import { detailFor, requestDetail, type DetailView, type KeyedDetail } from './entityDetail.ts';
-import { readSessionFile } from './transfer.ts';
+import { readCaptureFile, readSessionFile } from './transfer.ts';
 
 export const SPEEDS = [1, 2, 5, 10] as const;
 export type Speed = (typeof SPEEDS)[number];
@@ -69,6 +69,11 @@ export interface Session {
   readonly transferring: boolean;
   readonly exportSession: () => Promise<void>;
   readonly importSession: (file: File, observations: boolean) => Promise<boolean>;
+  /** Shows a recorded phone-v1 capture instead of the demo; the demo session
+   * and its saved journal are kept. Resolves with whether the core accepted it. */
+  readonly openCapture: (file: File) => Promise<boolean>;
+  /** Discards the capture and shows the demo session as it was left. */
+  readonly closeCapture: () => Promise<void>;
   readonly computeStateHash: () => void;
   readonly dismissNotice: () => void;
 }
@@ -215,6 +220,22 @@ export function useSession(): Session {
     };
   }, [playing, ready, speed, tickMs, enqueue]);
 
+  // Before replacing the view: drop queued timeline work, then wait for any
+  // in-flight advance/review so its answer cannot land after the new view.
+  const settleTimeline = useCallback(async () => {
+    setPlaying(false);
+    queue.current = [];
+    if (!timelineBusy.current) return;
+    await new Promise<void>((resolve) => {
+      const start = Date.now();
+      const wait = (): void => {
+        if (!timelineBusy.current || Date.now() - start > 30_000) resolve();
+        else setTimeout(wait, 10);
+      };
+      wait();
+    });
+  }, []);
+
   const [undoTarget, setUndoTarget] = useState<Session['undoTarget']>(null);
   const mutate = useCallback(
     async (request: Request): Promise<CoreAnswer> => {
@@ -249,8 +270,11 @@ export function useSession(): Session {
     stateHash,
     play: useCallback(() => {
       setNotice(null);
+      if (timeline.current?.capture && atEnd(timeline.current)) {
+        enqueue({ kind: 'review', tick: '0' });
+      }
       setPlaying(true);
-    }, []),
+    }, [enqueue]),
     pause: useCallback(() => {
       setPlaying(false);
     }, []),
@@ -350,23 +374,10 @@ export function useSession(): Session {
     },
     importSession: async (file, observations) => {
       if (transfer.current) return false;
-      setPlaying(false);
-      // Drop queued timeline work, then wait for any in-flight advance/review
-      // so its scene answer cannot land after the imported session.
-      queue.current = [];
-      if (timelineBusy.current) {
-        await new Promise<void>((resolve) => {
-          const start = Date.now();
-          const wait = (): void => {
-            if (!timelineBusy.current || Date.now() - start > 30_000) resolve();
-            else setTimeout(wait, 10);
-          };
-          wait();
-        });
-      }
       transfer.current = true;
       setTransferring(true);
       try {
+        await settleTimeline();
         const read = await readSessionFile(file);
         if (!read.ok) {
           setNotice(read.message);
@@ -383,6 +394,42 @@ export function useSession(): Session {
         setFaults(NO_FAULTS);
         setStateHash(null);
         return true;
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
+    openCapture: async (file) => {
+      if (transfer.current) return false;
+      transfer.current = true;
+      setTransferring(true);
+      try {
+        await settleTimeline();
+        const read = await readCaptureFile(file);
+        if (!read.ok) {
+          setNotice(read.message);
+          return false;
+        }
+        // Size, format and every frame are checked in Rust; a refusal arrives
+        // as a typed error answer that `send` shows as a notice.
+        const answer = await send({ type: 'open_capture', capture: read.archive });
+        if (answer.type !== 'scene') return false;
+        setNotice(null);
+        setStateHash(null);
+        return true;
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
+    closeCapture: async () => {
+      if (transfer.current) return;
+      transfer.current = true;
+      setTransferring(true);
+      try {
+        await settleTimeline();
+        const answer = await send({ type: 'close_capture' });
+        if (answer.type === 'scene') setStateHash(null);
       } finally {
         transfer.current = false;
         setTransferring(false);

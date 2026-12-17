@@ -29,6 +29,24 @@ export async function readSessionFile(file: Blob): Promise<ReadResult> {
   }
 }
 
+/** The phone-v1 input budget (docs/phone-replay.md), enforced in Rust. */
+export const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
+
+/** Reads at most one byte past the phone capture budget, so the core still
+ * refuses an oversized file without the UI loading all of it. Decoding is
+ * lossy on purpose: a replacement character never shortens the text, and the
+ * core's strict phone-v1 parser rejects it wherever it appears. Validation
+ * stays in Rust; only a failed read is reported here. */
+export async function readCaptureFile(file: Blob): Promise<ReadResult> {
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.slice(0, MAX_CAPTURE_BYTES + 1).arrayBuffer();
+  } catch (e) {
+    return { ok: false, message: `Cannot read this file: ${String(e)}` };
+  }
+  return { ok: true, archive: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) };
+}
+
 export interface ExportCapacity {
   /** Always shown, e.g. `12 of 4096 tracks and markers`. */
   readonly text: string;
