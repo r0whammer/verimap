@@ -56,10 +56,17 @@ console errors or warnings.
   Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
   for Android and iOS map, touch, rotation, safe-area, suspend and offline
   behavior has not been run (#24).
-- No service worker, manifest, or offline cache yet (M3). The CSP meta tag
-  is added only to production builds.
-- Build IDs are exchanged and shown but not compared; the protocol version
-  alone decides compatibility (docs/protocol.md).
+- The [offline demo](offline.md) has a manifest, local icons, a verified
+  bundle cache and an operator-controlled reload. Desktop Chromium on WSL2
+  exercised cold startup, an interrupted update and recovery after an
+  accepted update (`e2e/offline.spec.ts`, Playwright with the server
+  stopped and the context offline). Firefox, WebKit, phone installation
+  and phone offline use remain unverified.
+  IndexedDB has no older schema migration yet. The CSP meta tag is added
+  only to production builds.
+- The offline shell compares the UI build and protocol with the active
+  cache. The UI/core handshake still uses the protocol version alone to
+  decide compatibility (docs/protocol.md).
 - The main bundle is 4.1 MB (1.1 MB gzip), almost all of it Cesium, with no
   code splitting. This has not been measured or optimized.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
@@ -204,8 +211,8 @@ off the local server.
   checks track and marker picking and surface draw counts after restart,
   and recomputes the session hash. Recovery remains manual so the operator
   controls when to retry after a renderer failure.
-- The M0 limitations above still apply: no real devices, no offline cache,
-  and no reference laptop or phone measurements.
+- The M0 limitations above still apply: no real devices and no
+  reference laptop or phone measurements.
 
 ## Test and proof coverage
 
@@ -471,6 +478,20 @@ Phone-path tracking: #63. Simulated LiDAR
   `test-live-map.mjs` covers the indoor default, the reference and a
   mid-stream switch to GPS. Positions are assumed, not measured: walking
   indoors needs visual odometry, which is not implemented.
+- [Live walk recording and replay](live-recording.md) (part of #30, #31):
+  `live.html` can record the raw sensor channel (off by default; in memory,
+  stops visibly at 48 MiB or 200,000 messages) and download it as a
+  versioned `.jsonl`, and can replay such a file into a fresh map session
+  without a phone at 1–8× pace, paced so the map's 256-message buffer never
+  overflows. `verimap_protocol::recording` parses the
+  format with bounded reads and typed errors; the
+  `verimap-sim` `live_recording` example replays it natively through
+  `LiveSession` twice and prints a JSON summary with a determinism check.
+  Tested with a synthetic fixture (Rust unit tests, `just live-recording`,
+  `web/scripts/test-live-replay.mjs` in headless Chromium). Not yet done
+  with a real phone walk, so #30's Pixel 7 capture record (hardware,
+  browser, duration, depth quality, scene hash) is still a manual step;
+  no video recording. Recordings contain location: keep them off GitHub.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the

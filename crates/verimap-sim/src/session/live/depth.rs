@@ -9,12 +9,16 @@
 //! and `t`; rays that see furniture instead of floor are trimmed as
 //! outliers. Frames that fail the checks are refused, never guessed.
 //! Accepted pixels are back-projected from the newest pose and binned into
-//! 1 m cells: mostly-elevated cells become occupied at their highest
-//! point, the rest observed empty at ground height.
+//! 1 m cells. Each cell's point counts are fused across frames (bounded by
+//! halving past [`EVIDENCE_CAP`] points, so old frames fade): mostly-elevated
+//! cells become occupied at their newest elevated top, the rest observed
+//! empty at ground height. One noisy frame therefore no longer flips a
+//! well-observed cell.
 //!
 //! This is a floating-point estimate outside the proof boundary. It is
 //! not SLAM: the pose is assumed (local mode) or GPS-derived, so whole
-//! frames inherit its error, and per-frame fits flicker.
+//! frames inherit its error. Fusion damps per-frame flicker but cannot
+//! correct a wrong pose.
 
 use std::collections::BTreeMap;
 use std::num::TryFromIntError;
@@ -61,6 +65,36 @@ const OCCUPIED_FRACTION: f64 = 0.3;
 const EDGE: i64 = 32;
 /// Fewest points for a cell to be written.
 const MIN_POINTS_PER_CELL: u32 = 2;
+
+/// A cell's fused evidence halves once it holds more points than this.
+pub const EVIDENCE_CAP: u32 = 64;
+
+/// Point counts for one cell, fused across accepted frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Evidence {
+    points: u32,
+    elevated: u32,
+    /// Newest elevated top, scene millimetres.
+    top_mm: Option<i64>,
+}
+
+impl Evidence {
+    /// Add one frame's bin, then halve until within [`EVIDENCE_CAP`].
+    fn fold(self, bin: &Bin) -> Self {
+        let mut points = self.points.saturating_add(bin.points);
+        let mut elevated = self.elevated.saturating_add(bin.elevated);
+        while points > EVIDENCE_CAP {
+            points /= 2;
+            elevated /= 2;
+        }
+        let top_mm = (bin.elevated > 0).then_some(bin.top_mm).or(self.top_mm);
+        Self {
+            points,
+            elevated,
+            top_mm,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Bin {
@@ -361,6 +395,7 @@ impl LiveSession {
             anchored,
             poses,
             orientation,
+            depth_evidence,
             ..
         } = self;
         // Poses exist only once the scene does.
@@ -433,15 +468,24 @@ impl LiveSession {
         let store = anchored.authority.store();
         let mut patches: BTreeMap<ChunkId, [Cell; CELL_COUNT]> = BTreeMap::new();
         let mut written = 0usize;
-        for ((east_m, north_m), bin) in &bins {
+        // Fused evidence is staged and kept only if the frame commits.
+        let mut fused: Vec<((i64, i64), Evidence)> = Vec::new();
+        for (&(east_m, north_m), bin) in &bins {
             if bin.points < MIN_POINTS_PER_CELL {
                 continue;
             }
-            let fraction = f64::from(bin.elevated) / f64::from(bin.points);
+            let key = (east_m, north_m);
+            let evidence = depth_evidence
+                .get(&key)
+                .copied()
+                .unwrap_or_default()
+                .fold(bin);
+            fused.push((key, evidence));
+            let fraction = f64::from(evidence.elevated) / f64::from(evidence.points);
             let (height_mm, occupancy_bp) = if fraction >= OCCUPIED_FRACTION {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let bp = (fraction * 10_000.0).round().min(10_000.0) as u16;
-                (bin.top_mm, bp)
+                (evidence.top_mm.unwrap_or(ground_mm), bp)
             } else {
                 (ground_mm, 0)
             };
@@ -486,6 +530,7 @@ impl LiveSession {
             anchored.authority.submit(command)?;
             result.chunks.push(chunk_dto(*id, cells));
         }
+        depth_evidence.extend(fused);
         result.fit = Some(LiveDepthFitDto {
             scale: fit.scale,
             shift: fit.shift,
@@ -504,6 +549,30 @@ impl LiveSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn evidence_fuses_frames_and_fades_old_ones() {
+        let bin = |points, elevated, top_mm| super::Bin {
+            points,
+            elevated,
+            top_mm,
+        };
+        let start = super::Evidence::default();
+        // A well-observed occupied cell keeps its top through a frame that
+        // sees no elevated point, and stays mostly elevated.
+        let occupied = start.fold(&bin(20, 18, 900)).fold(&bin(4, 0, i64::MIN));
+        assert_eq!(occupied.points, 24);
+        assert_eq!(occupied.elevated, 18);
+        assert_eq!(occupied.top_mm, Some(900));
+        // A newer elevated frame replaces the top.
+        assert_eq!(occupied.fold(&bin(2, 2, 1200)).top_mm, Some(1200));
+        // Past the cap, counts halve together (ratio kept, history fades).
+        let capped = occupied.fold(&bin(50, 50, 700));
+        assert_eq!((capped.points, capped.elevated), (37, 34));
+        let huge = start.fold(&bin(u32::MAX, u32::MAX, 1));
+        assert!(huge.points <= super::EVIDENCE_CAP);
+        assert_eq!(huge.points, huge.elevated);
+    }
+
     use super::*;
     use crate::live::{ANCHOR_MAX_H_ACC_M, AnchorPolicy, LiveSession};
     use serde_json::json;
