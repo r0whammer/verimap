@@ -198,6 +198,8 @@ pub struct LiveSession {
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
     poses: VecDeque<LivePoseDto>,
+    /// Depth evidence per 1 m cell, fused across frames.
+    depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
     stopped: Option<LiveRejectCode>,
 }
@@ -274,6 +276,7 @@ impl LiveSession {
             motion: VecDeque::new(),
             screen: VecDeque::new(),
             poses: VecDeque::new(),
+            depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
         })
