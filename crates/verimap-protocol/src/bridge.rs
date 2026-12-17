@@ -199,6 +199,16 @@ pub enum UiRequest {
         /// Run the estimator instead of applying committed fixes.
         observations: bool,
     },
+    /// Replay a recorded phone-v1 capture (docs/phone-replay.md) into an
+    /// isolated, read-only scene. The demo session, its review position and
+    /// its saved journal are kept. Transported separately from small
+    /// requests, like `import_session`.
+    OpenCapture {
+        /// UTF-8 phone-v1 JSON; the core enforces the 4 MiB input budget.
+        capture: String,
+    },
+    /// Discard the open capture and show the demo session again.
+    CloseCapture {},
 }
 
 /// The core's answer to one request.

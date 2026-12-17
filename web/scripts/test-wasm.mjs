@@ -14,7 +14,7 @@ try {
   }
   await page.goto(origin);
   const result = await page.evaluate(
-    async ({ protocol, checkpoints }) => {
+    async ({ protocol, checkpoints, phone }) => {
       const { default: init, Core, coreBuild } = await import('/verimap_core.js');
       await init();
       const core = new Core();
@@ -38,11 +38,22 @@ try {
         send({ type: 'review', tick: String(tick) }, 'scene');
         return state();
       });
+      const capture = JSON.parse(core.open_capture(phone)).update.timeline.capture;
+      const hash = state().hash;
+      send({ type: 'close_capture' }, 'scene');
+      const restored = state();
       core.free();
-      return { session, live, replay };
+      return { session, live, replay, capture, hash, restored };
     },
-    { protocol: PROTOCOL_VERSION, checkpoints: fixture.checkpoints },
+    {
+      protocol: PROTOCOL_VERSION,
+      checkpoints: fixture.checkpoints,
+      phone: await readFile('../fixtures/replay/phone-v1.json', 'utf8'),
+    },
   );
+  expect(result.capture).toMatchObject({ known_cells: '3', camera: { x_mm: 1500 } });
+  expect(result.hash).toBe('ce8301a71f179380');
+  expect(result.restored).toEqual(result.replay.at(-1));
   expect(result.session).toMatchObject({
     seed: String(fixture.seed),
     simulator_version: fixture.simulator_version,
