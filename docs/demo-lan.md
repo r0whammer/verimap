@@ -17,7 +17,7 @@ In the project's Nix shell:
 ```sh
 just demo-lan-cert 192.168.1.42   # once per address; writes ~/.config/verimap
 just demo-lan 192.168.1.42        # built map at /, Pixel capture at /pixel.html
-just demo-lan 192.168.1.42 live   # paired live video: /live.html + /camera.html
+just demo-lan 192.168.1.42 live   # everything: live video, map app at /, docs at /docs/
 ```
 
 Substitute the address of the interface the phone can reach.
@@ -43,6 +43,17 @@ Substitute the address of the interface the phone can reach.
   WebRTC pairing server described in [live ingest](live-ingest.md). Both
   modes use the same port, so run one at a time. The live server also accepts
   the older key name `lan.key`.
+- **One site (`live` mode).** The live server also serves the built map app
+  from `web/dist` at `/` and renders the repository docs at `/docs/`, so
+  every page shares one navigation bar: Map app, Live viewer, Phone camera,
+  WebXR depth scan and Docs. Docs are rendered on the computer by a small
+  escaping Markdown renderer (`scripts/markdown.mjs`); the pages carry a
+  `script-src 'none'` policy, show images as their alt text instead of
+  fetching them, and link source files to GitHub. Only plain `docs/*.md`
+  paths and the app's own `index.html`, `assets/`, `icons/`, `cesium/`,
+  manifest and service worker are served; dot segments and other characters
+  are refused. Without `just build`, `/` explains how to build the app. In
+  `app` mode (`vite preview`) the navigation links work except Docs.
 
 ## Trusting the certificate
 

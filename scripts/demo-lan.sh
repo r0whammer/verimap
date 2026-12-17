@@ -137,6 +137,8 @@ print_steps() {
   if [[ $mode == live ]]; then
     echo "  Desktop viewer : $base/live.html   (open on this computer)"
     echo "  Phone camera   : $base/camera.html"
+    echo "  Map app        : $base/"
+    echo "  Docs           : $base/docs/"
   else
     echo "  Phone map      : $base/"
     echo "  Pixel capture  : $base/pixel.html"
