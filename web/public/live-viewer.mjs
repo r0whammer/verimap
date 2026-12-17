@@ -3,6 +3,7 @@ import { connectLive } from './live-peer.mjs';
 import { createSensorView } from './live-sensors-view.mjs';
 import { attachLiveMap } from './live-map.mjs';
 import { attachLiveFrames } from './live-frames.mjs';
+import { encodeQr, pairingUrl, qrPath } from './live-qr.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
@@ -15,7 +16,22 @@ const play = get('#play');
 const link = get('#url');
 const copy = get('#copy');
 const sensors = createSensorView(get('#sensors'));
-link.href = link.textContent = location.origin + '/camera.html';
+const qr = get('#qr');
+function showCode(value) {
+  const url = value ? pairingUrl(location.origin, value) : location.origin + '/camera.html';
+  link.href = link.textContent = url;
+  code.textContent = value ?? '······';
+  qr.classList.toggle('pending', !value);
+  if (!value) {
+    qr.querySelector('path').removeAttribute('d');
+    return;
+  }
+  const symbol = encodeQr(url);
+  const side = symbol.size + 8;
+  qr.setAttribute('viewBox', `0 0 ${side} ${side}`);
+  qr.querySelector('path').setAttribute('d', qrPath(symbol, 4));
+}
+showCode();
 copy.hidden = !navigator.clipboard;
 copy.onclick = async () => {
   try {
@@ -39,7 +55,7 @@ function finish(message) {
   sensors.detach();
   video.srcObject = null;
   video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
-  code.textContent = '';
+  showCode();
   get('section').hidden = retry.hidden = false;
   get('h1').textContent = 'Session ended';
   status.classList.remove('live');
@@ -53,14 +69,14 @@ async function pair() {
   get('#instructions').hidden = stop.hidden = false;
   stop.textContent = 'Stop pairing';
   get('h1').textContent = 'Pair your phone';
-  code.textContent = '······';
+  showCode();
   status.textContent = 'Starting pairing…';
   try {
     const close = await connectLive({
       role: 'desktop',
       onCode(value) {
         if (current !== session || video.srcObject) return;
-        code.textContent = value;
+        showCode(value);
         status.textContent = 'Waiting for phone…';
       },
       onStatus(message) {
@@ -69,7 +85,7 @@ async function pair() {
       onStream(stream) {
         if (current !== session) return;
         get('section').hidden = true;
-        code.textContent = '';
+        showCode();
         stop.textContent = 'Stop stream';
         video.hidden = false;
         video.srcObject = stream;

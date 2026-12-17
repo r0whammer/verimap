@@ -121,6 +121,28 @@
         border-radius: 0.55rem;
         user-select: all;
       }
+      #qr-figure {
+        margin: 1rem 0;
+        text-align: center;
+      }
+      #qr {
+        display: block;
+        width: min(20rem, 100%);
+        aspect-ratio: 1;
+        margin: auto;
+        border-radius: 0.5rem;
+      }
+      #qr.pending path {
+        visibility: hidden;
+      }
+      #url {
+        display: flex;
+        align-items: center;
+      }
+      #url,
+      button {
+        min-height: 44px;
+      }
       #retry,
       #play {
         color: #08202a;
@@ -245,16 +267,32 @@
       <section>
         <h1>Pair your phone</h1>
         <div id="instructions">
-          <p>Connect to the same Wi-Fi and open this link in Chrome on your phone.</p>
-          <div class="link">
-            <a id="url"></a>
-            <button id="copy">Copy link</button>
-          </div>
           <p>
-            Enter this code on your phone and start streaming. Only share it with the device you
-            want to connect.
+            Connect your phone to the same Wi-Fi, scan this QR code with its camera, open the link
+            in Chrome and tap <em>Start streaming</em>.
           </p>
-          <output id="code" aria-label="Pairing code">······</output>
+          <figure id="qr-figure">
+            <svg
+              id="qr"
+              class="pending"
+              role="img"
+              aria-label="QR code with the phone link and pairing code"
+              shape-rendering="crispEdges"
+              viewBox="0 0 41 41"
+            >
+              <rect width="100%" height="100%" fill="#fff" />
+              <path fill="#000" />
+            </svg>
+          </figure>
+          <div id="manual">
+            <p><strong>Enter code instead</strong> or copy the pairing link to your phone.</p>
+            <div class="link">
+              <a id="url"></a>
+              <button id="copy">Copy link</button>
+            </div>
+            <p>Only share this link and code with the phone you want to connect.</p>
+            <output id="code" aria-label="Pairing code">······</output>
+          </div>
         </div>
         <button id="retry" hidden>Pair again</button>
         <details>
@@ -269,8 +307,14 @@
             or isolated networks, and turn off VPNs.
           </p>
           <p>
-            <strong>Code rejected:</strong> codes work once and expire after 5 minutes. Pair again
-            for a new code.
+            <strong>QR code does not open the page:</strong> scan it with the phone's camera app or
+            the scanner in Chrome's address bar, then open the link. Check that the desktop uses its
+            LAN address and that your phone trusts the certificate.
+          </p>
+          <p>
+            <strong>Code rejected:</strong> codes work once and expire after 5 minutes. While no
+            phone is connected, the QR code refreshes with a new code by itself; after a session,
+            choose Pair again.
           </p>
           <p>
             <strong>No GPS or motion data:</strong> allow location for the phone's browser and for
