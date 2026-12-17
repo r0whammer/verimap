@@ -32,6 +32,38 @@ function canvas(width, height) {
   return c;
 }
 
+// Average-pool a row-major map so its long side is at most `longSide` cells
+// (8–64; the core's depth-frame bounds). Non-finite inputs are skipped; a
+// cell with none becomes 0 (far). Cell (gx, gy) covers source columns
+// [gx·w/gw, (gx+1)·w/gw), so the pinhole scales by gw/w.
+export function poolGrid(values, width, height, longSide = 48) {
+  const scale = Math.min(1, longSide / Math.max(width, height));
+  const gw = Math.min(64, Math.max(8, Math.round(width * scale)));
+  const gh = Math.min(64, Math.max(8, Math.round(height * scale)));
+  const out = new Float32Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor((gy * height) / gh);
+    const y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * height) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor((gx * width) / gw);
+      const x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * width) / gw));
+      let sum = 0;
+      let n = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const v = values[y * width + x];
+          if (Number.isFinite(v)) {
+            sum += v;
+            n++;
+          }
+        }
+      }
+      out[gy * gw + gx] = n ? sum / n : 0;
+    }
+  }
+  return { width: gw, height: gh, values: out };
+}
+
 // Compact turbo-like ramp, near = warm.
 function colour(t) {
   const r = Math.min(1, Math.max(0, 1.5 - Math.abs(4 * t - 3)));
@@ -103,6 +135,8 @@ export async function createInferenceEngine({ longSide = 266 } = {}) {
         const rgb = Number.isFinite(v) ? colour((v - min) / span) : [0, 0, 0];
         preview.data.set([...rgb, 255], 4 * i);
       }
+      // A small grid for the map core (scale is recovered there, not here).
+      const grid = poolGrid(values, outWidth, outHeight);
       output.dispose?.();
       const timings = {
         preprocessMs: t1 - t0,
@@ -113,6 +147,7 @@ export async function createInferenceEngine({ longSide = 266 } = {}) {
         width: outWidth,
         height: outHeight,
         relativeInverseDepth: { min, max },
+        grid,
         preview,
         timings,
         summary:

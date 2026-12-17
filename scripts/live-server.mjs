@@ -70,7 +70,10 @@ const peer = () => ({
 });
 const server = createServer(
   {
-    key: readFileSync(join(dir, "lan.key")),
+    // lan-key.pem matches `just demo-lan-cert`; lan.key is the older name.
+    key: readFileSync(
+      join(dir, existsSync(join(dir, "lan-key.pem")) ? "lan-key.pem" : "lan.key"),
+    ),
     cert: readFileSync(join(dir, "lan.pem")),
   },
   async (req, res) => {

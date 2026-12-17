@@ -112,6 +112,12 @@ The default scene makes no network requests: no Cesium ion, geocoder, CDN,
 imagery service, or telemetry. Cesium's static assets are copied from
 `node_modules` into the build.
 
+## Offline demo
+
+Open the production build over HTTPS or loopback and wait for the Offline
+status in the details panel before disconnecting. A phone needs trusted
+HTTPS on the LAN. See [offline setup and updates](docs/offline.md).
+
 ## Commands
 
 Run inside `nix develop`. Run `just` to list recipes.
@@ -120,7 +126,8 @@ Run inside `nix develop`. Run `just` to list recipes.
 | --- | --- | --- |
 | `just dev` | Build the WASM core, serve the web demo on 127.0.0.1:5173, and rebuild WASM when Rust changes | yes |
 | `just build` | Production build into `web/dist` | yes |
-| `just demo-lan` | Serve the built app over [trusted local HTTPS](docs/demo-lan.md) for phone testing | yes |
+| `just demo-lan [ip] [app\|live]` | Serve the built app (or the live pairing server) over [local HTTPS](docs/demo-lan.md) on one explicit private address for phone testing; prints the phone URL and certificate-trust steps | yes |
+| `just demo-lan-cert <ip>` | Create the HTTPS certificate outside the repository: mkcert local CA if installed, else self-signed (accept once) | yes |
 | `just fmt` / `just fmt-check` | Rust, Nix, and web formatting | yes |
 | `just lint` | Clippy (native and wasm32), `tsc -b`, ESLint | yes |
 | `just test` | Rust tests (including property tests) and Vitest | yes |

@@ -207,9 +207,9 @@ dropped silently.
 
 ## Desktop map
 
-Run `just build` to prepare the local Cesium and WASM assets. Start
-`node scripts/live-server.mjs "$VERIMAP_LAN_IP" 4173 "$HOME/.config/verimap"`
-with the [LAN certificate](demo-lan.md). Open `/live.html` on the host and
+Run `just demo-lan <LAN-IP> live`, which builds the local Cesium and WASM
+assets and starts `scripts/live-server.mjs` with the
+[LAN certificate](demo-lan.md). Open `/live.html` on the host and
 pair `/camera.html` on the phone. The **Map frame** selector chooses
 **Indoor (local, no GPS)** (default) or **Outdoor (GPS)**, and the choice is
 remembered in `localStorage`. Indoors the map starts at the phone, shows
@@ -236,6 +236,11 @@ To check on loopback, run the server with address `127.0.0.1` and port
 `4417`, then `node web/scripts/test-live-map.mjs`. The test sends fixture
 messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
 heading and teardown.
+
+## Depth frames
+
+`LiveIngest.pushDepth(frameJson)` accepts desktop depth frames and returns a
+`depth` event. See [live depth → map](live-depth-map.md).
 
 ## Contract questions
 

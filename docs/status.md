@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-16.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -50,13 +50,23 @@ console errors or warnings.
 
 ### Known limitations
 
-- **No real devices tested.** Mobile coverage is Chromium's Pixel 7
-  emulation, which checks layout and touch wiring only. Firefox, WebKit,
-  Android, and iOS have not been run.
-- No service worker, manifest, or offline cache yet (M3). The CSP meta tag
-  is added only to production builds.
-- Build IDs are exchanged and shown but not compared; the protocol version
-  alone decides compatibility (docs/protocol.md).
+- **No real-device matrix yet.** Mobile coverage is Chromium's Pixel 7
+  emulation, which checks layout and touch wiring only. The only physical
+  device run so far is the live-video check below (Pixel 7, GrapheneOS,
+  Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
+  for Android and iOS map, touch, rotation, safe-area, suspend and offline
+  behavior has not been run (#24).
+- The [offline demo](offline.md) has a manifest, local icons, a verified
+  bundle cache and an operator-controlled reload. Desktop Chromium on WSL2
+  exercised cold startup, an interrupted update and recovery after an
+  accepted update (`e2e/offline.spec.ts`, Playwright with the server
+  stopped and the context offline). Firefox, WebKit, phone installation
+  and phone offline use remain unverified.
+  IndexedDB has no older schema migration yet. The CSP meta tag is added
+  only to production builds.
+- The offline shell compares the UI build and protocol with the active
+  cache. The UI/core handshake still uses the protocol version alone to
+  decide compatibility (docs/protocol.md).
 - The main bundle is 4.1 MB (1.1 MB gzip), almost all of it Cesium, with no
   code splitting. This has not been measured or optimized.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
@@ -201,8 +211,8 @@ off the local server.
   checks track and marker picking and surface draw counts after restart,
   and recomputes the session hash. Recovery remains manual so the operator
   controls when to retry after a renderer failure.
-- The M0 limitations above still apply: no real devices, no offline cache,
-  and no reference laptop or phone measurements.
+- The M0 limitations above still apply: no real devices and no
+  reference laptop or phone measurements.
 
 ## Test and proof coverage
 
@@ -359,6 +369,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
+- `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS
+  to one explicit private IPv4 address: an argument, `VERIMAP_LAN_IP`, or
+  the sole detected private address (printed). It refuses wildcard, public
+  and uncovered addresses and an in-repository certificate directory, and
+  prints the phone URL and certificate-trust steps. `just demo-lan-cert`
+  makes a mkcert or self-signed certificate in `~/.config/verimap`.
+  `live` mode starts the pairing server (`scripts/live-server.mjs`). Checked
+  on loopback by `scripts/test-demo-lan.sh` (not in `just verify`; needs
+  OpenSSL and curl). Not yet run against a phone. The real-device
+  checklist is written but has not been run.
 - [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
   `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
   #31). Physical-device validation is pending. The recording uses a local
@@ -421,6 +441,17 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- Live depth → map ([live-depth-map.md](live-depth-map.md), ADR 0004 C1):
+  **Map with depth** on `live.html` sends pooled relative depth frames with
+  phone-clock time and grid intrinsics to `LiveIngest.pushDepth`. The Rust
+  core fits scale and shift against a level floor at the declared camera
+  height (default 1.4 m) with a deterministic trimmed fit, back-projects
+  from the newest pose, and commits changed 1 m chunks (`phone-live-depth`)
+  that the map draws as teal (floor) and orange (occupied) cells. Tested with
+  ray-cast synthetic rooms in Rust and through the real worker and Cesium in
+  headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
+  real phone video; the default field of view is a labelled guess, receive
+  latency is assumed, and walking is not tracked.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and

@@ -45,6 +45,10 @@
       "web/src/**/*.d.ts"
     ],
     "unit": [
+      "web/src/offline/bundle.ts",
+      "web/src/offline/serviceWorker.ts",
+      "web/src/offline/shell.ts",
+      "web/src/offline/sw.ts",
       "web/src/format.ts",
       "web/src/map/surface.ts",
       "web/src/scene/model.ts",
