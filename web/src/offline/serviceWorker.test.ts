@@ -24,7 +24,7 @@ const manifest: BundleManifest = {
     },
   ],
 };
-function harness() {
+function harness(bundle: BundleManifest = manifest) {
   const store = new Map<string, Map<string, Response>>();
   const listeners = new Map<string, (event: never) => void>();
   const windows = [{ url: base }];
@@ -43,8 +43,11 @@ function harness() {
         store.set(name, entries);
         return Promise.resolve({
           match: (url) => Promise.resolve(entries.get(url)?.clone()),
+          // Like Chromium, a write to an open cache that was deleted
+          // brings it back under the same name.
           put: (url, response) => {
             entries.set(url, response);
+            store.set(name, entries);
             return Promise.resolve();
           },
         });
@@ -54,7 +57,7 @@ function harness() {
       listeners.set(type, listener);
     },
   };
-  installServiceWorker(scope, manifest, deps);
+  installServiceWorker(scope, bundle, deps);
   function emit(type: string, event: ExtendableEventLike | FetchEventLike | MessageEventLike) {
     listeners.get(type)?.(event as never);
   }
@@ -157,4 +160,52 @@ test('only activate on explicit request with no other app windows', async () => 
   expect(await message('verimap-activate')).toHaveBeenCalledWith(
     expect.objectContaining({ ok: true }),
   );
+});
+
+test('a failed install removes its cache only after every running download has finished', async () => {
+  const body = (text: string) => new TextEncoder().encode(text).buffer;
+  const files = await Promise.all(
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(async (name) => ({
+      path: `${name}.js`,
+      bytes: 2,
+      sha256: await deps.sha256(body('ok')),
+    })),
+  );
+  const many: BundleManifest = { ...manifest, bundle: 'c'.repeat(32), files };
+  const { store, lifecycle } = harness(many);
+  const resolvers: ((value: undefined) => void)[] = [];
+  const slow = new Promise<undefined>((resolve) => resolvers.push(resolve));
+  const release = (value: undefined) => {
+    for (const resolve of resolvers) resolve(value);
+  };
+  const requested: string[] = [];
+  const fetch = vi.fn(async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    requested.push(path);
+    // a.js is cut short; b.js is still downloading when a.js fails.
+    if (path === '/a.js') return new Response('x');
+    if (path === '/b.js') await slow;
+    return new Response('ok');
+  });
+  vi.stubGlobal('fetch', fetch);
+  try {
+    const install = lifecycle('install');
+    let settled = false;
+    void install?.catch(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => {
+      expect(requested).toContain('/b.js');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The install waits for b.js instead of deleting the cache under it.
+    expect(settled).toBe(false);
+    release(undefined);
+    await expect(install).rejects.toThrow('content differs');
+    expect(store.has(cacheName(many))).toBe(false);
+    // No new download starts after the failure.
+    expect(requested.length).toBeLessThan(files.length);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
