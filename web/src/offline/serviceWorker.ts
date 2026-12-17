@@ -92,15 +92,28 @@ function appPage(scope: string, url: string): boolean {
   );
 }
 
+// Runs `task` over `items`, at most `limit` at a time. After the first
+// failure no new task starts, and the call settles only once every running
+// task has finished, so a caller's cleanup cannot race a late cache write.
 async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>) {
   let next = 0;
+  let failed = false;
   const lane = async (): Promise<void> => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const item = items[next++] as T;
-      await task(item);
+      try {
+        await task(item);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  const lanes = await Promise.allSettled(
+    Array.from({ length: Math.min(limit, items.length) }, lane),
+  );
+  const rejected = lanes.find((lane) => lane.status === 'rejected');
+  if (rejected) throw rejected.reason;
 }
 
 export function installServiceWorker(

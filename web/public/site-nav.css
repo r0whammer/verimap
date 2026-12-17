@@ -1,0 +1,42 @@
+/* Shared navigation between the VeriMap pages (map app, live viewer, phone
+   camera, depth scan, docs). Each page includes the same <nav class="site-nav">
+   and marks its own link with aria-current="page". */
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid #35505e;
+  font:
+    600 0.95rem/1.2 system-ui,
+    sans-serif;
+}
+.site-nav .site-brand {
+  margin-right: 0.5rem;
+  color: #edf6ff;
+  font-weight: 700;
+}
+.site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  border-radius: 0.5rem;
+  color: #73e8c6;
+  text-decoration: none;
+}
+.site-nav a:hover {
+  text-decoration: underline;
+}
+.site-nav a:focus-visible {
+  outline: 2px solid #73e8c6;
+  outline-offset: 2px;
+}
+.site-nav a[aria-current='page'] {
+  background: #132a38;
+  color: #edf6ff;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}

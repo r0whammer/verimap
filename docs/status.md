@@ -359,6 +359,15 @@ Phone-path tracking: #63. Simulated LiDAR
   checks it in Chromium (desktop and Pixel 7 emulation), Firefox and WebKit,
   and `test-wasm` checks it in the browser WASM build. No private Pixel 7
   walk or surveyed/GPS alignment has been verified.
+- **One site with shared navigation.** The map app, live viewer, phone camera,
+  WebXR depth scan and docs share one navigation bar, and the live LAN server
+  (`just demo-lan <ip> live`) serves all of them from one origin, rendering the
+  repository docs at `/docs/` ([demo LAN](demo-lan.md)). Verified with
+  `web/scripts/test-site-unit.mjs` (renderer escaping, link safety, path
+  refusals; part of `pnpm test`) and `web/scripts/test-site.mjs`, which walks
+  live viewer → docs → a doc → phone camera → built map app in headless
+  Chromium through a loopback server and checks the docs CSP and refusals.
+  Not checked on a phone yet.
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.

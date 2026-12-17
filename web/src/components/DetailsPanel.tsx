@@ -13,6 +13,14 @@ import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
 import { ObjectList } from './ObjectList.tsx';
 
+const SITE_PAGES = [
+  ['/', 'Map app'],
+  ['/live.html', 'Live viewer'],
+  ['/camera.html', 'Phone camera'],
+  ['/pixel.html', 'WebXR depth scan'],
+  ['/docs/', 'Docs'],
+] as const;
+
 export interface DetailsPanelProps {
   pointBudget: number;
   pointCount: number;
@@ -135,6 +143,15 @@ export function DetailsPanel({
       </header>
 
       <div className="panel-body" id={bodyId}>
+        {/* Same links as the other pages (public/site-nav.css); /docs/ is
+            rendered by the LAN demo server (docs/demo-lan.md). */}
+        <nav className="site-nav" aria-label="VeriMap pages">
+          {SITE_PAGES.map(([href, label]) => (
+            <a key={href} href={href} aria-current={href === '/' ? 'page' : undefined}>
+              {label}
+            </a>
+          ))}
+        </nav>
         {selection !== null && (
           <section aria-labelledby={heading('selection')}>
             <div className="section-heading">
