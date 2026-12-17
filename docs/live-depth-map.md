@@ -73,4 +73,5 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
 - **Position:** in local mode the phone is assumed to stay where it started. Walking smears the map until visual odometry supplies poses. In GPS mode, whole frames inherit several metres of GPS error.
 - **Time and orientation:** frame-to-orientation pairing uses an assumed receive latency. Fast turns therefore rotate points by the latency error.
 - **Geometry assumptions:** the floor is assumed level and the camera height fixed. Stairs, slopes and cluttered floors fail the fit or bias the scale.
+- **Fusion:** each cell's point counts are summed across accepted frames and halved past 64 points, so a single noisy frame cannot flip a well-observed cell. This damps flicker but cannot fix a wrong pose or scale, and the fused state is held in the live session, not the journal (replaying committed events is unaffected).
 - **Map representation:** the 1 m height-grid cells cannot represent overhangs. Free space between the camera and a surface is not carved. Cells are only written where points land.
