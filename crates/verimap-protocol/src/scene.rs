@@ -320,6 +320,11 @@ pub struct TimelineDto {
     /// in memory only; `live_*` then mean the end of the capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<CaptureDto>,
+    /// Set while the view follows a gateway's scene as a replica. `live_*`
+    /// and `journal_events` then describe the replica, which keeps no
+    /// journal of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
     /// Live or review.
     pub mode: ViewModeDto,
     /// Scene tick shown.

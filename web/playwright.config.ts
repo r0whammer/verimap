@@ -5,6 +5,11 @@ import { defineConfig, devices } from '@playwright/test';
 // production build served by `vite preview` on loopback. VERIMAP_E2E_PORT
 // picks another loopback port when 4173 is already in use.
 const port = Number(process.env['VERIMAP_E2E_PORT'] ?? 4173);
+// e2e/gateway.spec.ts starts a gateway here; the preview server forwards
+// /v1 to it so the page and gateway share an origin. Set before workers
+// start, so they inherit it.
+process.env['VERIMAP_E2E_GATEWAY_PORT'] ??= String(port + 1);
+const gatewayPort = Number(process.env['VERIMAP_E2E_GATEWAY_PORT']);
 const chromium = {
   launchOptions: {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
@@ -44,5 +49,6 @@ export default defineConfig({
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: !process.env['CI'],
     timeout: 30_000,
+    env: { VERIMAP_GATEWAY_URL: `http://127.0.0.1:${gatewayPort}` },
   },
 });

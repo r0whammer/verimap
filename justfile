@@ -127,8 +127,10 @@ demo-lan host="" mode="app": build
 demo-lan-cert host:
     scripts/demo-lan.sh --cert "{{ host }}"
 
-# Browser end-to-end tests (desktop and mobile emulation) against a production build
+# Browser end-to-end tests (desktop and mobile emulation) against a production build.
+# The shared-scene test starts target/debug/verimap-gateway on its own port.
 e2e: build
+    cargo build --locked -p verimap-gateway
     cd web && verimap-xvfb pnpm run e2e
 
 # Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)

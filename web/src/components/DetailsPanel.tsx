@@ -11,7 +11,7 @@ import type { Pick, ViewMode } from '../map/CesiumMap.ts';
 import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
-import { CLASS_LABEL } from './labels.ts';
+import { CLASS_LABEL, GATEWAY_STATE_LABEL, gatewayDetail, pendingLabel } from './labels.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 const SITE_PAGES = [
@@ -72,6 +72,136 @@ const CORE_LABEL: Record<CoreStatus['state'], string> = {
   failed: 'Failed',
 };
 
+/** Connect form, or the gateway link, pending edits, and the explicit way
+ * back to an independent local session. Gateway text renders as text. */
+function SharedScene({ session, connected }: { session: Session; connected: boolean }) {
+  const [token, setToken] = useState('');
+  const { gateway } = session;
+  if (!connected) {
+    return (
+      <>
+        <p className="muted">
+          Follow the scene of the VeriMap gateway that serves this page. Its edits are shared with
+          every viewer. Without the session token the view is read-only.
+        </p>
+        <label className="field">
+          Session token (optional)
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={token}
+            onChange={(e) => {
+              setToken(e.target.value.trim());
+            }}
+          />
+        </label>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={session.transferring}
+            onClick={() => {
+              void session.connectGateway(token);
+              setToken('');
+            }}
+          >
+            Connect to gateway
+          </button>
+        </div>
+      </>
+    );
+  }
+  const status = gateway?.status;
+  return (
+    <>
+      <dl>
+        <dt>Gateway</dt>
+        <dd>
+          <span
+            className={`badge badge-gateway-${status?.state ?? 'connecting'}`}
+            data-testid="gateway-status"
+            data-current={status?.current === true}
+            role="status"
+          >
+            {status ? GATEWAY_STATE_LABEL[status.state] : 'Connecting'}
+          </span>
+        </dd>
+        {status && (
+          <>
+            <dt>Replica</dt>
+            <dd data-testid="gateway-detail">{gatewayDetail(status)}</dd>
+            <dt>Editing</dt>
+            <dd data-testid="gateway-editing">
+              {status.can_edit
+                ? 'On. Edits go to the gateway and show as pending until it confirms them.'
+                : status.writer
+                  ? 'Off while the gateway is unreachable. The cached scene can still be inspected.'
+                  : 'Off: read-only without the session token.'}
+            </dd>
+            {status.fault != null && (
+              <>
+                <dt>Last fault</dt>
+                <dd>{status.fault}</dd>
+              </>
+            )}
+            {status.error != null && (
+              <>
+                <dt>Last error</dt>
+                <dd data-testid="gateway-error">{status.error}</dd>
+              </>
+            )}
+            <dt>Counts</dt>
+            <dd data-testid="gateway-counts">
+              {status.counters.applied} applied, {status.counters.duplicates} duplicate,{' '}
+              {status.counters.conflicts} conflicting, {status.counters.gaps} gaps,{' '}
+              {status.counters.resnapshots} checkpoints, {status.counters.disconnects} disconnects
+            </dd>
+          </>
+        )}
+      </dl>
+      {gateway && gateway.pending.length > 0 && (
+        <>
+          <h3>Pending edits</h3>
+          <ul className="pending-edits" data-testid="pending-edits">
+            {gateway.pending.map((p) => (
+              <li key={p.id} data-state={p.state.state}>
+                <span>
+                  <strong>{p.summary}</strong>: {pendingLabel(p.state)}
+                </span>
+                {(p.state.state === 'refused' || p.state.state === 'unknown') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      session.dismissPending(p.id);
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div className="actions">
+        <button
+          type="button"
+          disabled={session.transferring}
+          onClick={() => {
+            void session.leaveGateway();
+          }}
+        >
+          Start independent local session
+        </button>
+      </div>
+      <p className="muted">
+        Stops following the gateway and shows this browser&apos;s own session again. Changes made
+        there stay in this browser and never reach the gateway.
+      </p>
+    </>
+  );
+}
+
 /** Sidebar on wide screens, collapsible bottom sheet on narrow ones. All
  * text from the core (site name, labels, messages) is rendered as text. */
 export function DetailsPanel({
@@ -99,6 +229,7 @@ export function DetailsPanel({
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
   const { core, scene } = session;
+  const connected = scene?.timeline.connected === true;
   const faulted =
     scene !== null && (scene.stats.camera_faults !== '0' || scene.stats.pose_faults !== '0');
   const toggle = (
@@ -124,10 +255,11 @@ export function DetailsPanel({
         <div>
           <h1>VeriMap</h1>
           <p className="muted">
-            {scene?.timeline.capture
-              ? 'Recorded phone data'
-              : 'Simulated sensors on a synthetic site'}{' '}
-            — no live data
+            {connected
+              ? 'Shared scene from the gateway'
+              : scene?.timeline.capture
+                ? 'Recorded phone data — no live data'
+                : 'Simulated sensors on a synthetic site — no live data'}
           </p>
         </div>
         <button
@@ -153,6 +285,12 @@ export function DetailsPanel({
             </a>
           ))}
         </nav>
+        {core.state === 'ready' && (
+          <section aria-labelledby={heading('gateway')}>
+            <h2 id={heading('gateway')}>Shared scene</h2>
+            <SharedScene session={session} connected={connected} />
+          </section>
+        )}
         {selection !== null && (
           <section aria-labelledby={heading('selection')}>
             <div className="section-heading">
@@ -213,7 +351,7 @@ export function DetailsPanel({
                 }}
               />
             </label>
-            {!scene.timeline.capture && (
+            {!scene.timeline.capture && !connected && (
               <>
                 <h3>Live sensor status</h3>
                 <dl>
@@ -276,7 +414,9 @@ export function DetailsPanel({
         {core.state === 'ready' && scene && (
           <section aria-labelledby={heading('session')}>
             <h2 id={heading('session')}>Session</h2>
-            {scene.timeline.capture ? (
+            {connected ? (
+              <p>Following the gateway. This browser&apos;s own session is kept unchanged.</p>
+            ) : scene.timeline.capture ? (
               <p>Recorded phone capture ({scene.timeline.capture.frames} frames)</p>
             ) : (
               <>
@@ -321,7 +461,7 @@ export function DetailsPanel({
               </>
             )}
             <dl>
-              {!scene.timeline.capture && (
+              {!scene.timeline.capture && !connected && (
                 <>
                   <dt>Simulator</dt>
                   <dd>
@@ -332,7 +472,11 @@ export function DetailsPanel({
               <dt>Journal</dt>
               <dd data-testid="journal">
                 {scene.timeline.journal_events} of {scene.timeline.journal_limit} events{' '}
-                {scene.timeline.capture ? '(in memory only)' : '(saved in this browser)'}
+                {connected
+                  ? 'applied from the gateway (not saved in this browser)'
+                  : scene.timeline.capture
+                    ? '(in memory only)'
+                    : '(saved in this browser)'}
               </dd>
               <dt>Detections</dt>
               <dd data-testid="ingest-stats">
@@ -341,7 +485,7 @@ export function DetailsPanel({
                 {scene.stats.duplicates} duplicate, {scene.stats.late} late, {scene.stats.rejected}{' '}
                 rejected
               </dd>
-              {!scene.timeline.capture && (
+              {!scene.timeline.capture && !connected && (
                 <>
                   <dt>Live queue peaks</dt>
                   <dd
@@ -390,7 +534,7 @@ export function DetailsPanel({
               The hash covers the canonical scene state in this view; replaying the same journal
               gives the same hash.
             </p>
-            {!scene.timeline.capture && (
+            {!scene.timeline.capture && !connected && (
               <>
                 <h3>Session file</h3>
                 {faulted ? (

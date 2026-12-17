@@ -93,7 +93,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.9: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.10: scene deltas, edits, review, state hash, gateway following, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -549,7 +549,7 @@ Phone-path tracking: #63. Simulated LiDAR
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
   events. Sensor input and durable checkpoints remain planned.
-- Replica sync (#28, partial): `verimap_domain::Replica` and
+- Replica sync (#28): `verimap_domain::Replica` and
   `verimap_protocol::replica::ReplicaClient` bootstrap from
   `GET /v1/checkpoint`, detect gaps and fetch missing events, ignore equal
   repeats and resnapshot on conflicts, take a newer checkpoint when slow,
@@ -558,8 +558,35 @@ Phone-path tracking: #63. Simulated LiDAR
   tests run the replica against a real server over HTTP and WebSocket for
   bootstrap at N, a lost frame, a repeat and a forged conflict, a slow
   subscriber, and a dropped stream with and without a backlog the gateway
-  will stream. Not done: the browser worker transport, the connection and
-  age display in the UI, and any browser or phone test of connected mode.
+  will stream.
+- Connected mode in the browser (#28, #29): the core worker runs the same
+  replica in WASM. TypeScript only performs its fetch/WebSocket actions on
+  the page's origin and reports a monotonic time. A stream that never opens
+  is probed over HTTP, because browsers hide the upgrade refusal
+  ([protocol.md](protocol.md#following-a-gateway-010)). The Shared scene
+  panel and the timeline badge show the link state, applied/known sequence,
+  events behind, gaps, resyncs, time since the gateway last sent anything,
+  and counters. They are green only when the Rust status is `current` for
+  the same site. Edits are validated in Rust, posted with the session
+  token and listed as pending (sending, accepted, refused or unconfirmed)
+  until the replica applies them. They are never applied locally. Without
+  a token, or while the gateway is unreachable, editing is off and the
+  cached scene stays inspectable. "Start independent local session" is the
+  only way back to a local writer. WASM unit tests drive a fake gateway
+  through bootstrap, gaps, an equal repeat, slow-client resync,
+  refusals, disconnect/reconnect, a wrong-site checkpoint and every edit
+  mapping (conflicting duplicates are covered by the replica and gateway
+  tests above, not again in WASM). `e2e/gateway.spec.ts` starts a real
+  gateway behind the Vite proxy. A desktop Chromium page and a Pixel
+  7-emulated context (Playwright device profile, Chromium, touch) follow
+  one scene: a held
+  command stays pending, then both show the marker. When the gateway stops,
+  both show Disconnected, the desktop cannot edit, and the phone can still
+  select the cached marker. After a restart both are current again, a stale
+  token is refused, the desktop reconnects with the new token, and the phone
+  leaves for a local session. **No physical phone was used.** Firefox and
+  WebKit were not tested for connected mode. TLS for a LAN phone still needs
+  a same-origin reverse proxy; this was not tried.
 
 ### Debug truth (#9)
 

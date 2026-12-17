@@ -203,6 +203,7 @@ body {
 }
 
 input[type='text'],
+input[type='password'],
 input[type='search'],
 input[type='number'],
 select {
@@ -686,6 +687,45 @@ ul.problem {
 
 .mode-capture {
   color: var(--warn);
+}
+
+/* Gateway replica: green only when current. The text names every state. */
+.mode-gateway-current,
+.badge-gateway-current {
+  color: var(--ok);
+}
+
+.mode-gateway-stale,
+.badge-gateway-catching_up,
+.badge-gateway-resyncing,
+.badge-gateway-connecting {
+  color: var(--warn);
+}
+
+.badge-gateway-reconnecting,
+.badge-gateway-wrong_site {
+  color: var(--danger);
+}
+
+.pending-edits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pending-edits li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.pending-edits li[data-state='refused'],
+.pending-edits li[data-state='unknown'] {
+  color: var(--danger);
 }
 
 /* Shared page navigation; same links as public/site-nav.css, in the app palette. */

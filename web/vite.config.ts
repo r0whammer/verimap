@@ -6,7 +6,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { defineConfig, type Plugin, type Rolldown } from 'vite';
+import { defineConfig, type Plugin, type ProxyOptions, type Rolldown } from 'vite';
 import { PROTOCOL_VERSION } from './src/generated/protocol.ts';
 import { parseManifest } from './src/offline/bundle.ts';
 
@@ -235,6 +235,20 @@ function lazyMap(): Plugin {
 
 const lan = process.env['VERIMAP_LAN_PREVIEW'] === '1' ? lanPreview() : undefined;
 
+// The gateway must be same-origin (docs/gateway.md). With VERIMAP_GATEWAY_URL
+// set, the dev and preview servers forward /v1 (HTTP and WebSocket) to it.
+// The browser's Origin header is passed on unchanged, so the gateway still
+// checks this page's origin against its --allow-origin list.
+function gatewayProxy(): Record<string, ProxyOptions> {
+  const target = process.env['VERIMAP_GATEWAY_URL'] ?? '';
+  if (target === '') return {};
+  if (!/^https?:\/\/[^/]+$/.test(target)) {
+    throw new Error('VERIMAP_GATEWAY_URL must look like http://127.0.0.1:8740 (docs/gateway.md).');
+  }
+  return { '/v1': { target, ws: true, changeOrigin: false } };
+}
+const proxy = gatewayProxy();
+
 // Production pages may load only what they ship: no CDN, telemetry, map
 // service, or other origin. 'wasm-unsafe-eval' permits compiling the core's
 // WebAssembly; data:/blob: cover locally generated imagery and Cesium's
@@ -275,8 +289,8 @@ export default defineConfig({
     __VERIMAP_SW__: JSON.stringify(false),
   },
   // Loopback only by default; LAN exposure is an explicit, documented step.
-  server: { host: '127.0.0.1', port: 5173, strictPort: true },
-  preview: lan?.preview ?? { host: '127.0.0.1', port: 4173, strictPort: true },
+  server: { host: '127.0.0.1', port: 5173, strictPort: true, proxy },
+  preview: { ...(lan?.preview ?? { host: '127.0.0.1', port: 4173, strictPort: true }), proxy },
   worker: { format: 'es' },
   build: {
     target: 'es2022',

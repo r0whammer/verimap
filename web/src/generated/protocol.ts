@@ -49,6 +49,22 @@ export type CoreEvent =
       type: 'state_hash';
     }
   | {
+      pending: PendingEditDto;
+      type: 'pending';
+    }
+  | {
+      /**
+       * Edits sent but not yet visible in the replica, oldest first.
+       */
+      pending: PendingEditDto[];
+      status: GatewayStatusDto;
+      type: 'gateway';
+      /**
+       * Scene changes since the previous push, when there are any.
+       */
+      update?: SceneUpdateDto | null;
+    }
+  | {
       core_protocol: ProtocolVersion;
       type: 'incompatible';
       ui_protocol: ProtocolVersion;
@@ -122,6 +138,96 @@ export type SourceHealthDto = 'healthy' | 'degraded' | 'missing';
  * via the `definition` "ViewModeDto".
  */
 export type ViewModeDto = 'live' | 'review';
+/**
+ * Where a pending edit stands.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "PendingStateDto".
+ */
+export type PendingStateDto =
+  | {
+      state: 'sending';
+    }
+  | {
+      sequence: U64String;
+      state: 'accepted';
+    }
+  | {
+      /**
+       * Machine-readable reason from the gateway.
+       */
+      code: string;
+      /**
+       * Explanation.
+       */
+      message: string;
+      state: 'refused';
+    }
+  | {
+      /**
+       * What failed.
+       */
+      message: string;
+      state: 'unknown';
+    };
+/**
+ * The gateway stream's state (`verimap_domain::LinkState`). The worker
+ * starts its replica at once, so it is never idle.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayLinkDto".
+ */
+export type GatewayLinkDto = 'connecting' | 'open' | 'waiting';
+/**
+ * One summary of the replica for display. Only `current` may be shown as
+ * up to date.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayStateDto".
+ */
+export type GatewayStateDto =
+  'current' | 'catching_up' | 'resyncing' | 'connecting' | 'reconnecting' | 'wrong_site';
+/**
+ * A transport step the worker performs for the core while it follows a
+ * gateway. URLs are relative to the page's origin.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayActionDto".
+ */
+export type GatewayActionDto =
+  | {
+      type: 'fetch_checkpoint';
+    }
+  | {
+      after: U64String;
+      connection: U64String;
+      type: 'subscribe';
+    }
+  | {
+      type: 'disconnect';
+    }
+  | {
+      after: U64String;
+      limit: U64String;
+      type: 'fetch_events';
+    }
+  | {
+      after: U64String;
+      connection: U64String;
+      type: 'probe';
+    }
+  | {
+      /**
+       * The `OperatorCommandDto` JSON.
+       */
+      body: string;
+      pending: U64String;
+      /**
+       * The bearer token.
+       */
+      token: string;
+      type: 'post_command';
+    };
 /**
  * A request from the UI thread.
  *
@@ -271,6 +377,21 @@ export type UiRequest =
     }
   | {
       type: 'close_capture';
+    }
+  | {
+      /**
+       * The gateway's session token, needed to edit. Without one the
+       * view is read-only. Kept in worker memory only, never saved.
+       */
+      token?: string | null;
+      type: 'connect_gateway';
+    }
+  | {
+      type: 'leave_gateway';
+    }
+  | {
+      id: U64String;
+      type: 'dismiss_pending';
     };
 /**
  * Fault applied to one simulated source during a live advance.
@@ -294,6 +415,7 @@ export type FaultDto =
  */
 export interface WorkerBridge {
   event: CoreEvent;
+  outbox: GatewayOutboxDto;
   request: UiRequest;
 }
 /**
@@ -568,6 +690,12 @@ export interface TimelineDto {
    * in memory only; `live_*` then mean the end of the capture.
    */
   capture?: CaptureDto | null;
+  /**
+   * Set while the view follows a gateway's scene as a replica. `live_*`
+   * and `journal_events` then describe the replica, which keeps no
+   * journal of its own.
+   */
+  connected?: boolean;
   journal_events: U64String;
   journal_limit: U64String;
   live_sequence: U64String;
@@ -756,6 +884,104 @@ export interface UnresolvedDto {
   source_session: number;
 }
 /**
+ * An edit sent to the gateway that the replica does not show yet.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "PendingEditDto".
+ */
+export interface PendingEditDto {
+  id: U64String;
+  state: PendingStateDto;
+  /**
+   * What the edit does. Render as text only.
+   */
+  summary: string;
+}
+/**
+ * The replica's status (`verimap_domain::ReplicaStatus`) for the UI.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayStatusDto".
+ */
+export interface GatewayStatusDto {
+  /**
+   * Milliseconds since the gateway last sent anything. The gateway
+   * sends no heartbeats, so this grows on an idle open stream.
+   */
+  age_ms?: U64String | null;
+  behind: U64String;
+  /**
+   * Edits are accepted now: a token was given and the stream is open.
+   */
+  can_edit: boolean;
+  counters: GatewayCountersDto;
+  /**
+   * True only when the stream is open and every known event is applied.
+   */
+  current: boolean;
+  /**
+   * The most recent transport or decoding error. Render as text only.
+   */
+  error?: string | null;
+  /**
+   * The replica's most recent fault. Render as text only.
+   */
+  fault?: string | null;
+  /**
+   * Events are missing before buffered ones.
+   */
+  gap: boolean;
+  head: U64String;
+  link: GatewayLinkDto;
+  /**
+   * A checkpoint is being fetched.
+   */
+  resyncing: boolean;
+  /**
+   * Milliseconds until the next retry, while waiting.
+   */
+  retry_in_ms?: U64String | null;
+  /**
+   * Last applied sequence; absent before the first checkpoint.
+   */
+  sequence?: U64String | null;
+  state: GatewayStateDto;
+  /**
+   * A token was given, so edits can be sent.
+   */
+  writer: boolean;
+}
+/**
+ * Counts since the replica started.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayCountersDto".
+ */
+export interface GatewayCountersDto {
+  applied: U64String;
+  conflicts: U64String;
+  disconnects: U64String;
+  duplicates: U64String;
+  gaps: U64String;
+  resnapshots: U64String;
+}
+/**
+ * What the core returns to the worker after each gateway input.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "GatewayOutboxDto".
+ */
+export interface GatewayOutboxDto {
+  /**
+   * Transport steps, in order.
+   */
+  actions: GatewayActionDto[];
+  /**
+   * A [`CoreEvent::Gateway`] to post to the UI, when anything changed.
+   */
+  push?: CoreEvent | null;
+}
+/**
  * A position the UI picked, in scene-frame metres. The core quantizes it
  * to millimetres and validates it against the site.
  *
@@ -801,4 +1027,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 9 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 10 };

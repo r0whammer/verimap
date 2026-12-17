@@ -1,6 +1,11 @@
 // The worker owns both the speculative Rust session and its durable prefix.
 // Never publish a speculative update or reuse the core after a failed write.
-import type { CoreEvent, UiRequest } from '../generated/protocol.ts';
+import type {
+  CoreEvent,
+  GatewayActionDto,
+  GatewayOutboxDto,
+  UiRequest,
+} from '../generated/protocol.ts';
 import init, { Core, debug_truth } from '../wasm/verimap_core.js';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -276,6 +281,151 @@ let core: Core;
 let journal: Journal | undefined;
 let failure: string | undefined;
 
+function monotonicMs(): bigint {
+  return BigInt(Math.floor(performance.now()));
+}
+
+/** Stops the worker like a failed write: the bridge leaves Ready for Failed. */
+function stop(reason: string): void {
+  if (failure) return;
+  journal?.db.close();
+  failure = `Session stopped. ${reason} Reload to continue.`;
+  self.postMessage({ type: 'error', code: 'internal', message: failure } satisfies CoreEvent);
+}
+
+// While the view follows a gateway, this moves bytes for the core and
+// nothing else: it performs the core's actions with fetch and one
+// WebSocket, and reports each answer, frame and close back to it. The
+// gateway is same-origin (docs/gateway.md), so URLs are relative.
+// Bootstrap, gaps, duplicates, flow control, reconnects and pending edits
+// are decided in Rust (crates/verimap-wasm/src/gateway.rs).
+class GatewayTransport {
+  #socket: WebSocket | null = null;
+  #timer: ReturnType<typeof setInterval> | undefined;
+
+  /** Performs an outbox from the core and posts its push to the UI. */
+  run(json: string): void {
+    const outbox = JSON.parse(json) as GatewayOutboxDto;
+    if (outbox.push) self.postMessage(outbox.push);
+    for (const action of outbox.actions) this.#perform(action);
+    // Ticks drive retries after a backoff and refresh the age shown.
+    if (outbox.push && this.#timer === undefined) {
+      this.#timer = setInterval(() => {
+        this.#guard(() => core.gateway_tick(monotonicMs()));
+      }, 1_000);
+    } else if (!outbox.push && this.#timer !== undefined) {
+      clearInterval(this.#timer);
+      this.#timer = undefined;
+    }
+  }
+
+  #guard(step: () => string): void {
+    if (failure) return;
+    try {
+      this.run(step());
+    } catch (error) {
+      this.#close();
+      clearInterval(this.#timer);
+      stop(`Gateway transport failed: ${String(error)}`);
+    }
+  }
+
+  #input(kind: string, tag: bigint, status: number, body: string): void {
+    this.#guard(() => core.gateway_input(kind, tag, status, body, monotonicMs()));
+  }
+
+  #perform(action: GatewayActionDto): void {
+    switch (action.type) {
+      case 'fetch_checkpoint':
+        void this.#get('/v1/checkpoint', 'checkpoint', 0n);
+        break;
+      case 'fetch_events':
+        void this.#get(`/v1/events?after=${action.after}&limit=${action.limit}`, 'events', 0n);
+        break;
+      case 'probe':
+        void this.#get(
+          `/v1/events?after=${action.after}&limit=1`,
+          'probe',
+          BigInt(action.connection),
+        );
+        break;
+      case 'subscribe':
+        this.#subscribe(BigInt(action.connection), action.after);
+        break;
+      case 'disconnect':
+        this.#close();
+        break;
+      case 'post_command':
+        void this.#post(action.pending, action.body, action.token);
+        break;
+    }
+  }
+
+  // Status 0 reports a request that got no answer at all.
+  async #get(path: string, kind: string, tag: bigint): Promise<void> {
+    let status = 0;
+    let body = '';
+    try {
+      const response = await fetch(path, { cache: 'no-store' });
+      status = response.status;
+      body = await response.text();
+    } catch {
+      // No answer at all: reported as status 0.
+    }
+    this.#input(kind, tag, status, body);
+  }
+
+  async #post(pending: string, command: string, token: string): Promise<void> {
+    let status = 0;
+    let body = '';
+    try {
+      const response = await fetch('/v1/commands', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: command,
+      });
+      status = response.status;
+      body = await response.text();
+    } catch {
+      // No answer at all: reported as status 0.
+    }
+    this.#input('ack', BigInt(pending), status, body);
+  }
+
+  #subscribe(connection: bigint, after: string): void {
+    this.#close();
+    const url = new URL(`/v1/stream?after=${after}`, self.location.href);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(url);
+    let opened = false;
+    socket.onopen = () => {
+      opened = true;
+    };
+    socket.onmessage = (event: MessageEvent<unknown>) => {
+      if (this.#socket !== socket) return;
+      // The gateway sends text only; anything else fails to decode in Rust.
+      this.#input('frame', connection, 0, typeof event.data === 'string' ? event.data : '');
+    };
+    // A browser hides why an upgrade failed; the core probes over HTTP.
+    socket.onclose = () => {
+      if (this.#socket !== socket) return;
+      this.#socket = null;
+      this.#input('closed', connection, opened ? 1 : 0, '');
+    };
+    this.#socket = socket;
+  }
+
+  /** Closes the stream without reporting it. */
+  #close(): void {
+    const socket = this.#socket;
+    this.#socket = null;
+    socket?.close();
+  }
+}
+
+const gateway = new GatewayTransport();
+
 async function answer(request: UiRequest): Promise<CoreEvent> {
   if (request.type === 'open_capture') {
     // Bulk path like import. A capture replays into its own scene in Rust and
@@ -343,6 +493,8 @@ if (self.name === 'verimap-debug') {
             });
           }
           self.postMessage(reply);
+          // Pending edits to send, a stream to open or close, and status.
+          gateway.run(core.gateway_outbox(monotonicMs()));
           return;
         } catch (error) {
           journal?.db.close();

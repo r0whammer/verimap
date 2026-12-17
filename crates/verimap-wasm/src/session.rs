@@ -3,8 +3,12 @@ use verimap_domain::{
     EXPIRE_AFTER_TICKS, ObjectId, STALE_AFTER_TICKS, ScenePoint, SceneStore, Slot, TICK_MS,
 };
 use verimap_protocol::bridge::{
-    CoreEvent, ErrorCode, PlacedPointDto, RequestError, UiRequest, parse_request,
+    CoreEvent, ErrorCode, GatewayActionDto, GatewayOutboxDto, PlacedPointDto, RequestError,
+    UiRequest, parse_request,
 };
+use verimap_protocol::replica::ViewChange;
+
+use crate::gateway::{Connected, GatewayInput};
 use verimap_protocol::scene::{
     AnnotationDto, CaptureDto, ChunkDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto,
     ProblemDto, SceneUpdateDto, SessionDto, SourceHealthDto, TimelineDto, UnresolvedDto,
@@ -44,16 +48,19 @@ struct Capture {
     view: Review,
 }
 
-/// Core state for one worker: the negotiated protocol, the live local
-/// session, an optional review of its history, and an optional recorded
-/// capture shown instead of both. Platform independent, so native tests
-/// cover exactly what the WASM build runs.
+/// Core state for one worker: negotiated protocol, live local session,
+/// optional review, a recorded capture shown instead of both, and a gateway
+/// replica shown instead of all of them. Platform independent, so native
+/// tests cover exactly what the WASM build runs.
 #[derive(Debug, Default)]
 pub struct CoreSession {
     negotiated: Option<ProtocolVersion>,
     live: Option<LocalSession>,
     review: Option<Review>,
     capture: Option<Capture>,
+    gateway: Option<Connected>,
+    /// Transport steps left after the gateway was dropped.
+    leftover: Vec<GatewayActionDto>,
 }
 
 impl CoreSession {
@@ -77,36 +84,29 @@ impl CoreSession {
         serde_json::to_string(&event).unwrap_or_else(|_| SERIALIZE_FAILED.to_owned())
     }
 
-    /// Handles one validated request.
-    pub fn handle(&mut self, request: UiRequest) -> CoreEvent {
-        if let UiRequest::Hello { protocol, .. } = request {
-            return self.hello(protocol);
-        }
-        let (Some(_), Some(live)) = (self.negotiated, self.live.as_mut()) else {
-            return error(ErrorCode::HandshakeRequired, "send hello first");
+    /// Worker transport steps and a UI status push; call after each request.
+    pub fn gateway_outbox(&mut self, now_ms: u64) -> GatewayOutboxDto {
+        let mut actions = std::mem::take(&mut self.leftover);
+        let Some(gateway) = self.gateway.as_mut() else {
+            return GatewayOutboxDto {
+                actions,
+                push: None,
+            };
         };
-        let result = match request {
-            UiRequest::OpenCapture { capture } => open_capture(&capture).map(|capture| {
-                let update = capture_update(&capture, None);
-                self.capture = Some(capture);
-                CoreEvent::Scene { update }
+        actions.extend(gateway.take_actions());
+        let update = match gateway.take_view_change() {
+            ViewChange::None => None,
+            ViewChange::Delta(changes) => Some(gateway_update(gateway, Some(&changes))),
+            ViewChange::Replace => Some(gateway_update(gateway, None)),
+        };
+        GatewayOutboxDto {
+            actions,
+            push: Some(CoreEvent::Gateway {
+                status: gateway.status(now_ms),
+                pending: gateway.pending(),
+                update,
             }),
-            UiRequest::CloseCapture {} => match self.capture.take() {
-                // The demo view comes back exactly as it was left.
-                Some(_) => Ok(CoreEvent::Scene {
-                    update: full_update(live, self.review.as_ref()),
-                }),
-                None => Err(RequestError::new(
-                    ErrorCode::WrongMode,
-                    "no capture is open",
-                )),
-            },
-            request => match self.capture.as_mut() {
-                Some(capture) => handle_capture(capture, request),
-                None => handle_negotiated(live, &mut self.review, request),
-            },
-        };
-        result.unwrap_or_else(Into::into)
+        }
     }
 
     fn hello(&mut self, ui_protocol: ProtocolVersion) -> CoreEvent {
@@ -135,6 +135,9 @@ impl CoreSession {
         // A repeated hello returns to the live view.
         self.review = None;
         self.capture = None;
+        if self.gateway.take().is_some() {
+            self.leftover.push(GatewayActionDto::Disconnect {});
+        }
         let store = live.authority().store();
         CoreEvent::Ready {
             protocol: PROTOCOL_VERSION,
@@ -152,6 +155,149 @@ impl CoreSession {
             scene: full_update(live, None),
         }
     }
+
+    /// Handles one validated request.
+    pub fn handle(&mut self, request: UiRequest) -> CoreEvent {
+        if let UiRequest::Hello { protocol, .. } = request {
+            return self.hello(protocol);
+        }
+        let (Some(_), Some(live)) = (self.negotiated, self.live.as_mut()) else {
+            return error(ErrorCode::HandshakeRequired, "send hello first");
+        };
+        let result = match (request, self.gateway.as_mut()) {
+            (UiRequest::ConnectGateway { .. }, Some(_)) => Err(RequestError::new(
+                ErrorCode::WrongMode,
+                "already following the gateway",
+            )),
+            (UiRequest::ConnectGateway { token }, None) => {
+                let connected = Connected::new(live.authority().store().site().clone(), token);
+                let update = gateway_update(&connected, None);
+                // The capture is discarded; the demo session and its review stay.
+                self.capture = None;
+                self.gateway = Some(connected);
+                Ok(CoreEvent::Scene { update })
+            }
+            (UiRequest::LeaveGateway {}, Some(_)) => {
+                self.gateway = None;
+                self.leftover.push(GatewayActionDto::Disconnect {});
+                Ok(CoreEvent::Scene {
+                    update: full_update(live, self.review.as_ref()),
+                })
+            }
+            (UiRequest::LeaveGateway {} | UiRequest::DismissPending { .. }, None) => Err(
+                RequestError::new(ErrorCode::WrongMode, "not following a gateway"),
+            ),
+            (request, Some(gateway)) => handle_gateway(gateway, request),
+            (request, None) => handle_local(live, &mut self.review, &mut self.capture, request),
+        };
+        result.unwrap_or_else(Into::into)
+    }
+
+    /// A transport report from the worker; ignored unless following a
+    /// gateway.
+    pub fn gateway_input(&mut self, input: GatewayInput<'_>, now_ms: u64) -> GatewayOutboxDto {
+        if let Some(gateway) = self.gateway.as_mut() {
+            gateway.input(input, now_ms);
+        }
+        self.gateway_outbox(now_ms)
+    }
+
+    /// Periodic call: retries after a backoff and refreshes the age.
+    pub fn gateway_tick(&mut self, now_ms: u64) -> GatewayOutboxDto {
+        if let Some(gateway) = self.gateway.as_mut() {
+            gateway.tick(now_ms);
+        }
+        self.gateway_outbox(now_ms)
+    }
+}
+
+/// Requests on the local side: the demo session, its review, or a capture.
+fn handle_local(
+    live: &mut LocalSession,
+    review: &mut Option<Review>,
+    capture: &mut Option<Capture>,
+    request: UiRequest,
+) -> Result<CoreEvent, RequestError> {
+    match request {
+        UiRequest::OpenCapture { capture: json } => open_capture(&json).map(|opened| {
+            let update = capture_update(&opened, None);
+            *capture = Some(opened);
+            CoreEvent::Scene { update }
+        }),
+        UiRequest::CloseCapture {} => match capture.take() {
+            // The demo view comes back exactly as it was left.
+            Some(_) => Ok(CoreEvent::Scene {
+                update: full_update(live, review.as_ref()),
+            }),
+            None => Err(RequestError::new(
+                ErrorCode::WrongMode,
+                "no capture is open",
+            )),
+        },
+        request => match capture.as_mut() {
+            Some(capture) => handle_capture(capture, request),
+            None => handle_negotiated(live, review, request),
+        },
+    }
+}
+
+/// Requests while following a gateway. Views read the replica; edits are
+/// validated and sent to the gateway, never applied here first.
+fn handle_gateway(gateway: &mut Connected, request: UiRequest) -> Result<CoreEvent, RequestError> {
+    match request {
+        UiRequest::DismissPending { id } => {
+            gateway.dismiss(id.0)?;
+            Ok(CoreEvent::Scene {
+                update: gateway_update(gateway, Some(&Changes::default())),
+            })
+        }
+        UiRequest::GoLive {} => Ok(CoreEvent::Scene {
+            update: gateway_update(gateway, None),
+        }),
+        UiRequest::InspectEntity { id } => {
+            let id = object_id(&id)?;
+            let store = gateway.store().ok_or_else(|| {
+                RequestError::new(ErrorCode::NotFound, "no gateway scene has arrived yet")
+            })?;
+            entity_detail(store, &id, &[])
+        }
+        UiRequest::StateHash {} => gateway.store().map(hash_event).ok_or_else(|| {
+            RequestError::new(ErrorCode::WrongMode, "no gateway scene has arrived yet")
+        }),
+        request => gateway
+            .submit(request)
+            .map(|pending| CoreEvent::Pending { pending }),
+    }
+}
+
+/// The replica's view: complete, or only the objects in `changes`. Before
+/// the first checkpoint (or for another site) the view is empty.
+fn gateway_update(gateway: &Connected, changes: Option<&Changes>) -> SceneUpdateDto {
+    let empty;
+    let store = match gateway.store() {
+        Some(store) => store,
+        None => {
+            empty = SceneStore::new(gateway.site().clone(), 0);
+            &empty
+        }
+    };
+    let n = |v: u64| U64String(v);
+    let timeline = TimelineDto {
+        capture: None,
+        connected: true,
+        mode: ViewModeDto::Live,
+        tick: store.tick().into(),
+        sequence: store.last_sequence().into(),
+        live_tick: store.tick().into(),
+        live_sequence: store.last_sequence().into(),
+        journal_events: n(store.last_sequence()),
+        journal_limit: n(u64::try_from(Authority::DEFAULT_JOURNAL_LIMIT).unwrap_or(u64::MAX)),
+        archive_objects: n(0),
+        archive_object_limit: n(
+            u64::try_from(verimap_sim::ARCHIVE_OBJECT_LIMIT).unwrap_or(u64::MAX)
+        ),
+    };
+    scene_update(timeline, quiet_stats(store), store, changes)
 }
 
 fn error(code: ErrorCode, message: impl Into<String>) -> CoreEvent {
@@ -183,8 +329,13 @@ fn handle_negotiated(
 ) -> Result<CoreEvent, RequestError> {
     let scene = |update| CoreEvent::Scene { update };
     match request {
-        // Handled before negotiation.
-        UiRequest::Hello { .. } | UiRequest::OpenCapture { .. } | UiRequest::CloseCapture {} => {
+        // Handled before this point.
+        UiRequest::Hello { .. }
+        | UiRequest::OpenCapture { .. }
+        | UiRequest::CloseCapture {}
+        | UiRequest::ConnectGateway { .. }
+        | UiRequest::LeaveGateway {}
+        | UiRequest::DismissPending { .. } => {
             Err(RequestError::new(ErrorCode::Internal, "unexpected request"))
         }
         UiRequest::Advance {
@@ -577,19 +728,7 @@ impl<'a> Source<'a> {
         let s = capture.stats;
         Self {
             authority: &capture.authority,
-            // A recording has no live adapters, queues or injected faults.
             stats: IngestStatsDto {
-                queue_input_peak: 0,
-                queue_input_limit: 0,
-                queue_normalized_peak: 0,
-                queue_normalized_limit: 0,
-                queue_dropped: 0,
-                queue_backpressure: 0,
-                freshness_ticks: freshness(capture.authority.store()),
-                camera_faults: 0.into(),
-                pose_faults: 0.into(),
-                pose_health: SourceHealthDto::Missing,
-                detector_health: SourceHealthDto::Missing,
                 received: s.received.into(),
                 unresolved: s.unresolved.into(),
                 accepted: s.accepted.into(),
@@ -597,6 +736,7 @@ impl<'a> Source<'a> {
                 duplicates: s.duplicates.into(),
                 late: s.late.into(),
                 poses: s.poses.into(),
+                ..quiet_stats(capture.authority.store())
             },
             // Captures cannot be exported as demo session files.
             archive_objects: 0,
@@ -623,6 +763,7 @@ fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto 
         } else {
             ViewModeDto::Live
         },
+        connected: false,
         tick: view.tick().into(),
         sequence: view.last_sequence().into(),
         live_tick: authority.store().tick().into(),
@@ -652,6 +793,31 @@ fn freshness(store: &SceneStore) -> Option<u32> {
         .map(|tick| u32::try_from(store.tick().saturating_sub(tick)).unwrap_or(u32::MAX))
 }
 
+/// A view without live adapters, queues or injected faults: a recording or
+/// a gateway replica.
+fn quiet_stats(store: &SceneStore) -> IngestStatsDto {
+    IngestStatsDto {
+        queue_input_peak: 0,
+        queue_input_limit: 0,
+        queue_normalized_peak: 0,
+        queue_normalized_limit: 0,
+        queue_dropped: 0,
+        queue_backpressure: 0,
+        freshness_ticks: freshness(store),
+        camera_faults: 0.into(),
+        pose_faults: 0.into(),
+        pose_health: SourceHealthDto::Missing,
+        detector_health: SourceHealthDto::Missing,
+        received: 0.into(),
+        unresolved: 0.into(),
+        accepted: 0.into(),
+        rejected: 0.into(),
+        duplicates: 0.into(),
+        late: 0.into(),
+        poses: 0.into(),
+    }
+}
+
 fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
     let queues = live.queue_stats();
@@ -679,10 +845,12 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
 
 /// The complete view of the demo session.
 fn full_update(live: &LocalSession, review: Option<&Review>) -> SceneUpdateDto {
+    let store = view_store(live, review);
+    let source = Source::demo(live);
     let mut update = scene_update(
-        Source::demo(live),
-        view_store(live, review),
-        review.is_some(),
+        timeline(&source, store, review.is_some()),
+        source.stats,
+        store,
         None,
     );
     update.depth_preview = review
@@ -693,31 +861,35 @@ fn full_update(live: &LocalSession, review: Option<&Review>) -> SceneUpdateDto {
 
 /// The demo objects in `changes`, as they are now in the view.
 fn delta_update(live: &LocalSession, review: Option<&Review>, changes: &Changes) -> SceneUpdateDto {
+    let store = view_store(live, review);
+    let source = Source::demo(live);
     scene_update(
-        Source::demo(live),
-        view_store(live, review),
-        review.is_some(),
+        timeline(&source, store, review.is_some()),
+        source.stats,
+        store,
         Some(changes),
     )
 }
 
 /// The capture's view: complete, or only the objects in `changes`.
 fn capture_update(capture: &Capture, changes: Option<&Changes>) -> SceneUpdateDto {
-    scene_update(Source::capture(capture), &capture.view.store, true, changes)
+    let source = Source::capture(capture);
+    let store = &capture.view.store;
+    scene_update(timeline(&source, store, true), source.stats, store, changes)
 }
 
 /// The complete `store` without `changes`, otherwise the changed objects.
 fn scene_update(
-    source: Source,
+    timeline: TimelineDto,
+    stats: IngestStatsDto,
     store: &SceneStore,
-    reviewing: bool,
     changes: Option<&Changes>,
 ) -> SceneUpdateDto {
     let mut update = SceneUpdateDto {
         replace: changes.is_none(),
         depth_preview: None,
-        timeline: timeline(&source, store, reviewing),
-        stats: source.stats,
+        timeline,
+        stats,
         entities: Vec::new(),
         removed_entities: Vec::new(),
         annotations: Vec::new(),
@@ -1633,5 +1805,131 @@ mod tests {
         let live = s.live.as_mut().unwrap();
         let unexpected = handle_negotiated(live, &mut None, UiRequest::CloseCapture {});
         assert_eq!(unexpected.unwrap_err().code, ErrorCode::Internal);
+    }
+
+    /// Performs the session's gateway actions against `gw` until done.
+    fn serve(
+        s: &mut CoreSession,
+        gw: &mut crate::gateway::tests::FakeGateway,
+        now: u64,
+    ) -> Vec<CoreEvent> {
+        let mut pushes = Vec::new();
+        let first = s.gateway_outbox(now);
+        pushes.extend(first.push);
+        gw.serve(first.actions, &mut |input| {
+            let out = s.gateway_input(input, now);
+            pushes.extend(out.push);
+            out.actions
+        });
+        pushes
+    }
+
+    fn pushed_update(push: &CoreEvent) -> Option<&SceneUpdateDto> {
+        match push {
+            CoreEvent::Gateway { update, .. } => update.as_ref(),
+            other => panic!("expected a gateway push, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn following_a_gateway_replaces_the_view_until_leaving() {
+        use crate::gateway::tests::{FakeGateway, TOKEN};
+        let mut s = ready();
+        send(&mut s, r#"{"type":"advance","ticks":20}"#);
+        let local = state_hash(&mut s);
+        let left = r#"{"type":"leave_gateway"}"#;
+        assert_eq!(error_code(send(&mut s, left)), ErrorCode::WrongMode);
+        let dismiss = r#"{"type":"dismiss_pending","id":"1"}"#;
+        assert_eq!(error_code(send(&mut s, dismiss)), ErrorCode::WrongMode);
+        assert_eq!(s.gateway_outbox(0).push, None);
+
+        let connect = format!(r#"{{"type":"connect_gateway","token":"{TOKEN}"}}"#);
+        let first = update(send(&mut s, &connect));
+        assert!(first.replace && first.timeline.connected);
+        assert!(first.entities.is_empty() && first.annotations.is_empty());
+        assert_eq!(first.timeline.sequence, U64String(0));
+        assert_eq!(error_code(send(&mut s, &connect)), ErrorCode::WrongMode);
+        // Nothing to inspect before the checkpoint.
+        let inspect = r#"{"type":"inspect_entity","id":"track:1"}"#;
+        assert_eq!(error_code(send(&mut s, inspect)), ErrorCode::NotFound);
+        let hash = r#"{"type":"state_hash"}"#;
+        assert_eq!(error_code(send(&mut s, hash)), ErrorCode::WrongMode);
+
+        let mut gw = FakeGateway::new(2);
+        let pushes = serve(&mut s, &mut gw, 0);
+        let replace = pushes.iter().find_map(pushed_update).unwrap();
+        assert!(replace.replace && replace.timeline.connected);
+        assert_eq!(replace.annotations.len(), 2);
+        assert_eq!(replace.timeline.live_sequence, U64String(2));
+        let Some(CoreEvent::Gateway { status, .. }) = pushes.last() else {
+            panic!("expected a status push");
+        };
+        assert!(status.current);
+        assert_eq!(
+            state_hash(&mut s),
+            format!("{:016x}", gw.authority.store().state_hash())
+        );
+        assert_eq!(error_code(send(&mut s, inspect)), ErrorCode::NotFound);
+        // Local-only requests are refused while following.
+        for json in [
+            r#"{"type":"advance","ticks":1}"#,
+            r#"{"type":"export_session"}"#,
+            r#"{"type":"review","tick":"0"}"#,
+        ] {
+            assert_eq!(
+                error_code(send(&mut s, json)),
+                ErrorCode::WrongMode,
+                "{json}"
+            );
+        }
+        let live = update(send(&mut s, r#"{"type":"go_live"}"#));
+        assert!(live.replace && live.timeline.connected);
+
+        // An edit is pending, then shows up as a delta push.
+        gw.stalled = true;
+        let add = r#"{"type":"add_marker","label":"Gate","at":{"position":{"x_m":3,"y_m":4,"z_m":0},"placement":"ground_plane"}}"#;
+        let CoreEvent::Pending { pending } = send(&mut s, add) else {
+            panic!("expected a pending edit");
+        };
+        assert_eq!(pending.id, U64String(1));
+        serve(&mut s, &mut gw, 1);
+        let frame = gw.frame(3);
+        let out = s.gateway_input(GatewayInput::Frame(1, &frame), 2);
+        let push = out.push.unwrap();
+        let delta = pushed_update(&push).unwrap();
+        assert!(!delta.replace);
+        assert_eq!(delta.annotations[0].label, "Gate");
+        let CoreEvent::Gateway { pending, .. } = push else {
+            panic!("expected a status push");
+        };
+        assert!(pending.is_empty());
+
+        // A refused edit stays listed until dismissed.
+        let stale = r#"{"type":"delete_annotation","id":"operator:1","base_revision":"1"}"#;
+        assert!(matches!(send(&mut s, stale), CoreEvent::Pending { .. }));
+        serve(&mut s, &mut gw, 3);
+        let unchanged = update(send(&mut s, r#"{"type":"dismiss_pending","id":"2"}"#));
+        assert!(!unchanged.replace && unchanged.annotations.is_empty());
+        let again = send(&mut s, r#"{"type":"dismiss_pending","id":"2"}"#);
+        assert_eq!(error_code(again), ErrorCode::NotFound);
+
+        // Leaving shows the local session as it was and closes the stream.
+        let back = update(send(&mut s, left));
+        assert!(back.replace && !back.timeline.connected);
+        assert_eq!(state_hash(&mut s), local);
+        let out = s.gateway_outbox(4);
+        assert_eq!(out.actions, [GatewayActionDto::Disconnect {}]);
+        assert_eq!(out.push, None);
+        assert_eq!(s.gateway_tick(5).push, None);
+        let ignored = s.gateway_input(GatewayInput::Frame(1, &frame), 5);
+        assert_eq!(ignored.push, None);
+
+        // A new hello also drops the gateway.
+        send(&mut s, r#"{"type":"connect_gateway"}"#);
+        assert!(s.gateway_tick(6).push.is_some());
+        let _ = s.handle_json(&hello(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor));
+        let out = s.gateway_outbox(7);
+        assert!(out.actions.contains(&GatewayActionDto::Disconnect {}));
+        assert_eq!(out.push, None);
     }
 }
