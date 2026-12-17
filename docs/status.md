@@ -359,6 +359,22 @@ Phone-path tracking: #63. Simulated LiDAR
   devices. Verified by `web/scripts/test-live.mjs` (two Chromium pages) and
   manually from a Pixel 7 on GrapheneOS to a Windows desktop after allowing
   local WebRTC in Vanadium ([troubleshooting](demo-lan.md)).
+- QR pairing (#80): `live.html` shows a QR code by default for
+  `<origin>/camera.html#code=<code>` (fragment, not query), with the link
+  and typed code visible below it. `camera.html` validates the
+  fragment, pre-fills the code, clears it from the address bar and waits for
+  a tap on Start streaming. While no phone has joined, the QR code updates
+  automatically at expiry.
+  The encoder is first-party (`web/public/live-qr.mjs`: byte mode, level M,
+  versions 1–10, penalty-based mask choice). `web/scripts/test-live-qr-unit.mjs`
+  checks it module-for-module against libqrencode 4.1.1 fixtures (versions
+  1, 4, 6, 8, 10) and round-trips through an independent test decoder
+  (`web/scripts/qr-decode.mjs`: format/version BCH, Reed–Solomon syndromes,
+  byte-mode parsing). `web/scripts/test-live-qr.mjs` decodes the rendered QR
+  code in headless Chromium, opens the phone page at that URL, taps Start
+  streaming and receives video over loopback; it also covers an invalid
+  fragment, cancellation and Pair again.
+  **Not yet tried with a real phone camera scanning a monitor.**
 - Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
   sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
   (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion
@@ -434,7 +450,10 @@ Phone-path tracking: #63. Simulated LiDAR
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
-- `just bench` records rendering and playback metrics. The gateway remains planned.
+- `just bench` records rendering and playback metrics.
+- [Native gateway](gateway.md) serves a single demo scene with a SQLite
+  journal, authenticated commands, HTTP snapshots and ordered WebSocket
+  events. Browser replicas, sensor input and durable checkpoints remain planned.
 
 ### Debug truth (#9)
 

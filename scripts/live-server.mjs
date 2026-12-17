@@ -36,6 +36,7 @@ const files = new Set([
   "live-depth-client.mjs",
   "live-intrinsics.mjs",
   "live-record.mjs",
+  "live-qr.mjs",
 ]);
 // Experimental live-depth assets (ADR 0004), downloaded and hash-checked by
 // scripts/fetch-live-depth.sh into the gitignored .cache/live-depth/.
@@ -48,12 +49,19 @@ const depthFiles = new Map([
 const token = () => randomBytes(32).toString("hex");
 let room;
 function expire() {
-  if (
-    room &&
-    Date.now() >
-      Math.min(room.desktop.deadline, room.phone?.deadline ?? room.expires)
-  )
+  if (!room) return;
+  const now = Date.now();
+  if (now > room.desktop.deadline || now > room.phone?.deadline) {
     room = undefined;
+  } else if (!room.phone && now >= room.expires) {
+    // Rotate only the waiting room. Never recreate a cancelled or superseded room.
+    let next;
+    do next = String(randomInt(100000, 1000000));
+    while (next === room.code);
+    room.code = next;
+    room.expires = now + 300000;
+    room.renewed = true;
+  }
 }
 setInterval(expire, 1000).unref();
 const peer = () => ({
@@ -184,8 +192,14 @@ const server = createServer(
         room = undefined;
         return reply(200);
       }
-      if (action === "poll")
-        return reply(200, { messages: local.queue.splice(0) });
+      if (action === "poll") {
+        const result = { messages: local.queue.splice(0) };
+        if (local === room.desktop && room.renewed) {
+          result.code = room.code;
+          room.renewed = false;
+        }
+        return reply(200, result);
+      }
       if (
         action === "send" &&
         other &&

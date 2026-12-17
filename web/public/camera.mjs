@@ -1,10 +1,11 @@
-﻿/* global document, MediaRecorder */
+﻿/* global document, history, location, MediaRecorder */
 import {
   createSensorSender,
   describeSensors,
   requestMotionPermission,
   startPhoneSensors,
 } from './live-sensors.mjs';
+import { readPairingCode } from './live-qr.mjs';
 const video = document.querySelector('video');
 const status = document.querySelector('output');
 const record = document.querySelector('#record');
@@ -38,6 +39,22 @@ if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
   if (!globalThis.RTCPeerConnection) {
     pair.hidden = true;
     status.textContent = 'WebRTC streaming is unavailable in this browser.';
+  }
+}
+
+// A scanned pairing QR code opens camera.html#code=NNNNNN. Pre-fill the form
+// but wait for a tap: camera permission needs a user gesture. Remove the
+// fragment at once so a reload or shared tab cannot reuse a spent code.
+const linked = readPairingCode(location.hash);
+if (linked !== undefined) {
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (linked === null) {
+    status.textContent =
+      'The scanned link has no valid code. Enter the code shown on your desktop.';
+  } else if (!start.disabled && !pair.hidden) {
+    code.value = linked;
+    status.textContent = 'Code filled in from the QR code. Tap Start streaming to pair.';
+    start.focus();
   }
 }
 
