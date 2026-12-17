@@ -17,6 +17,10 @@ globalThis.onmessage = ({ data }) => {
         globalThis.postMessage({ type: 'ready', mode });
         return;
       }
+      if (data?.type === 'depth') {
+        globalThis.postMessage(JSON.parse(ingest.pushDepth(data.frame)));
+        return;
+      }
       globalThis.postMessage(JSON.parse(ingest.push(data)));
     })
     .catch(() => globalThis.postMessage({ type: 'error', code: 'map core unavailable' }));

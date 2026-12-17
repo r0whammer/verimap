@@ -394,6 +394,17 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- Live depth → map ([live-depth-map.md](live-depth-map.md), ADR 0004 C1):
+  **Map with depth** on `live.html` sends pooled relative depth frames with
+  phone-clock time and grid intrinsics to `LiveIngest.pushDepth`. The Rust
+  core fits scale and shift against a level floor at the declared camera
+  height (default 1.4 m) with a deterministic trimmed fit, back-projects
+  from the newest pose, and commits changed 1 m chunks (`phone-live-depth`)
+  that the map draws as teal (floor) and orange (occupied) cells. Tested with
+  ray-cast synthetic rooms in Rust and through the real worker and Cesium in
+  headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
+  real phone video; the default field of view is a labelled guess, receive
+  latency is assumed, and walking is not tracked.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and

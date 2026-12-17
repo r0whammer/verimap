@@ -6,7 +6,21 @@ import { attachLiveFrames } from './live-frames.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
-attachLiveFrames(video);
+// Depth results go to the current session's map, which decides whether to
+// send them to the core.
+const frames = attachLiveFrames(video, undefined, {
+  onResult(result, frame) {
+    if (result?.grid) current?.detachMap?.depth?.(result, frame);
+  },
+});
+const depthButton = get('#map-depth');
+if (depthButton && frames) {
+  depthButton.onclick = () => {
+    frames.enableDepth();
+    depthButton.disabled = true;
+    depthButton.textContent = 'Depth mapping on';
+  };
+}
 const status = get('#status');
 const code = get('#code');
 const stop = get('#stop');

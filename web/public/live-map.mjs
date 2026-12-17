@@ -27,6 +27,59 @@ export function bearing(orientation, relative = false) {
   return ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
 }
 
+// Assumed long-edge field of view when none was calibrated: roughly a
+// Pixel 7 main camera at 1× in a 4:3 WebRTC frame. Unverified; frames say so.
+export const ASSUMED_LONG_FOV_DEG = 69;
+// Capture time when the browser gives only the receive time (Chromium omits
+// captureTime): receive − 80 ms, ±150 ms. A documented guess, not measured.
+const RECEIVE_LATENCY_US = 80_000;
+const RECEIVE_UNCERTAINTY_US = 150_000;
+
+/**
+ * The core's depth frame for one depth result, or the reason it can't be
+ * built. Scale and placement are decided in Rust; this only packages the
+ * pooled grid with its time and pinhole at grid resolution.
+ */
+export function depthFrame(result, frame, { counter, cameraHeightM }) {
+  const grid = result?.grid;
+  if (!grid || !(grid.values?.length === grid.width * grid.height))
+    return { skip: 'no depth grid' };
+  const t = frame?.time ?? {};
+  let tUs, uncertaintyUs;
+  if (Number.isSafeInteger(t.phoneCaptureUs)) {
+    tUs = t.phoneCaptureUs;
+    uncertaintyUs = t.clockUncertaintyUs ?? RECEIVE_UNCERTAINTY_US;
+  } else if (Number.isSafeInteger(t.phoneReceiveUs)) {
+    tUs = t.phoneReceiveUs - RECEIVE_LATENCY_US;
+    uncertaintyUs = (t.clockUncertaintyUs ?? 0) + RECEIVE_UNCERTAINTY_US;
+  } else return { skip: 'waiting for the phone clock' };
+  if (tUs < 0) return { skip: 'waiting for the phone clock' };
+  let camera = frame.camera;
+  const fovAssumed = !camera;
+  if (!camera) {
+    const focal =
+      Math.max(frame.width, frame.height) / (2 * Math.tan((ASSUMED_LONG_FOV_DEG * Math.PI) / 360));
+    camera = { fx: focal, fy: focal };
+  }
+  return {
+    json: JSON.stringify({
+      v: 1,
+      frame: String(counter),
+      t_us: String(tUs),
+      t_uncertainty_us: String(Math.min(1_000_000, Math.ceil(uncertaintyUs))),
+      width: grid.width,
+      height: grid.height,
+      fx: (camera.fx * grid.width) / frame.width,
+      fy: (camera.fy * grid.height) / frame.height,
+      cx: grid.width / 2,
+      cy: grid.height / 2,
+      fov_assumed: fovAssumed,
+      camera_height_m: cameraHeightM,
+      inverse_depth: Array.from(grid.values, (v) => Math.round(v * 1e4) / 1e4),
+    }),
+  };
+}
+
 function drawSite(C, element, anchor, minRadius) {
   const widget = new C.CesiumWidget(element, {
     globe: false,
@@ -67,7 +120,54 @@ function drawSite(C, element, anchor, minRadius) {
   const grid = Array.from({ length: 26 }, () => line(C.Color.fromCssColorString('#213e50'), 1));
   let radius = minRadius;
   let previousAngle;
+  // One batched primitive per surface chunk; replaced when that chunk changes.
+  const chunkPrimitives = new Map();
+  const empty = C.Color.fromCssColorString('#2f8f80').withAlpha(0.55);
+  const occupied = C.Color.fromCssColorString('#ff9f43');
+  function drawChunk(chunk, floorMm) {
+    const key = chunk.ix + ',' + chunk.iy;
+    const old = chunkPrimitives.get(key);
+    if (old) scene.primitives.remove(old);
+    if (!chunk.cells.length) return chunkPrimitives.delete(key);
+    const instances = chunk.cells.map((cell) => {
+      const east = chunk.origin_x_mm / 1000 + (cell.index % 32) + 0.5;
+      const north = chunk.origin_y_mm / 1000 + Math.floor(cell.index / 32) + 0.5;
+      const top = cell.height_mm / 1000;
+      const bottom = cell.occupancy_bp ? Math.min(floorMm / 1000, top - 0.05) : top - 0.05;
+      const height = Math.max(0.05, top - bottom);
+      return new C.GeometryInstance({
+        geometry: C.BoxGeometry.fromDimensions({
+          vertexFormat: C.PerInstanceColorAppearance.VERTEX_FORMAT,
+          dimensions: new C.Cartesian3(0.94, 0.94, height),
+        }),
+        modelMatrix: C.Matrix4.multiplyByTranslation(
+          transform,
+          new C.Cartesian3(east, north, bottom + height / 2),
+          new C.Matrix4(),
+        ),
+        attributes: {
+          color: C.ColorGeometryInstanceAttribute.fromColor(
+            cell.occupancy_bp
+              ? occupied.withAlpha(0.45 + (0.55 * cell.occupancy_bp) / 10000)
+              : empty,
+          ),
+        },
+      });
+    });
+    const primitive = new C.Primitive({
+      geometryInstances: instances,
+      appearance: new C.PerInstanceColorAppearance({ flat: true, translucent: true }),
+      asynchronous: false,
+    });
+    // Below the trail and phone marker, which were added first.
+    scene.primitives.add(primitive, 0);
+    chunkPrimitives.set(key, primitive);
+  }
   return {
+    chunks(list, floorMm) {
+      for (const chunk of list) drawChunk(chunk, floorMm);
+      scene.requestRender();
+    },
     update(path) {
       const { x_mm, y_mm } = path.at(-1).position;
       const sigma = path.at(-1).sigma_mm / 1000;
@@ -126,11 +226,33 @@ function drawSite(C, element, anchor, minRadius) {
       }
       scene.requestRender();
     },
-    destroy: () => widget.destroy(),
+    destroy: () => {
+      chunkPrimitives.clear();
+      widget.destroy();
+    },
   };
 }
 
 const MODE_KEY = 'verimap.live.mapMode';
+const HEIGHT_KEY = 'verimap.live.cameraHeightM';
+export const DEFAULT_CAMERA_HEIGHT_M = 1.4;
+
+const DEPTH_REASONS = {
+  no_hello: 'waiting for sensors',
+  before_hello: 'frame from before the sensors started',
+  no_pose: 'no position yet',
+  no_orientation: 'no orientation near the frame time',
+  relative_orientation: 'outdoor mode needs a compass orientation',
+  few_ground_rays: 'tilt the phone down so the floor is visible',
+  fit_failed: 'could not fit the floor; aim at open floor',
+  stopped: 'map stopped',
+  scene_refused: 'the map refused the update',
+};
+
+function cameraHeight(input) {
+  const value = input?.valueAsNumber;
+  return Number.isFinite(value) && value >= 0.3 && value <= 3 ? value : DEFAULT_CAMERA_HEIGHT_M;
+}
 
 function savedMode() {
   try {
@@ -165,7 +287,14 @@ export function attachLiveMap(channel) {
   const element = document.querySelector('#map');
   const title = document.querySelector('#map-title');
   const select = document.querySelector('#map-mode');
+  const heightInput = document.querySelector('#map-height');
   panel.hidden = false;
+  try {
+    const saved = Number(globalThis.localStorage?.getItem(HEIGHT_KEY));
+    if (heightInput && saved >= 0.3 && saved <= 3) heightInput.value = String(saved);
+  } catch {
+    // Storage unavailable: keep the default.
+  }
   let mode = savedMode();
   select.value = mode;
   select.disabled = false;
@@ -185,8 +314,12 @@ export function attachLiveMap(channel) {
     anchor,
     georeference,
     spacing,
+    depthBusy = false,
+    depthCounter = 0,
+    depthStatus = '',
     generation = 0;
   const path = [];
+  const chunks = new Map();
   function stopWorker() {
     worker?.terminate();
     worker = undefined;
@@ -205,6 +338,9 @@ export function attachLiveMap(channel) {
     lastFix = lastOrientation = -Infinity;
     heading = anchor = georeference = spacing = undefined;
     relative = false;
+    chunks.clear();
+    depthBusy = false;
+    depthStatus = '';
     title.textContent = mode === 'gps' ? 'Phone trail · North up' : 'Indoor map · Start = origin';
     status.textContent = mode === 'gps' ? 'Starting live GPS…' : 'Starting indoor map…';
     worker = new Worker('./live-map-worker.mjs', { type: 'module' });
@@ -269,7 +405,10 @@ export function attachLiveMap(channel) {
           ? 'GPS reference ±' + georeference.h_acc_m.toFixed(0) + ' m'
           : 'No GPS reference (optional)',
         spacing + ' m grid',
-      ].join(' · ');
+        depthStatus,
+      ]
+        .filter(Boolean)
+        .join(' · ');
     } else {
       const sigma = path.at(-1).sigma_mm / 1000;
       status.textContent = [
@@ -278,7 +417,10 @@ export function attachLiveMap(channel) {
         camera(angle),
         path.length + (path.length === 1 ? ' fix' : ' fixes'),
         spacing + ' m grid',
-      ].join(' · ');
+        depthStatus,
+      ]
+        .filter(Boolean)
+        .join(' · ');
     }
     site.heading(angle ?? null);
   }
@@ -292,6 +434,7 @@ export function attachLiveMap(channel) {
         if (closed || current !== generation) return;
         element.hidden = false;
         site = drawSite(C, element, anchor, mode === 'local' ? 8 : 40);
+        if (chunks.size) site.chunks([...chunks.values()], floorMm());
       }
       spacing = site.update(path);
       refresh();
@@ -303,7 +446,35 @@ export function attachLiveMap(channel) {
       if (!closed && current !== generation && path.length) void render();
     }
   }
+  function floorMm() {
+    const z = path.at(-1)?.position.z_mm ?? 0;
+    return z - cameraHeight(heightInput) * 1000;
+  }
+  function handleDepth(data) {
+    depthBusy = false;
+    if (data.stopped) {
+      detach('Map stopped: ' + data.stopped);
+      return;
+    }
+    if (data.reject) {
+      depthStatus = 'Depth: ' + (DEPTH_REASONS[data.reject.code] ?? data.reject.code);
+      return;
+    }
+    const known = data.chunks.reduce((n, c) => n + c.cells.length, 0);
+    for (const chunk of data.chunks) chunks.set(chunk.ix + ',' + chunk.iy, chunk);
+    const total = [...chunks.values()].reduce((n, c) => n + c.cells.length, 0);
+    const fit = data.fit;
+    depthStatus =
+      `Depth: ${total} cells mapped (+${data.cells} this frame${known ? '' : ', no change'})` +
+      ` · floor fit ${fit.inliers}/${fit.ground_rays}` +
+      (fit.fov_assumed ? ' · FOV assumed' : '');
+    if (site && data.chunks.length) site.chunks(data.chunks, floorMm());
+  }
   function handle(data) {
+    if (data.type === 'depth') {
+      handleDepth(data);
+      return;
+    }
     busy = false;
     if (data.type === 'error' || data.stopped) {
       detach('Map stopped: ' + (data.code || data.stopped));
@@ -330,6 +501,13 @@ export function attachLiveMap(channel) {
       void render();
     }
   }
+  heightInput?.addEventListener('change', () => {
+    try {
+      globalThis.localStorage?.setItem(HEIGHT_KEY, String(cameraHeight(heightInput)));
+    } catch {
+      // Storage unavailable: the value lasts this page.
+    }
+  });
   select.addEventListener('change', change);
   channel.addEventListener('message', receive);
   channel.addEventListener('close', disconnect);
@@ -342,5 +520,21 @@ export function attachLiveMap(channel) {
     }
     refresh();
   }, 100);
+  // Depth results from the frame tap. One frame in flight; others are
+  // dropped while the core is busy (the tap already drops at inference).
+  disconnect.depth = (result, frame) => {
+    if (closed || !worker || depthBusy) return false;
+    const built = depthFrame(result, frame, {
+      counter: ++depthCounter,
+      cameraHeightM: cameraHeight(heightInput),
+    });
+    if (built.skip) {
+      depthStatus = 'Depth: ' + built.skip;
+      return false;
+    }
+    depthBusy = true;
+    worker.postMessage({ type: 'depth', frame: built.json });
+    return true;
+  };
   return disconnect;
 }
