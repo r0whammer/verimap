@@ -11,7 +11,7 @@ use crate::store::{Record, Records};
 use crate::{Annotation, Cell, Entity, SceneStore, SurfaceChunk, TrackFix};
 
 /// Identifies the encoding; bump it whenever the layout changes.
-const MAGIC: &[u8] = b"verimap-scene-state-v3";
+pub(crate) const MAGIC: &[u8] = b"verimap-scene-state-v3";
 
 struct Encoder {
     out: Vec<u8>,

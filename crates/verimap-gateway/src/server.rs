@@ -4,6 +4,7 @@
 //! | --- | --- |
 //! | `GET /v1/health` | service version and durable head |
 //! | `GET /v1/snapshot` | scene view at the durable head |
+//! | `GET /v1/checkpoint` | complete reducer state at the durable head |
 //! | `GET /v1/events?after=N&limit=M` | committed events after `N`, paged |
 //! | `POST /v1/commands` | operator command; bearer token; ack after commit |
 //! | `GET /v1/stream?after=N` | WebSocket: ordered committed events after `N` |
@@ -35,6 +36,7 @@ use verimap_protocol::gateway::{
     OperatorCommandDto, SnapshotDto, StreamFrameDto, hash_hex,
 };
 use verimap_protocol::journal::CommittedEventDto;
+use verimap_protocol::replica::CheckpointDto;
 use verimap_protocol::scene::{AnnotationDto, ChunkDto, EntityDto};
 use verimap_protocol::site::SiteDto;
 
@@ -261,6 +263,15 @@ async fn snapshot(State(gw): State<Arc<Gateway>>) -> Result<axum::Json<SnapshotD
     .await
 }
 
+/// The full reducer state at the durable head, for replica bootstrap.
+async fn checkpoint(State(gw): State<Arc<Gateway>>) -> Result<axum::Json<CheckpointDto>, ApiError> {
+    blocking(move || {
+        let core = gw.core()?;
+        Ok(axum::Json(CheckpointDto::new(core.authority().store())))
+    })
+    .await
+}
+
 #[derive(Debug, Deserialize)]
 struct EventsQuery {
     after: Option<String>,
@@ -464,6 +475,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/v1/snapshot", get(snapshot))
+        .route("/v1/checkpoint", get(checkpoint))
         .route("/v1/events", get(events))
         .route("/v1/commands", post(commands))
         .route("/v1/stream", get(stream))
@@ -912,5 +924,272 @@ mod tests {
         assert!(same_secret("abc", "abc"));
         assert!(!same_secret("abc", "abd"));
         assert!(!same_secret("abc", "abcd"));
+    }
+
+    // Replica scenarios: the shared `verimap_domain::Replica`, fed through
+    // `ReplicaClient`, against this server over real HTTP and WebSocket.
+
+    use verimap_domain::{Placement, ReplicaAction, ReplicaConfig, ReplicaFault, ScenePoint};
+    use verimap_protocol::replica::ReplicaClient;
+
+    async fn next_text(ws: &mut Ws) -> String {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("an open stream")
+                .unwrap();
+            if let tungstenite::Message::Text(t) = message {
+                return t.to_string();
+            }
+        }
+    }
+
+    /// Commits a marker and publishes it without yielding to subscriber
+    /// tasks, as the command handler does.
+    fn commit_now(server: &Server, x: i64) {
+        let mut core = server.gw.core.lock().unwrap();
+        let (event, _) = core
+            .submit(Command::AddMarker {
+                label: "Burst".into(),
+                position: ScenePoint::new(x, 0, 0).unwrap(),
+                placement: Placement::GroundPlane,
+            })
+            .unwrap();
+        let event = CommittedEventDto::from(&event);
+        let frame = frame_json(&StreamFrameDto::Event { event });
+        server.gw.events.send(Arc::from(frame)).unwrap();
+    }
+
+    /// A native replica host: performs the replica's actions against the
+    /// server and feeds it what comes back.
+    struct Host {
+        client: ReplicaClient,
+        stream: Option<(u64, Ws)>,
+        now: u64,
+        subscribed_after: Vec<u64>,
+    }
+
+    impl Host {
+        async fn start(server: &Server) -> Self {
+            let mut host = Self {
+                client: ReplicaClient::new(ReplicaConfig::default()),
+                stream: None,
+                now: 0,
+                subscribed_after: Vec::new(),
+            };
+            let actions = host.client.replica_mut().start();
+            host.perform(server, actions).await;
+            host
+        }
+
+        async fn perform(&mut self, server: &Server, actions: Vec<ReplicaAction>) {
+            let mut queue = VecDeque::from(actions);
+            while let Some(action) = queue.pop_front() {
+                let more = match action {
+                    ReplicaAction::FetchCheckpoint => {
+                        let (_, body) = get(server, "/v1/checkpoint").await;
+                        self.client.on_checkpoint_json(&body.to_string(), self.now)
+                    }
+                    ReplicaAction::FetchEvents { after, limit } => {
+                        let path = format!("/v1/events?after={after}&limit={limit}");
+                        let (_, body) = get(server, &path).await;
+                        self.client.on_events_json(&body.to_string(), self.now)
+                    }
+                    ReplicaAction::Subscribe { connection, after } => {
+                        self.subscribed_after.push(after);
+                        match subscribe(server, &after.to_string(), None).await {
+                            Ok(ws) => {
+                                self.stream = Some((connection, ws));
+                                Vec::new()
+                            }
+                            Err(tungstenite::Error::Http(response)) => {
+                                let body = response.body().clone().unwrap_or_default();
+                                let body = String::from_utf8(body).unwrap();
+                                self.client.on_stream_refused(connection, &body, self.now)
+                            }
+                            Err(other) => panic!("unexpected error {other}"),
+                        }
+                    }
+                    ReplicaAction::Disconnect => {
+                        self.stream = None;
+                        Vec::new()
+                    }
+                };
+                queue.extend(more);
+            }
+        }
+
+        fn connection(&self) -> u64 {
+            self.stream.as_ref().unwrap().0
+        }
+
+        /// Reads the next frame without feeding it to the replica.
+        async fn read(&mut self) -> String {
+            next_text(&mut self.stream.as_mut().unwrap().1).await
+        }
+
+        /// Feeds one frame and performs what the replica asks for.
+        async fn feed(&mut self, server: &Server, text: &str) -> Vec<ReplicaAction> {
+            self.now += 1;
+            let actions = self.client.on_frame_json(self.connection(), text, self.now);
+            self.perform(server, actions.clone()).await;
+            actions
+        }
+
+        /// Reads and feeds frames until the replica is current at `head`.
+        async fn follow(&mut self, server: &Server, head: u64) {
+            for _ in 0..100 {
+                let status = self.client.replica().status(self.now);
+                if status.current && status.sequence == Some(head) {
+                    return;
+                }
+                let text = self.read().await;
+                self.feed(server, &text).await;
+            }
+            panic!("not current: {:?}", self.client.replica().status(self.now));
+        }
+
+        fn status(&self) -> verimap_domain::ReplicaStatus {
+            self.client.replica().status(self.now)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replica_bootstraps_from_a_checkpoint_and_follows_live_commits() {
+        let server = start("replica-boot", Limits::default()).await;
+        for n in 0..4 {
+            command(&server, marker("A", n * 1000)).await;
+        }
+        let (status, checkpoint) = get(&server, "/v1/checkpoint").await;
+        assert_eq!((status, &checkpoint["sequence"]), (200, &json!("4")));
+        let mut host = Host::start(&server).await;
+        assert_eq!(host.subscribed_after, [4], "bootstrapped at N = 4");
+        assert!(!host.status().current, "no hello yet");
+        host.follow(&server, 4).await;
+        for n in 4..7 {
+            command(&server, marker("B", n * 1000)).await;
+        }
+        host.follow(&server, 7).await;
+        let store = host.client.replica().store().unwrap().clone();
+        assert_eq!(&store, server.gw.core.lock().unwrap().authority().store());
+        let (_, snapshot) = get(&server, "/v1/snapshot").await;
+        assert_eq!(snapshot["state_hash"], hash_hex(store.state_hash()));
+        assert_eq!(host.status().counters.applied, 3);
+    }
+
+    #[tokio::test]
+    async fn a_lost_frame_is_refetched_and_repeats_are_compared() {
+        let server = start("replica-gap", Limits::default()).await;
+        let mut host = Host::start(&server).await;
+        host.follow(&server, 0).await;
+        command(&server, marker("A", 0)).await;
+        command(&server, marker("B", 1000)).await;
+        let lost = host.read().await;
+        assert!(lost.contains(r#""sequence":"1""#), "{lost}");
+        let second = host.read().await;
+        // The gap is detected and the missing event fetched over HTTP.
+        let actions = host.feed(&server, &second).await;
+        assert_eq!(actions, [ReplicaAction::FetchEvents { after: 0, limit: 1 }]);
+        let status = host.status();
+        assert!(status.current, "{status:?}");
+        assert_eq!(status.counters.gaps, 1);
+        // An exact repeat is ignored.
+        assert!(host.feed(&server, &second).await.is_empty());
+        assert_eq!(host.status().counters.duplicates, 1);
+        // A different event with the same sequence is a conflict: the copy
+        // is replaced by a checkpoint.
+        let mut forged: Value = serde_json::from_str(&second).unwrap();
+        forged["event"]["payload"]["annotation"]["label"] = json!("Forged");
+        let actions = host.feed(&server, &forged.to_string()).await;
+        assert_eq!(
+            actions,
+            [ReplicaAction::Disconnect, ReplicaAction::FetchCheckpoint]
+        );
+        assert!(!host.status().current, "not current until resubscribed");
+        host.follow(&server, 2).await;
+        let status = host.status();
+        assert_eq!(status.counters.conflicts, 1);
+        assert_eq!(status.fault, Some(ReplicaFault::Conflict { sequence: 2 }));
+        assert_eq!(host.subscribed_after, [0, 2]);
+    }
+
+    /// Single-threaded: the burst is queued before the subscriber task
+    /// runs, so it overflows the one-event queue.
+    #[tokio::test]
+    async fn a_slow_replica_takes_a_newer_checkpoint() {
+        let limits = Limits {
+            client_queue: 1,
+            ..Limits::default()
+        };
+        let server = start("replica-slow", limits).await;
+        let mut host = Host::start(&server).await;
+        host.follow(&server, 0).await;
+        for x in 0..3 {
+            commit_now(&server, x * 1000);
+        }
+        host.follow(&server, 3).await;
+        let status = host.status();
+        assert_eq!(status.fault, Some(ReplicaFault::FellBehind));
+        assert_eq!(status.counters.applied, 0, "no backlog was replayed");
+        assert_eq!(host.subscribed_after, [0, 3]);
+        assert_eq!(
+            host.client.replica().store().unwrap(),
+            server.gw.core.lock().unwrap().authority().store()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_replica_reconnects_from_its_last_sequence() {
+        let limits = Limits {
+            stream_backlog: 3,
+            ..Limits::default()
+        };
+        let server = start("replica-reconnect", limits).await;
+        command(&server, marker("A", 0)).await;
+        command(&server, marker("B", 1000)).await;
+        let mut host = Host::start(&server).await;
+        host.follow(&server, 2).await;
+        // The network drops the stream; two commits happen meanwhile.
+        let (connection, _) = host.stream.take().unwrap();
+        let actions = host
+            .client
+            .replica_mut()
+            .disconnected(connection, false, host.now);
+        assert_eq!(actions, [ReplicaAction::Disconnect]);
+        assert!(!host.status().current);
+        command(&server, marker("C", 2000)).await;
+        command(&server, marker("D", 3000)).await;
+        assert!(host.client.replica_mut().poll(host.now + 499).is_empty());
+        host.now += 500;
+        let actions = host.client.replica_mut().poll(host.now);
+        host.perform(&server, actions).await;
+        host.follow(&server, 4).await;
+        assert_eq!(
+            host.subscribed_after,
+            [2, 2],
+            "resumed after the last sequence"
+        );
+        assert_eq!(host.status().counters.applied, 2);
+        // Down for longer than the gateway streams: a checkpoint instead.
+        let (connection, _) = host.stream.take().unwrap();
+        host.client
+            .replica_mut()
+            .disconnected(connection, false, host.now);
+        for x in 4..8 {
+            command(&server, marker("E", x * 1000)).await;
+        }
+        host.now += 500;
+        let actions = host.client.replica_mut().poll(host.now);
+        host.perform(&server, actions).await;
+        host.follow(&server, 8).await;
+        assert_eq!(host.subscribed_after, [2, 2, 4, 8]);
+        let status = host.status();
+        assert_eq!(status.counters.resnapshots, 2);
+        assert_eq!(status.counters.disconnects, 2);
+        assert_eq!(
+            host.client.replica().store().unwrap(),
+            server.gw.core.lock().unwrap().authority().store()
+        );
     }
 }

@@ -21,6 +21,7 @@ mod adapter;
 mod annotation;
 mod authority;
 mod canonical;
+mod checkpoint;
 mod chunk;
 mod entity;
 mod error;
@@ -28,6 +29,7 @@ mod event;
 mod ids;
 mod observation;
 mod point;
+mod replica;
 mod site;
 mod store;
 mod text;
@@ -42,6 +44,7 @@ pub use authority::{
     TrackTarget, replay,
 };
 pub use canonical::fnv1a64;
+pub use checkpoint::{CheckpointError, MAX_CHECKPOINT_BYTES};
 pub use chunk::{CELL_COUNT, CHUNK_EDGE, Cell, ChunkId, SCENE_FRAME, SurfaceChunk};
 pub use entity::{
     Confidence, EXPIRE_AFTER_TICKS, Entity, EntityClass, Freshness, HistoryEntry, ObservationRef,
@@ -55,6 +58,10 @@ pub use observation::{
     ObservationPayload, PlatformPose, SCENE_FRAME_ID, SourceRegistration,
 };
 pub use point::{ScenePoint, metres_to_mm};
+pub use replica::{
+    EventOutcome, LinkState, Replica, ReplicaAction, ReplicaConfig, ReplicaCounters, ReplicaFault,
+    ReplicaStatus,
+};
 pub use site::{GeodeticAnchor, SceneBounds, SiteFrame, SiteId};
 pub use store::{ApplyError, Changes, Refusal, SceneStore};
 pub use text::{validate_label, validate_slug};

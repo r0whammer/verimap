@@ -13,6 +13,7 @@ pub mod bridge;
 pub mod gateway;
 pub mod journal;
 pub mod live;
+pub mod replica;
 pub mod scene;
 pub mod site;
 mod u64s;
