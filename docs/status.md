@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-16.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -53,10 +53,15 @@ console errors or warnings.
 - **No real devices tested.** Mobile coverage is Chromium's Pixel 7
   emulation, which checks layout and touch wiring only. Firefox, WebKit,
   Android, and iOS have not been run.
-- No service worker, manifest, or offline cache yet (M3). The CSP meta tag
-  is added only to production builds.
-- Build IDs are exchanged and shown but not compared; the protocol version
-  alone decides compatibility (docs/protocol.md).
+- The [offline demo](offline.md) has a manifest, local icons, a verified
+  bundle cache and an operator-controlled reload. Desktop Chromium on WSL2
+  exercised cold startup, an interrupted update and recovery after an
+  accepted update. Phone installation and offline use remain unverified.
+  IndexedDB has no older schema migration yet. The CSP meta tag is added
+  only to production builds.
+- The offline shell compares the UI build and protocol with the active
+  cache. The UI/core handshake still uses the protocol version alone to
+  decide compatibility (docs/protocol.md).
 - The main bundle is 4.1 MB (1.1 MB gzip), almost all of it Cesium, with no
   code splitting. This has not been measured or optimized.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
@@ -201,7 +206,7 @@ off the local server.
   checks track and marker picking and surface draw counts after restart,
   and recomputes the session hash. Recovery remains manual so the operator
   controls when to retry after a renderer failure.
-- The M0 limitations above still apply: no real devices, no offline cache,
+- The M0 limitations above still apply: no real devices
   and no reference laptop or phone measurements.
 
 ## Test and proof coverage
