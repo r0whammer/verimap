@@ -97,3 +97,99 @@ heap figures are not directly comparable.
   queue peaks against their limits and use the native tests for sustained
   overflow and history eviction. A short or stalled run cannot establish
   steady-state memory use.
+
+## Bundle size and load time
+
+Run `just bench-load` in the development shell. It builds the production
+bundle (`just build`) and runs `web/scripts/measure-load.mjs`, which writes
+`<date>-<device>-load-<label>.json` to `target/bench/`. `LOAD_DIST` selects
+another build directory, `LOAD_RUNS` the loads per mode (default 5),
+`LOAD_LABEL` the file label, `LOAD_OUT` the output directory and
+`LOAD_PORT` the loopback port (default 4191). `LOAD_CDP_URL` attaches to a
+running Chromium instead, as in the [phone procedure](phone.md#load-time-and-bundle-size-manual).
+
+The script reports each built file's bytes and gzip size (Node `zlib`
+default level), grouped as:
+
+- **shell:** `index.html`, its stylesheet, the entry script and the scripts
+  it imports statically; the page can render nothing before these;
+- **preloaded:** files `index.html` preloads without importing (the map
+  chunk), downloading and compiling in parallel with the shell;
+- **later:** files requested at run time (the core worker, the WASM core
+  and the lazily inserted Cesium widget stylesheet).
+
+It fails if the service worker's offline manifest omits any of these files.
+Cesium's runtime files under `cesium/` (workers, assets) are outside the
+groups but inside the manifest. It then serves the build with `vite
+preview`, which compresses responses, and loads it in headless Chromium
+(the Playwright flags, 1280 × 800) in three modes:
+
+- **cold:** a new browser context per load: empty HTTP cache, no service
+  worker. The service worker installs during the load and downloads the
+  offline bundle in the background, competing for bandwidth.
+- **throttled:** cold, with CDP network emulation at 9 Mbit/s down, 3 Mbit/s
+  up and 150 ms latency.
+- **cached:** new tabs in one context after the offline bundle reported
+  itself cached, so the service worker answers every request from Cache
+  Storage.
+
+Milestones are `performance.now()` from navigation start: first contentful
+paint; **shell**, the status panel in the DOM; **canvas**, the Cesium
+canvas in the DOM; **core**, the core worker reporting Ready with the site
+name; and **map**, the second animation frame after both canvas and core.
+The map milestone is a proxy for the first rendered map frame. It does not
+inspect pixels. The tables report medians of seven loads per mode.
+
+### Results, 2026-12-17 (issue #23)
+
+WSL2 (Linux 6.18) on an i7-9700K (8 cores), headless Chromium
+149.0.7827.55 with SwiftShader WebGL. The two runs were back to back with a
+1-minute load average of 2.2–4.5. Before: `main` at `41d26f3`
+([JSON](2026-12-17-wsl2-i7-9700k-load-before.json)). After: this change on
+top of `41d26f3`, built from the uncommitted working tree, so its build ID
+is `41d26f31cab7-dirty` ([JSON](2026-12-17-wsl2-i7-9700k-load-after.json)).
+
+| Files | Before: bytes | Before: gzip | After: bytes | After: gzip |
+| --- | ---: | ---: | ---: | ---: |
+| Shell | 4,210.8 kB | 1,120.0 kB | 285.1 kB | 88.9 kB |
+| Preloaded (map chunk) | — | — | 3,925.1 kB | 1,035.0 kB |
+| Later (worker, WASM, CSS) | 1,079.3 kB | 293.1 kB | 1,081.1 kB | 293.7 kB |
+| All hashed assets and `index.html` | 5,290.1 kB | 1,413.0 kB | 5,291.3 kB | 1,417.5 kB |
+| Offline manifest | 350 files, 12.34 MB | | 355 files, 12.34 MB | |
+
+| Median, ms | Before: FCP | Before: map | After: FCP | After: map |
+| --- | ---: | ---: | ---: | ---: |
+| Cold, loopback | 416 | 882 | 100 | 391 |
+| Cold, throttled | 1,560 | 2,197 | 536 | 1,577 |
+| Cached (service worker) | 356 | 669 | 84 | 267 |
+
+The total download is unchanged: the change moves Cesium out of the shell
+rather than shrinking it. Before, nothing painted and the core worker did
+not start until the whole 4.2 MB script had been evaluated. After, the
+shell paints first and the core worker starts while the preloaded Cesium
+chunk downloads and compiles. The map milestone also came earlier in every
+mode in this run. The script records the network bytes per load, but they
+varied between loads of the same build (for example 1.23 MB and 2.30 MB in
+cold loads after the change). The cause has not been identified, so
+compare the file sizes instead.
+
+Third-party code is now in its own chunks (`react-*.js`, `cesium-*.js`).
+Two trial builds, one editing a toolbar label and one editing the map
+adapter, changed only `index-*.js` and `CesiumMap-*.js` (15 kB); the Cesium
+and React chunk names stayed the same. The service worker reuses a cached
+file whose path and digest match the new manifest
+(`web/src/offline/serviceWorker.ts`), so such an update should not download
+the 3.9 MB Cesium chunk again. Before, any app change renamed the single
+4.2 MB script. No browser update was measured for this.
+
+Lazy-loading individual panels was not done: the whole app shell, including
+every panel, is 55 kB (17 kB gzip) of the 285 kB shell; React is the rest.
+Splitting it further would add requests for a few kilobytes. Cesium is
+already imported by name and built through `CesiumWidget` rather than
+`Viewer`; reducing Cesium itself would need a different renderer build and
+is not attempted here.
+
+Not measured: a physical phone (the [procedure](phone.md#load-time-and-bundle-size-manual)
+is written but has not been run), a desktop with a GPU, and browsers other
+than Chromium. Headless SwiftShader on WSL is useful for comparing builds,
+not for absolute load times on user hardware.

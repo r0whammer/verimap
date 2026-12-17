@@ -25,6 +25,12 @@ bench: bench-build
 bench-smoke: bench-build
     cd web && BENCH_SECONDS=15 BENCH_OUT=../target/bench node scripts/bench.mjs
 
+# Bundle sizes and cold, throttled and cached load times of the production
+# build; writes target/bench/<date>-<device>-load-<label>.json
+# (docs/benchmarks/README.md, "Bundle size and load time")
+bench-load: build
+    cd web && node scripts/measure-load.mjs
+
 # Build the instrumented bench bundle into web/node_modules/.bench
 bench-build: web-install wasm
     cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench

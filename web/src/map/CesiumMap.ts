@@ -42,6 +42,7 @@ import type {
   PointMmDto,
   SiteDto,
 } from '../generated/protocol.ts';
+import { CLASS_LABEL } from '../components/labels.ts';
 import { SurfaceLayer } from './surface.ts';
 import { markerPinImage } from './icons.ts';
 import { GROUND_COLOR, siteGroundImage, solidColorImage } from './siteGround.ts';
@@ -97,16 +98,6 @@ const CLASS_COLOR: Record<EntityClassDto, string> = {
   obstacle: '#d29922',
   sensor: '#bc8cff',
   unknown: '#ffffff',
-};
-
-export const CLASS_LABEL: Record<EntityClassDto, string> = {
-  vehicle: 'Vehicle',
-  person: 'Person',
-  animal: 'Animal',
-  building: 'Building',
-  obstacle: 'Obstacle',
-  sensor: 'Sensor',
-  unknown: 'Unknown',
 };
 
 const FRESHNESS_ALPHA: Record<FreshnessDto, number> = { active: 1, stale: 0.55, expired: 0.3 };

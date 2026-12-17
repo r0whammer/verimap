@@ -60,8 +60,21 @@ console errors or warnings.
   is added only to production builds.
 - Build IDs are exchanged and shown but not compared; the protocol version
   alone decides compatibility (docs/protocol.md).
-- The main bundle is 4.1 MB (1.1 MB gzip), almost all of it Cesium, with no
-  code splitting. This has not been measured or optimized.
+- Initial bundle (#23): the map adapter and Cesium load as a separate,
+  preloaded chunk, so the shell that must run before the first paint is
+  285 kB (89 kB gzip) instead of 4.2 MB (1.1 MB gzip). React and Cesium
+  have their own chunks, which kept their names across app-only trial
+  builds. The build fails if the shell imports Cesium statically; the
+  offline manifest lists every chunk, and `offline.spec.ts` passed.
+  `just bench-load` measured headless Chromium with SwiftShader on WSL2
+  ([results](benchmarks/README.md#bundle-size-and-load-time)): median first
+  contentful paint 416 → 100 ms cold, 1,560 → 536 ms at 9 Mbit/s and 150 ms
+  latency, and 356 → 84 ms from the offline cache; the first map frame came
+  earlier too (882 → 391, 2,197 → 1,577 and 669 → 267 ms). The total
+  download is unchanged. Not measured: a physical phone (manual
+  [procedure](benchmarks/phone.md#load-time-and-bundle-size-manual) only),
+  a GPU desktop, other browsers, and an offline update reusing the Cesium
+  chunk.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
   asset; no ion request is made.
 

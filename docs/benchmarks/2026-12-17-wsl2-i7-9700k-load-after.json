@@ -1,0 +1,403 @@
+{
+  "label": "after",
+  "date": "2026-12-17T19:15:44.445Z",
+  "build": "41d26f31cab7-dirty",
+  "device": "WSL2, i7-9700K",
+  "host": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz",
+    "cores": 8,
+    "loadavg": [
+      4.5,
+      5.62,
+      6.52
+    ]
+  },
+  "browser": {
+    "name": "Chromium 149.0.7827.55",
+    "attached": false,
+    "headless": true,
+    "args": [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--ignore-gpu-blocklist"
+    ]
+  },
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "runs": 7,
+  "throttle": {
+    "offline": false,
+    "latency": 150,
+    "downloadThroughput": 1125000,
+    "uploadThroughput": 375000
+  },
+  "server": "vite preview (loopback)",
+  "milestones": {
+    "fcp": "first-contentful-paint",
+    "shell": "toolbar and status panel in the DOM",
+    "canvas": "Cesium canvas in the DOM",
+    "core": "core worker reports Ready and the site name",
+    "map": "second animation frame after both canvas and core"
+  },
+  "sizes": {
+    "shell": {
+      "bytes": 285146,
+      "gzip": 88899
+    },
+    "preloaded": {
+      "bytes": 3925064,
+      "gzip": 1034980
+    },
+    "later": {
+      "bytes": 1081075,
+      "gzip": 293662
+    },
+    "all": {
+      "bytes": 5291285,
+      "gzip": 1417541
+    },
+    "files": [
+      {
+        "path": "assets/cesium-Ds2C9MOq.js",
+        "group": "preloaded",
+        "bytes": 3910301,
+        "gzip": 1029241
+      },
+      {
+        "path": "assets/verimap_core_bg-h5S65C02.wasm",
+        "group": "later",
+        "bytes": 1068082,
+        "gzip": 289199
+      },
+      {
+        "path": "assets/react-Bh0a6Smw.js",
+        "group": "shell",
+        "bytes": 218790,
+        "gzip": 67583
+      },
+      {
+        "path": "assets/index-BjEM8AcD.js",
+        "group": "shell",
+        "bytes": 54880,
+        "gzip": 17343
+      },
+      {
+        "path": "assets/CesiumMap-0pYRX4i8.js",
+        "group": "preloaded",
+        "bytes": 14763,
+        "gzip": 5739
+      },
+      {
+        "path": "assets/core.worker-CChfkwJr.js",
+        "group": "later",
+        "bytes": 11226,
+        "gzip": 3850
+      },
+      {
+        "path": "assets/index-CSkJkDhy.css",
+        "group": "shell",
+        "bytes": 8729,
+        "gzip": 2623
+      },
+      {
+        "path": "assets/cesium-ZYnpHEFn.css",
+        "group": "later",
+        "bytes": 1767,
+        "gzip": 613
+      },
+      {
+        "path": "index.html",
+        "group": "shell",
+        "bytes": 1758,
+        "gzip": 781
+      },
+      {
+        "path": "assets/rolldown-runtime-pP25SEvz.js",
+        "group": "shell",
+        "bytes": 989,
+        "gzip": 569
+      }
+    ],
+    "precache": {
+      "bundle": "07a24666e6558328bd5813e34eb7319c",
+      "uiBuild": "41d26f31cab7-dirty",
+      "files": 355,
+      "bytes": 12340823
+    }
+  },
+  "modes": {
+    "cold": {
+      "median": {
+        "fcp": 100,
+        "shell": 59,
+        "canvas": 334,
+        "core": 138,
+        "map": 391,
+        "networkBytes": 2196940
+      },
+      "samples": [
+        {
+          "fcp": 212,
+          "shell": 75,
+          "canvas": 814,
+          "core": 166,
+          "map": 927,
+          "networkBytes": 2196940,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 4904585
+        },
+        {
+          "fcp": 92,
+          "shell": 59,
+          "canvas": 351,
+          "core": 136,
+          "map": 403,
+          "networkBytes": 2295862,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 2531131
+        },
+        {
+          "fcp": 100,
+          "shell": 59,
+          "canvas": 317,
+          "core": 142,
+          "map": 369,
+          "networkBytes": 1227629,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 3585711
+        },
+        {
+          "fcp": 96,
+          "shell": 58,
+          "canvas": 330,
+          "core": 138,
+          "map": 383,
+          "networkBytes": 2295862,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 2567224
+        },
+        {
+          "fcp": 112,
+          "shell": 72,
+          "canvas": 353,
+          "core": 150,
+          "map": 408,
+          "networkBytes": 1227629,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 3603512
+        },
+        {
+          "fcp": 96,
+          "shell": 58,
+          "canvas": 334,
+          "core": 129,
+          "map": 391,
+          "networkBytes": 1227629,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 3597496
+        },
+        {
+          "fcp": 100,
+          "shell": 58,
+          "canvas": 317,
+          "core": 131,
+          "map": 370,
+          "networkBytes": 2295862,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 2502796
+        }
+      ]
+    },
+    "throttled": {
+      "median": {
+        "fcp": 536,
+        "shell": 500,
+        "canvas": 1516,
+        "core": 715,
+        "map": 1577,
+        "networkBytes": 1128024
+      },
+      "samples": [
+        {
+          "fcp": 528,
+          "shell": 493,
+          "canvas": 1497,
+          "core": 713,
+          "map": 1538,
+          "networkBytes": 1128024,
+          "networkRequests": 10,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5987163
+        },
+        {
+          "fcp": 536,
+          "shell": 500,
+          "canvas": 1534,
+          "core": 715,
+          "map": 1577,
+          "networkBytes": 1128151,
+          "networkRequests": 11,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5919033
+        },
+        {
+          "fcp": 528,
+          "shell": 490,
+          "canvas": 1516,
+          "core": 703,
+          "map": 1760,
+          "networkBytes": 1128532,
+          "networkRequests": 14,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5987982
+        },
+        {
+          "fcp": 544,
+          "shell": 500,
+          "canvas": 2112,
+          "core": 2320,
+          "map": 2642,
+          "networkBytes": 2197556,
+          "networkRequests": 19,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 4920051
+        },
+        {
+          "fcp": 544,
+          "shell": 504,
+          "canvas": 1534,
+          "core": 716,
+          "map": 1584,
+          "networkBytes": 1128024,
+          "networkRequests": 10,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5988284
+        },
+        {
+          "fcp": 548,
+          "shell": 505,
+          "canvas": 1515,
+          "core": 720,
+          "map": 1557,
+          "networkBytes": 1128024,
+          "networkRequests": 10,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5976860
+        },
+        {
+          "fcp": 528,
+          "shell": 493,
+          "canvas": 1496,
+          "core": 710,
+          "map": 1538,
+          "networkBytes": 1128024,
+          "networkRequests": 10,
+          "serviceWorkerHits": 0,
+          "precacheBytes": 5988284
+        }
+      ]
+    },
+    "cached": {
+      "median": {
+        "fcp": 84,
+        "shell": 52,
+        "canvas": 211,
+        "core": 103,
+        "map": 267,
+        "networkBytes": 0
+      },
+      "samples": [
+        {
+          "fcp": 84,
+          "shell": 52,
+          "canvas": 208,
+          "core": 102,
+          "map": 283,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 84,
+          "shell": 52,
+          "canvas": 228,
+          "core": 106,
+          "map": 276,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 88,
+          "shell": 57,
+          "canvas": 223,
+          "core": 111,
+          "map": 267,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 84,
+          "shell": 52,
+          "canvas": 209,
+          "core": 102,
+          "map": 253,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 88,
+          "shell": 57,
+          "canvas": 224,
+          "core": 112,
+          "map": 269,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 84,
+          "shell": 52,
+          "canvas": 209,
+          "core": 103,
+          "map": 251,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        },
+        {
+          "fcp": 80,
+          "shell": 49,
+          "canvas": 211,
+          "core": 100,
+          "map": 253,
+          "networkBytes": 0,
+          "networkRequests": 0,
+          "serviceWorkerHits": 14,
+          "precacheBytes": 0
+        }
+      ],
+      "offlineStatus": "Available offline: build 41d26f31cab7-dirty, 355 files, 11.8 MiB."
+    }
+  },
+  "errors": []
+}

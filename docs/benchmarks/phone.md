@@ -70,6 +70,43 @@ secure context, so no certificate or Wi-Fi exposure is needed.
    adb reverse --remove tcp:4190
    ```
 
+## Load time and bundle size (manual)
+
+**Status: not yet run on a phone.** `web/scripts/measure-load.mjs` (`just
+bench-load` on the desktop) can attach to the phone browser through the same
+DevTools forward. It loads the production build, not the bench build.
+
+1. Complete steps 1–3 above, but reverse port 4191 instead of 4190:
+
+   ```sh
+   adb forward tcp:9333 localabstract:chrome_devtools_remote
+   adb reverse tcp:4191 tcp:4191
+   ```
+
+2. In the Nix shell:
+
+   ```sh
+   just build
+   cd web
+   LOAD_CDP_URL=http://127.0.0.1:9333 BENCH_DEVICE="pixel-7 grapheneos vanadium" \
+     LOAD_RUNS=3 node scripts/measure-load.mjs
+   ```
+
+   Before each cold load the script clears the site data of
+   `http://127.0.0.1:4191` in the phone profile: the offline cache, the
+   service worker and any IndexedDB journal stored by that origin. It also
+   clears the browser's HTTP cache for the whole profile. Use a browser
+   profile without data you need. The throttled mode adds 150 ms round trip
+   and 9 Mbit/s on top of the USB link; it does not emulate a mobile
+   network's loss or jitter. Keep the screen on and the browser in the
+   foreground.
+3. Remove both forwards as in step 5. Copy the JSON from `target/bench/` to
+   this directory only for a complete run, and record the details below.
+
+To compare before and after on the phone, build each revision separately
+and pass its directory as `LOAD_DIST`. Firefox and Safari do not expose CDP,
+so this procedure covers Chromium-based browsers only.
+
 ## Record with the result
 
 The JSON stores the browser version, user agent, GPU renderer string,

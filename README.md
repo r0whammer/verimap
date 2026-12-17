@@ -145,6 +145,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just toolchain-check` | Exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas) | yes |
 | `just bench` | [Ten-minute Chromium reference workload](docs/benchmarks/README.md): JSON with FPS, p95 latency, memory and target verdicts | yes |
 | `just bench-smoke` | Fifteen-second run of the same workload into `target/bench/` | yes |
+| `just bench-load` | [Bundle sizes and cold, throttled and cached load times](docs/benchmarks/README.md#bundle-size-and-load-time) of the production build in headless Chromium | yes |
 | `just verify` | Every available check above, including coverage, plus `e2e` | yes |
 
 `just verify` excludes the hardware-dependent benchmark and the LAN demo.
