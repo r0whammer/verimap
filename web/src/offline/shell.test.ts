@@ -51,7 +51,7 @@ function setup() {
   const container = {
     controller: active as WorkerLike | null,
     changed: vi.fn<() => void>(),
-    register: vi.fn<() => Promise<RegistrationLike>>().mockResolvedValue(reg),
+    register: vi.fn<() => Promise<RegistrationLike | undefined>>().mockResolvedValue(reg),
     addEventListener(_type: 'controllerchange', listener: () => void) {
       container.changed.mockImplementation(listener);
     },
@@ -74,6 +74,10 @@ test('disabled contexts, failed registrations and message timeouts', async () =>
     expect(startOfflineShell({ ...env, ...override }).getSnapshot().status).toBe('off');
   }
   expect(container.register).not.toHaveBeenCalled();
+  container.register.mockResolvedValueOnce(undefined);
+  const disabled = startOfflineShell(env);
+  await Promise.resolve();
+  expect(disabled.getSnapshot().detail).toContain('registration is disabled');
   for (const error of [new Error('bad'), 'bad']) {
     container.register.mockRejectedValueOnce(error);
     const shell = startOfflineShell(env);

@@ -21,7 +21,7 @@ export interface RegistrationLike {
 
 export interface ContainerLike {
   readonly controller: WorkerLike | null;
-  register(url: string, options: RegistrationOptions): Promise<RegistrationLike>;
+  register(url: string, options: RegistrationOptions): Promise<RegistrationLike | undefined>;
   addEventListener(type: 'controllerchange', listener: () => void): void;
 }
 
@@ -123,7 +123,7 @@ export function startOfflineShell(env: ShellEnv): OfflineShell {
     current: null,
     update: null,
   };
-  let registration: RegistrationLike | null = null;
+  let registration: RegistrationLike | undefined;
   const set = (change: Partial<ShellSnapshot>) => {
     snapshot = { ...snapshot, ...change };
     for (const listener of listeners) listener();
@@ -186,6 +186,11 @@ export function startOfflineShell(env: ShellEnv): OfflineShell {
         status: 'failed',
         detail: `Offline cache unavailable: ${error instanceof Error ? error.message : String(error)}`,
       });
+      return;
+    }
+    // A browser policy or test harness can suppress registration.
+    if (!registration) {
+      off('Service worker registration is disabled.');
       return;
     }
     const reg = registration;
