@@ -303,7 +303,7 @@ export function App() {
         <MapView
           key={mapKey}
           points={points}
-          truth={layers.truth}
+          truth={layers.truth && !scene?.timeline.capture}
           reference={layers.reference}
           surface={layers.surface}
           site={site}
@@ -404,6 +404,11 @@ export function App() {
             onSpeed={session.setSpeed}
             onScrub={session.scrub}
             onLive={goLive}
+            onCloseCapture={() => {
+              setPlacing(null);
+              setSelection(null);
+              void session.closeCapture();
+            }}
           />
         </div>
       </main>
