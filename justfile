@@ -12,6 +12,10 @@ export VERIMAP_BUILD_ID := `git describe --always --dirty --abbrev=12 2>/dev/nul
 default:
     @just --list
 
+# Serve a durable scene on loopback. Keep the journal outside build outputs.
+gateway db="verimap.sqlite3":
+    cargo run --locked -p verimap-gateway -- --db {{quote(db)}}
+
 # Run the instrumented browser workload in an isolated build.
 bench: web-install wasm
     cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench && node scripts/bench.mjs

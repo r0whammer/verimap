@@ -1,4 +1,5 @@
 /target/
+/verimap.sqlite3*
 /.direnv/
 *.llbc
 /proofs/.lake/
