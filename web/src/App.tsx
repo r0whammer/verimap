@@ -362,6 +362,25 @@ export function App() {
             }}
             onAddMarker={startAdd}
           />
+          {scene?.timeline.capture && (
+            <div className="capture-banner" role="status" data-testid="capture-banner">
+              <p>
+                <strong>Recorded phone capture</strong> · local origin placed at the site origin,
+                no surveyed or GPS alignment · {scene.timeline.capture.known_cells} observed cells
+              </p>
+              <button
+                type="button"
+                disabled={session.transferring}
+                onClick={() => {
+                  setPlacing(null);
+                  setSelection(null);
+                  void session.closeCapture();
+                }}
+              >
+                Back to demo session
+              </button>
+            </div>
+          )}
           {session.notice && (
             <div className="notice" role="status">
               <p>{session.notice}</p>

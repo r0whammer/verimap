@@ -93,6 +93,7 @@ body {
 .toolbar > *,
 .placement,
 .notice,
+.capture-banner,
 .timeline {
   pointer-events: auto;
 }
@@ -667,4 +668,26 @@ ul.problem {
   color: #ff9bfa;
   padding: 0.3rem 0.6rem;
   pointer-events: none;
+}
+
+.capture-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  max-width: min(100%, 520px);
+  margin: 0;
+  padding: 8px 12px;
+  background: rgba(22, 27, 34, 0.94);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.capture-banner p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mode-capture {
+  color: var(--warn);
 }
