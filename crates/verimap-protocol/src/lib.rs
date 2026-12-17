@@ -11,6 +11,7 @@
 
 pub mod bridge;
 pub mod live;
+pub mod recording;
 pub mod scene;
 pub mod site;
 mod u64s;

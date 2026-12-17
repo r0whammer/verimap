@@ -1,0 +1,78 @@
+/* global document */
+// Browser replay of the synthetic recording through live.html, no phone:
+// LIVE_URL=https://127.0.0.1:4431 node web/scripts/test-live-replay.mjs
+// Needs `just build` (Cesium and WASM assets) and a loopback live server.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+
+const fixture = fileURLToPath(
+  new URL('../../fixtures/live-recording-v1/walk.jsonl', import.meta.url),
+);
+const base = process.env.LIVE_URL ?? 'https://127.0.0.1:4431';
+const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
+try {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const failures = [];
+  page.on('pageerror', (error) => failures.push(error.message));
+  page.on('response', (r) => {
+    if (r.status() >= 400) failures.push(r.url() + ' ' + r.status());
+  });
+  await page.goto(base + '/live.html');
+  await page.waitForFunction(() => /^\d{6}$/.test(document.querySelector('#code').textContent));
+  assert.equal(await page.locator('#record').getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('#record-download').isDisabled(), true);
+  assert.match(await page.locator('#record-status').textContent(), /Nothing is recorded/);
+
+  // A malformed file is refused visibly and starts nothing.
+  await page.locator('#replay-file').setInputFiles({
+    name: 'bad.jsonl',
+    mimeType: 'application/x-ndjson',
+    buffer: Buffer.from('{"format":"other"}\n'),
+  });
+  await page.waitForFunction(() =>
+    document.querySelector('#replay-status').textContent.includes('Refused'),
+  );
+  assert.match(await page.locator('#replay-status').textContent(), /line 1: unsupported_format/);
+  assert.equal(await page.locator('#map-panel').isHidden(), true);
+
+  // Indoor (local) frame, the viewer's default, at 8× speed.
+  await page.selectOption('#replay-speed', '8');
+  await page.locator('#replay-file').setInputFiles(fixture);
+  await page.waitForFunction(
+    () => document.querySelector('#replay-status').textContent.includes('finished'),
+    null,
+    { timeout: 20000 },
+  );
+  assert.match(await page.locator('#replay-status').textContent(), /19\/19 messages/);
+  assert.match(await page.locator('h1').textContent(), /Session ended/);
+  await page.waitForFunction(
+    () => document.querySelector('#map-status').textContent.startsWith('Local frame'),
+    null,
+    { timeout: 20000 },
+  );
+  assert.equal(await page.locator('#map').isVisible(), true);
+  assert.match(await page.locator('#map-status').textContent(), /GPS reference ±6 m/);
+  await page.waitForFunction(
+    () => Number(document.querySelector('[data-sensor="link"]')?.dataset.accepted) > 0,
+  );
+
+  // A new file replaces the replay; the remembered Outdoor (GPS) frame
+  // applies from the start.
+  await page.evaluate(() => globalThis.localStorage.setItem('verimap.live.mapMode', 'gps'));
+  await page.locator('#replay-file').setInputFiles(fixture);
+  await page.waitForFunction(
+    () => document.querySelector('#map-status').textContent.includes('fixes'),
+    null,
+    { timeout: 20000 },
+  );
+
+  // Stop closes the replay and hides the map.
+  await page.locator('#replay-stop').click();
+  assert.match(await page.locator('#replay-status').textContent(), /Replay stopped/);
+  assert.equal(await page.locator('#map-panel').isHidden(), true);
+  assert.deepEqual(failures, []);
+  console.log('live replay browser test passed');
+} finally {
+  await browser.close();
+}

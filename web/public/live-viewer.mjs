@@ -3,6 +3,7 @@ import { connectLive } from './live-peer.mjs';
 import { createSensorView } from './live-sensors-view.mjs';
 import { attachLiveMap } from './live-map.mjs';
 import { attachLiveFrames } from './live-frames.mjs';
+import { attachRecordingPanel } from './live-record.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
@@ -15,6 +16,18 @@ const play = get('#play');
 const link = get('#url');
 const copy = get('#copy');
 const sensors = createSensorView(get('#sensors'));
+// Replay feeds a recorded walk to a fresh map session in place of a phone.
+const recording = attachRecordingPanel({
+  onReplay(channel) {
+    finish('Replaying a recording without a phone. Pair again for live data.');
+    sensors.attach(channel);
+    const detachMap = attachLiveMap(channel);
+    return () => {
+      detachMap();
+      sensors.detach();
+    };
+  },
+});
 link.href = link.textContent = location.origin + '/camera.html';
 copy.hidden = !navigator.clipboard;
 copy.onclick = async () => {
@@ -36,6 +49,7 @@ function finish(message) {
   current = undefined;
   session?.close?.();
   session?.detachMap?.();
+  recording.detach();
   sensors.detach();
   video.srcObject = null;
   video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
@@ -47,6 +61,7 @@ function finish(message) {
 }
 
 async function pair() {
+  recording.stopReplay('Replay stopped for pairing.');
   const session = {};
   current = session;
   retry.hidden = true;
@@ -83,6 +98,7 @@ async function pair() {
       },
       onChannel(channel) {
         if (current === session) {
+          recording.attach(channel);
           sensors.attach(channel);
           session.detachMap?.();
           session.detachMap = attachLiveMap(channel);

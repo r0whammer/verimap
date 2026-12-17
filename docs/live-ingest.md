@@ -237,6 +237,9 @@ To check on loopback, run the server with address `127.0.0.1` and port
 messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
 heading and teardown.
 
+To capture a walk once and replay it without a phone, see
+[live-recording.md](live-recording.md).
+
 ## Contract questions
 
 - Re-hello: a reconnect or page reload cannot continue a session, because

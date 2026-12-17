@@ -47,7 +47,7 @@ mutations:
     python3 scripts/mutations.py
 
 # Deterministic Rust and web unit/integration tests
-test: web-install chunk-replay live-replay
+test: web-install chunk-replay live-replay live-recording
     just rust-test
     cd web && pnpm run test
 
@@ -210,3 +210,11 @@ live-replay:
     node -e 'console.log(require(process.argv[1]).live_outcomes())' "$tmp/live_replay.js" > "$tmp/wasm"
     diff -u "$tmp/native" "$tmp/wasm"
     python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a!=b)' "$tmp/native" fixtures/live-sensors-v1/expected.json
+
+# Replay the synthetic live recording natively with both anchor policies
+# (each replays twice and fails unless the results match), then run the
+# browser recorder's format tests (docs/live-recording.md).
+live-recording:
+    cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl > /dev/null
+    cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl --local > /dev/null
+    node web/scripts/test-live-record-unit.mjs
