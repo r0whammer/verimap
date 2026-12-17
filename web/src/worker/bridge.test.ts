@@ -173,6 +173,63 @@ describe('CoreBridge', () => {
     expect(bridge.status.state).toBe('failed');
   });
 
+  it('hands gateway pushes to push listeners, never to a pending request', async () => {
+    const { worker, bridge } = start();
+    worker.reply(ready);
+    const pushes: unknown[] = [];
+    const unsubscribe = bridge.onPush((p) => pushes.push(p));
+    const edit = bridge.request({
+      type: 'delete_annotation',
+      id: 'operator:1',
+      base_revision: '2',
+    });
+    const push: CoreEvent = {
+      type: 'gateway',
+      status: {
+        state: 'current',
+        link: 'open',
+        retry_in_ms: null,
+        sequence: '2',
+        head: '2',
+        behind: '0',
+        gap: false,
+        resyncing: false,
+        age_ms: '5',
+        fault: null,
+        error: null,
+        counters: {
+          applied: '0',
+          duplicates: '0',
+          conflicts: '0',
+          gaps: '0',
+          resnapshots: '1',
+          disconnects: '0',
+        },
+        current: true,
+        writer: true,
+        can_edit: true,
+      },
+      pending: [],
+      update: null,
+    };
+    worker.reply(push);
+    const pending: CoreEvent = {
+      type: 'pending',
+      pending: { id: '1', summary: 'Delete operator:1', state: { state: 'sending' } },
+    };
+    worker.reply(pending);
+    expect(await edit).toEqual(pending);
+    expect(pushes).toEqual([push]);
+    unsubscribe();
+    worker.reply(push);
+    expect(pushes).toHaveLength(1);
+    expect(bridge.status.state).toBe('ready');
+    bridge.onPush((p) => pushes.push(p));
+    bridge.dispose();
+    worker.reply(push);
+    expect(pushes).toHaveLength(1);
+  });
+
   it('fails on an answer nobody asked for', () => {
     const { worker, bridge } = start();
     worker.reply(ready);

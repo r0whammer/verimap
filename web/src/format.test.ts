@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { decimal1, degrees, metres, metres1, percent, sceneTime, smallNumber } from './format.ts';
+import {
+  decimal1,
+  degrees,
+  elapsed,
+  metres,
+  metres1,
+  percent,
+  sceneTime,
+  smallNumber,
+} from './format.ts';
 
 describe('format', () => {
   it('formats lengths and percentages', () => {
@@ -24,5 +33,16 @@ describe('format', () => {
   it('refuses u64 values a Number cannot hold', () => {
     expect(smallNumber('9007199254740991')).toBe(2 ** 53 - 1);
     expect(() => smallNumber('9007199254740993')).toThrow(RangeError);
+  });
+
+  it('rounds durations down to one readable unit', () => {
+    expect(elapsed('0')).toBe('0.0 s');
+    expect(elapsed('999')).toBe('0.9 s');
+    expect(elapsed('1000')).toBe('1 s');
+    expect(elapsed('59999')).toBe('59 s');
+    expect(elapsed('60000')).toBe('1 min');
+    expect(elapsed('3599999')).toBe('59 min');
+    expect(elapsed('3600000')).toBe('1 h');
+    expect(elapsed('18446744073709551615')).toBe('5124095576030 h');
   });
 });

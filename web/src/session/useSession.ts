@@ -7,6 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   EntityDetailDto,
   FaultDto,
+  GatewayStatusDto,
+  PendingEditDto,
   PlacedPointDto,
   TimelineDto,
   U64String,
@@ -24,6 +26,16 @@ export interface StateHash {
   readonly tick: U64String;
   readonly sequence: U64String;
   readonly hash: string;
+}
+
+/** An accepted creation: the new annotation's ID, or null when it was sent
+ * to the gateway and is pending there. Null overall when refused. */
+export type Created = { readonly id: string | null } | null;
+
+/** The gateway link and the edits waiting on it, from the worker's pushes. */
+export interface GatewayView {
+  readonly status: GatewayStatusDto;
+  readonly pending: readonly PendingEditDto[];
 }
 
 export interface MarkerEdit {
@@ -56,13 +68,13 @@ export interface Session {
   /** Successful creation or replacement returns the annotation ID. */
   readonly putGeometry: (
     request: Extract<UiRequest, { type: 'put_path' | 'put_correction' }>,
-  ) => Promise<string | null>;
-  readonly addMarker: (label: string, at: PlacedPointDto) => Promise<string | null>;
+  ) => Promise<Created>;
+  readonly addMarker: (label: string, at: PlacedPointDto) => Promise<Created>;
   /** Resolves with whether the core accepted the edit. */
   readonly editMarker: (id: string, baseRevision: U64String, edit: MarkerEdit) => Promise<boolean>;
   readonly deleteAnnotation: (id: string, baseRevision: U64String) => Promise<boolean>;
   readonly undoTarget: { id: string; revision: U64String; deleted: boolean } | null;
-  readonly undo: () => Promise<string | null>;
+  readonly undo: () => Promise<Created>;
   readonly removeEntity: (id: string, baseRevision: U64String) => Promise<boolean>;
   /** The entity's detail in the current view; no notice on failure. */
   readonly inspect: (id: string) => Promise<EntityDetailDto | null>;
@@ -76,6 +88,13 @@ export interface Session {
   readonly closeCapture: () => Promise<void>;
   readonly computeStateHash: () => void;
   readonly dismissNotice: () => void;
+  /** Set while the view follows a gateway, from its latest push. */
+  readonly gateway: GatewayView | null;
+  /** Follows the same-origin gateway; an empty token means read-only. */
+  readonly connectGateway: (token: string) => Promise<void>;
+  /** Shows the independent local session again. */
+  readonly leaveGateway: () => Promise<void>;
+  readonly dismissPending: (id: U64String) => void;
 }
 
 /** A timeline request waiting to be sent. `step` is resolved to `advance`
@@ -91,6 +110,15 @@ function describe(answer: CoreAnswer & { type: 'error' }): string {
   return `${answer.message} (${answer.code.replaceAll('_', ' ')})`;
 }
 
+function created(answer: CoreAnswer): Created {
+  if (answer.type === 'pending') return { id: null };
+  return answer.type === 'scene' ? { id: answer.update.annotations[0]?.id ?? null } : null;
+}
+
+function accepted(answer: CoreAnswer): boolean {
+  return answer.type === 'scene' || answer.type === 'pending';
+}
+
 function atEnd(t: TimelineDto): boolean {
   return t.mode === 'review' && t.tick === t.live_tick;
 }
@@ -104,6 +132,7 @@ export function useSession(): Session {
   const [stateHash, setStateHash] = useState<StateHash | null>(null);
   const [transferring, setTransferring] = useState(false);
   const [faults, showFaults] = useState(NO_FAULTS);
+  const [gateway, setGateway] = useState<GatewayView | null>(null);
   const activeFaults = useRef(NO_FAULTS);
   const setFaults = (next: Faults) => {
     activeFaults.current = next;
@@ -131,8 +160,17 @@ export function useSession(): Session {
         setPlaying(false);
       }
     });
+    // Pushes come only while following a gateway, in order with answers.
+    const unsubscribePush = b.onPush(({ status, pending, update }) => {
+      setGateway({ status, pending });
+      if (update) {
+        timeline.current = update.timeline;
+        setScene((previous) => applyUpdate(previous, update));
+      }
+    });
     return () => {
       unsubscribe();
+      unsubscribePush();
       b.dispose();
       bridge.current = null;
       queue.current = [];
@@ -164,6 +202,12 @@ export function useSession(): Session {
       if (timelineBusy.current) return;
       const intent = queue.current.shift();
       if (!intent) return;
+      // A gateway view has no local timeline to step or review.
+      if (timeline.current?.connected) {
+        setPlaying(false);
+        next();
+        return;
+      }
       let request: Request;
       if (intent.kind === 'review') request = { type: 'review', tick: intent.tick };
       else if (intent.kind === 'live') request = { type: 'go_live' };
@@ -240,6 +284,7 @@ export function useSession(): Session {
   const mutate = useCallback(
     async (request: Request): Promise<CoreAnswer> => {
       const answer = await send(request);
+      if (answer.type === 'pending') setNotice(null);
       if (answer.type === 'scene') {
         setNotice(null);
         const { annotations, removed_annotations, timeline } = answer.update;
@@ -292,17 +337,13 @@ export function useSession(): Session {
       enqueue({ kind: 'live' });
     }, [enqueue]),
     putGeometry: useCallback(
-      async (request: Extract<UiRequest, { type: 'put_path' | 'put_correction' }>) => {
-        const answer = await mutate(request);
-        return answer.type === 'scene' ? (answer.update.annotations[0]?.id ?? null) : null;
-      },
+      async (request: Extract<UiRequest, { type: 'put_path' | 'put_correction' }>) =>
+        created(await mutate(request)),
       [mutate],
     ),
     addMarker: useCallback(
-      async (label: string, at: PlacedPointDto) => {
-        const answer = await mutate({ type: 'add_marker', label, at });
-        return answer.type === 'scene' ? (answer.update.annotations[0]?.id ?? null) : null;
-      },
+      async (label: string, at: PlacedPointDto) =>
+        created(await mutate({ type: 'add_marker', label, at })),
       [mutate],
     ),
     editMarker: useCallback(
@@ -314,14 +355,13 @@ export function useSession(): Session {
           label: edit.label ?? null,
           at: edit.at ?? null,
         });
-        return answer.type === 'scene';
+        return accepted(answer);
       },
       [mutate],
     ),
     deleteAnnotation: useCallback(
       async (id: string, baseRevision: U64String) =>
-        (await mutate({ type: 'delete_annotation', id, base_revision: baseRevision })).type ===
-        'scene',
+        accepted(await mutate({ type: 'delete_annotation', id, base_revision: baseRevision })),
       [mutate],
     ),
     undoTarget,
@@ -332,11 +372,11 @@ export function useSession(): Session {
         id: undoTarget.id,
         base_revision: undoTarget.revision,
       });
-      return answer.type === 'scene' ? (answer.update.annotations[0]?.id ?? null) : null;
+      return created(answer);
     }, [mutate, undoTarget]),
     removeEntity: useCallback(
       async (id: string, baseRevision: U64String) =>
-        (await mutate({ type: 'remove_entity', id, base_revision: baseRevision })).type === 'scene',
+        accepted(await mutate({ type: 'remove_entity', id, base_revision: baseRevision })),
       [mutate],
     ),
     inspect: useCallback(
@@ -447,6 +487,46 @@ export function useSession(): Session {
     dismissNotice: useCallback(() => {
       setNotice(null);
     }, []),
+    gateway,
+    connectGateway: async (token) => {
+      if (transfer.current) return;
+      transfer.current = true;
+      setTransferring(true);
+      try {
+        await settleTimeline();
+        const answer = await send({ type: 'connect_gateway', token: token === '' ? null : token });
+        if (answer.type === 'scene') {
+          setNotice(null);
+          setStateHash(null);
+          setUndoTarget(null);
+        }
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
+    leaveGateway: async () => {
+      if (transfer.current) return;
+      transfer.current = true;
+      setTransferring(true);
+      try {
+        const answer = await send({ type: 'leave_gateway' });
+        if (answer.type === 'scene') {
+          setGateway(null);
+          setStateHash(null);
+          setUndoTarget(null);
+        }
+      } finally {
+        transfer.current = false;
+        setTransferring(false);
+      }
+    },
+    dismissPending: useCallback(
+      (id: U64String) => {
+        void send({ type: 'dismiss_pending', id });
+      },
+      [send],
+    ),
   };
 }
 

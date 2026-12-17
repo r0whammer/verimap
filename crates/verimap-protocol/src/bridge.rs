@@ -209,6 +209,24 @@ pub enum UiRequest {
     },
     /// Discard the open capture and show the demo session again.
     CloseCapture {},
+    /// Follow the gateway that serves this page's origin as a replica
+    /// (docs/gateway.md). The view shows its scene; edits go to it and stay
+    /// pending until acknowledged. The local session is kept unchanged.
+    ConnectGateway {
+        /// The gateway's session token, needed to edit. Without one the
+        /// view is read-only. Kept in worker memory only, never saved.
+        #[serde(default)]
+        #[schemars(length(min = 1, max = 128), regex(pattern = r"^[!-~]+$"))]
+        token: Option<String>,
+    },
+    /// Stop following the gateway and show the independent local session
+    /// again. Nothing done in it reaches the gateway.
+    LeaveGateway {},
+    /// Remove a refused or unconfirmed edit from the pending list.
+    DismissPending {
+        /// The pending edit.
+        id: U64String,
+    },
 }
 
 /// The core's answer to one request.
@@ -262,6 +280,22 @@ pub enum CoreEvent {
         /// 64-bit FNV-1a of the canonical encoding, 16 lowercase hex digits.
         #[schemars(regex(pattern = r"^[0-9a-f]{16}$"))]
         hash: String,
+    },
+    /// An edit was sent to the gateway and is pending (the answer to an
+    /// edit request while following a gateway).
+    Pending {
+        /// The edit as it now stands.
+        pending: PendingEditDto,
+    },
+    /// Gateway link status, pending edits and scene changes. Pushed by the
+    /// worker whenever they change; it answers no request.
+    Gateway {
+        /// Link and replica state.
+        status: GatewayStatusDto,
+        /// Edits sent but not yet visible in the replica, oldest first.
+        pending: Vec<PendingEditDto>,
+        /// Scene changes since the previous push, when there are any.
+        update: Option<SceneUpdateDto>,
     },
     /// Handshake refused: this UI and core cannot work together. The UI must
     /// not send further requests; reloading fetches a matching bundle.
@@ -354,6 +388,7 @@ pub fn parse_request(json: &str) -> Result<UiRequest, RequestError> {
         .map_err(|e| RequestError::new(ErrorCode::MalformedRequest, e.to_string()))?;
     match &request {
         UiRequest::Hello { ui_build, .. } => validate_build_id("ui_build", ui_build)?,
+        UiRequest::ConnectGateway { token: Some(token) } => validate_token(token)?,
         UiRequest::Advance { ticks, .. } | UiRequest::ReviewStep { ticks }
             if *ticks == 0 || *ticks > MAX_TICKS_PER_REQUEST =>
         {
@@ -381,6 +416,200 @@ fn validate_build_id(field: &str, id: &str) -> Result<(), RequestError> {
     Ok(())
 }
 
+/// Longest accepted gateway token, in bytes.
+pub const TOKEN_MAX_BYTES: usize = 128;
+
+/// A token goes into an HTTP header: 1 to 128 printable ASCII characters.
+fn validate_token(token: &str) -> Result<(), RequestError> {
+    let printable = token.bytes().all(|b| b.is_ascii_graphic());
+    if token.is_empty() || token.len() > TOKEN_MAX_BYTES || !printable {
+        return Err(RequestError::new(
+            ErrorCode::InvalidField,
+            format!("token: 1 to {TOKEN_MAX_BYTES} printable ASCII characters, no spaces"),
+        ));
+    }
+    Ok(())
+}
+
+/// The gateway stream's state (`verimap_domain::LinkState`). The worker
+/// starts its replica at once, so it is never idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayLinkDto {
+    /// A subscription or checkpoint request is outstanding.
+    Connecting,
+    /// The stream is open.
+    Open,
+    /// Waiting to retry after a failure.
+    Waiting,
+}
+
+/// One summary of the replica for display. Only `current` may be shown as
+/// up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayStateDto {
+    /// Stream open and every known event applied.
+    Current,
+    /// Stream open, but events are missing, buffered or being fetched.
+    CatchingUp,
+    /// Fetching a newer checkpoint; the view may be out of date.
+    Resyncing,
+    /// Opening the stream or loading the first checkpoint.
+    Connecting,
+    /// Disconnected; waiting to retry. The view is cached state.
+    Reconnecting,
+    /// The gateway serves another site; nothing of it is shown.
+    WrongSite,
+}
+
+/// Counts since the replica started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayCountersDto {
+    /// Events applied.
+    pub applied: U64String,
+    /// Matching repeats ignored.
+    pub duplicates: U64String,
+    /// Different events with one sequence.
+    pub conflicts: U64String,
+    /// Gaps detected.
+    pub gaps: U64String,
+    /// Checkpoints requested.
+    pub resnapshots: U64String,
+    /// Unexpected disconnects and failed requests.
+    pub disconnects: U64String,
+}
+
+/// The replica's status (`verimap_domain::ReplicaStatus`) for the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayStatusDto {
+    /// Summary for display.
+    pub state: GatewayStateDto,
+    /// Stream state.
+    pub link: GatewayLinkDto,
+    /// Milliseconds until the next retry, while waiting.
+    pub retry_in_ms: Option<U64String>,
+    /// Last applied sequence; absent before the first checkpoint.
+    pub sequence: Option<U64String>,
+    /// Newest sequence the gateway is known to have.
+    pub head: U64String,
+    /// Events known to exist but not applied.
+    pub behind: U64String,
+    /// Events are missing before buffered ones.
+    pub gap: bool,
+    /// A checkpoint is being fetched.
+    pub resyncing: bool,
+    /// Milliseconds since the gateway last sent anything. The gateway
+    /// sends no heartbeats, so this grows on an idle open stream.
+    pub age_ms: Option<U64String>,
+    /// The replica's most recent fault. Render as text only.
+    pub fault: Option<String>,
+    /// The most recent transport or decoding error. Render as text only.
+    pub error: Option<String>,
+    /// Counts since connecting.
+    pub counters: GatewayCountersDto,
+    /// True only when the stream is open and every known event is applied.
+    pub current: bool,
+    /// A token was given, so edits can be sent.
+    pub writer: bool,
+    /// Edits are accepted now: a token was given and the stream is open.
+    pub can_edit: bool,
+}
+
+/// Where a pending edit stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PendingStateDto {
+    /// Sent; no answer yet.
+    Sending {},
+    /// The gateway committed it as `sequence`; not yet applied here.
+    Accepted {
+        /// The committed event's sequence.
+        sequence: U64String,
+    },
+    /// The gateway refused it; nothing changed. Render as text only.
+    Refused {
+        /// Machine-readable reason from the gateway.
+        code: String,
+        /// Explanation.
+        message: String,
+    },
+    /// The answer was lost: the edit may or may not have been committed.
+    /// Check the scene before repeating it.
+    Unknown {
+        /// What failed.
+        message: String,
+    },
+}
+
+/// An edit sent to the gateway that the replica does not show yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PendingEditDto {
+    /// Local identifier, for dismissing.
+    pub id: U64String,
+    /// What the edit does. Render as text only.
+    pub summary: String,
+    /// Where it stands.
+    pub state: PendingStateDto,
+}
+
+/// A transport step the worker performs for the core while it follows a
+/// gateway. URLs are relative to the page's origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GatewayActionDto {
+    /// `GET /v1/checkpoint`; report as input `checkpoint`.
+    FetchCheckpoint {},
+    /// Open WebSocket `/v1/stream?after=N`; report each text frame as input
+    /// `frame` and its end as input `closed`, tagged with `connection`.
+    Subscribe {
+        /// Tags this stream's reports.
+        connection: U64String,
+        /// Continue after this sequence.
+        after: U64String,
+    },
+    /// Close the open stream without reporting it.
+    Disconnect {},
+    /// `GET /v1/events?after=N&limit=M`; report as input `events`.
+    FetchEvents {
+        /// Continue after this sequence.
+        after: U64String,
+        /// Most events wanted.
+        limit: U64String,
+    },
+    /// Stream `connection` closed before opening: `GET
+    /// /v1/events?after=N&limit=1` and report as input `probe`.
+    Probe {
+        /// The stream that failed.
+        connection: U64String,
+        /// Its `after`.
+        after: U64String,
+    },
+    /// `POST /v1/commands` with this JSON body and bearer token; report the
+    /// answer as input `ack` tagged with `pending`.
+    PostCommand {
+        /// The pending edit.
+        pending: U64String,
+        /// The `OperatorCommandDto` JSON.
+        body: String,
+        /// The bearer token.
+        token: String,
+    },
+}
+
+/// What the core returns to the worker after each gateway input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayOutboxDto {
+    /// Transport steps, in order.
+    pub actions: Vec<GatewayActionDto>,
+    /// A [`CoreEvent::Gateway`] to post to the UI, when anything changed.
+    pub push: Option<CoreEvent>,
+}
+
 /// Schema root naming every bridge message type, so generated TypeScript
 /// declares each exactly once. Never sent on the wire.
 #[derive(JsonSchema)]
@@ -390,6 +619,8 @@ pub struct WorkerBridgeSchema {
     pub request: UiRequest,
     /// Core to UI.
     pub event: CoreEvent,
+    /// Core to worker transport, while following a gateway.
+    pub outbox: GatewayOutboxDto,
 }
 
 #[cfg(test)]
@@ -531,6 +762,34 @@ mod tests {
             );
             assert_eq!(code(&json), Some(ErrorCode::MalformedRequest), "{bad}");
         }
+    }
+
+    #[test]
+    fn gateway_tokens_are_bounded_printable_ascii() {
+        assert_eq!(
+            parse_request(r#"{"type":"connect_gateway"}"#),
+            Ok(UiRequest::ConnectGateway { token: None })
+        );
+        let ok = "a".repeat(TOKEN_MAX_BYTES);
+        let json = serde_json::json!({"type": "connect_gateway", "token": ok}).to_string();
+        assert_eq!(
+            parse_request(&json),
+            Ok(UiRequest::ConnectGateway { token: Some(ok) })
+        );
+        for token in [
+            "",
+            "has space",
+            "line\n",
+            "é",
+            &"a".repeat(TOKEN_MAX_BYTES + 1),
+        ] {
+            let json = serde_json::json!({"type": "connect_gateway", "token": token}).to_string();
+            assert_eq!(code(&json), Some(ErrorCode::InvalidField), "{token:?}");
+        }
+        assert_eq!(
+            parse_request(r#"{"type":"dismiss_pending","id":"3"}"#),
+            Ok(UiRequest::DismissPending { id: U64String(3) })
+        );
     }
 
     #[test]

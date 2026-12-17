@@ -7,10 +7,12 @@
 
 #![forbid(unsafe_code)]
 
+mod gateway;
 mod live;
 mod session;
 mod storage;
 
+pub use gateway::{Connected, GatewayInput};
 pub use live::LiveIngest;
 
 pub use session::{CORE_BUILD, CoreSession};
@@ -65,6 +67,34 @@ impl Core {
     /// Handles one JSON `UiRequest`; always returns one JSON `CoreEvent`.
     pub fn handle(&mut self, request_json: &str) -> String {
         self.session.handle_json(request_json)
+    }
+
+    /// A transport report while following a gateway (`GatewayInput::parse`
+    /// names the kinds). Returns a JSON `GatewayOutboxDto`. An unknown kind
+    /// is ignored. `now_ms` is a monotonic clock in milliseconds.
+    pub fn gateway_input(
+        &mut self,
+        kind: &str,
+        tag: u64,
+        status: u16,
+        body: &str,
+        now_ms: u64,
+    ) -> String {
+        let outbox = match GatewayInput::parse(kind, tag, status, body) {
+            Some(input) => self.session.gateway_input(input, now_ms),
+            None => self.session.gateway_outbox(now_ms),
+        };
+        serde_json::to_string(&outbox).unwrap_or_default()
+    }
+
+    /// Periodic call while following a gateway; JSON `GatewayOutboxDto`.
+    pub fn gateway_tick(&mut self, now_ms: u64) -> String {
+        serde_json::to_string(&self.session.gateway_tick(now_ms)).unwrap_or_default()
+    }
+
+    /// Transport steps and status after a request; JSON `GatewayOutboxDto`.
+    pub fn gateway_outbox(&mut self, now_ms: u64) -> String {
+        serde_json::to_string(&self.session.gateway_outbox(now_ms)).unwrap_or_default()
     }
 }
 
@@ -122,5 +152,14 @@ mod tests {
         );
         assert!(out.contains("\"type\":\"ready\""), "{out}");
         assert!(core.open_capture("{".to_owned()).contains("rejected"));
+        // Not following a gateway: inputs are ignored and nothing is pushed.
+        let idle = r#"{"actions":[],"push":null}"#;
+        assert_eq!(core.gateway_input("checkpoint", 0, 200, "{}", 1), idle);
+        assert_eq!(core.gateway_input("nonsense", 0, 0, "", 1), idle);
+        assert_eq!(core.gateway_tick(1), idle);
+        core.handle(r#"{"type":"connect_gateway"}"#);
+        let out = core.gateway_outbox(1);
+        assert!(out.contains(r#"{"type":"fetch_checkpoint"}"#), "{out}");
+        assert!(out.contains(r#""state":"connecting""#), "{out}");
     }
 }

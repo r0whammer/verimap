@@ -76,8 +76,14 @@ applied sequence.
 `verimap_domain::Replica` follows the gateway with the shared reducer. It
 is transport- and clock-free: the host performs the actions it returns and
 reports responses with a monotonic time. `verimap_protocol::replica::
-ReplicaClient` decodes the gateway's JSON for it. Both compile to WASM, but
-the browser does not use them yet (no worker transport or UI).
+ReplicaClient` decodes the gateway's JSON for it. Both compile to WASM.
+The browser worker runs them in connected mode (docs/protocol.md,
+"Following a gateway"). The page must reach the gateway on its own
+origin. For development, start the gateway with `just gateway` and the
+web app with `VERIMAP_GATEWAY_URL=http://127.0.0.1:8740 just dev`. Vite
+then proxies `/v1` (HTTP and WebSocket) to it and keeps the browser's
+Origin, so the default allowed origins match. Paste the startup token
+into "Session token" to edit; without it the viewer is read-only.
 
 1. **Bootstrap.** `GET /v1/checkpoint`. The checkpoint is decoded from its
    canonical bytes and must re-encode to the same bytes, keep every
@@ -121,8 +127,8 @@ Startup checks format, schema, epoch and sequence continuity, replays
 through the shared reducer and compares the final hash. A mismatch stops
 startup. This detects corruption and provides no authentication. The
 200,000-event limit returns 507 when full. Startup time grows with history.
-Durable checkpoints, sensor ingestion, asset storage and the browser
-replica transport are follow-up work.
+Durable checkpoints, sensor ingestion and asset storage are follow-up
+work.
 
 Tokio supplies the native runtime, blocking pool and bounded broadcast.
 Axum serves HTTP and WebSockets. Bundled rusqlite pins SQLite without a

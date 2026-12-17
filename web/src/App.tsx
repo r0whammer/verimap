@@ -8,7 +8,7 @@ import type { CesiumMap, Pick, ViewMode } from './map/CesiumMap.ts';
 import { MapView } from './map/MapView.tsx';
 import type { OfflineShell } from './offline/shell.ts';
 import { previewPoints } from './scene/model.ts';
-import { useEntityDetail, useSession } from './session/useSession.ts';
+import { useEntityDetail, useSession, type Created } from './session/useSession.ts';
 
 const MAX_PROBLEMS = 5;
 const DEFAULT_MARKER_LABEL = 'Marker';
@@ -65,7 +65,12 @@ export function App({ offline }: { offline: OfflineShell }) {
   const site = core.state === 'ready' ? core.site : null;
   const controlsDisabled = map === null || site === null;
   const live = scene?.timeline.mode === 'live';
-  const editable = core.state === 'ready' && live;
+  // Following a gateway: edits go to it, and only while it is reachable
+  // with a token. Never edited locally in the meantime (no second writer).
+  const connected = scene?.timeline.connected === true;
+  const gatewayStatus = session.gateway?.status ?? null;
+  const editable =
+    core.state === 'ready' && live && (!connected || gatewayStatus?.can_edit === true);
   // Placement only makes sense while editing is possible, and a move only
   // while its marker exists.
   const placing =
@@ -121,26 +126,30 @@ export function App({ offline }: { offline: OfflineShell }) {
     }
   };
 
+  // A pending gateway edit has no ID yet: close the tool, select nothing.
+  const finishPlacement = (result: Created) => {
+    if (result === null) return;
+    setPlacing(null);
+    if (result.id !== null) setSelection({ kind: 'annotation', id: result.id });
+  };
+
   const confirmPlacement = async () => {
     const p = placing;
     if (p?.kind === 'correction') {
       const point = p.point;
       if (!point || p.missed || !p.height) return;
-      const id = await run(() =>
+      const result = await run(() =>
         session.putGeometry({
           type: 'put_correction',
           target: p.target,
           at: { ...point, z_m: Number(p.height) },
         }),
       );
-      if (id !== null) {
-        setPlacing(null);
-        setSelection({ kind: 'annotation', id });
-      }
+      finishPlacement(result);
       return;
     }
     if (p?.kind === 'path') {
-      const id = await run(() =>
+      const result = await run(() =>
         session.putGeometry({
           type: 'put_path',
           target: p.target,
@@ -150,10 +159,7 @@ export function App({ offline }: { offline: OfflineShell }) {
           vertices: p.vertices.map((v) => ({ ...v, z_m: 0 })),
         }),
       );
-      if (id !== null) {
-        setPlacing(null);
-        setSelection({ kind: 'annotation', id });
-      }
+      finishPlacement(result);
       return;
     }
     if (!p?.point || !scene) return;
@@ -162,11 +168,7 @@ export function App({ offline }: { offline: OfflineShell }) {
       position: { x_m: p.point.x_m, y_m: p.point.y_m, z_m: 0 },
     };
     if (p.kind === 'add') {
-      const id = await run(() => session.addMarker(p.label.trim(), at));
-      if (id !== null) {
-        setPlacing(null);
-        setSelection({ kind: 'annotation', id });
-      }
+      finishPlacement(await run(() => session.addMarker(p.label.trim(), at)));
     } else {
       const marker = scene.annotations.get(p.id);
       if (!marker) return;
@@ -235,7 +237,7 @@ export function App({ offline }: { offline: OfflineShell }) {
             detail={detail}
             session={core.session}
             now={scene.timeline.tick}
-            editable={editable && !busy}
+            editable={editable && !busy && !connected}
             onCenter={center}
             onRemove={() => {
               void run(() => session.removeEntity(entity.id, entity.revision));
@@ -335,8 +337,8 @@ export function App({ offline }: { offline: OfflineShell }) {
             }
             onUndo={() => {
               void run(async () => {
-                const id = await session.undo();
-                if (id !== null) setSelection({ kind: 'annotation', id });
+                const result = await session.undo();
+                if (result?.id != null) setSelection({ kind: 'annotation', id: result.id });
               });
             }}
             onMode={requestMode}
@@ -420,6 +422,7 @@ export function App({ offline }: { offline: OfflineShell }) {
             onPause={pause}
             onStep={step}
             frozen={core.state !== 'ready'}
+            gateway={gatewayStatus}
             onSpeed={session.setSpeed}
             onScrub={session.scrub}
             onLive={goLive}

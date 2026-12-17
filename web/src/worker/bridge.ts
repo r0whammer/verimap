@@ -55,11 +55,16 @@ export interface WorkerPort {
  * total; it fails only if it stops making progress. */
 export const HANDSHAKE_TIMEOUT_MS = 15_000;
 
-/** Events that answer a request (everything but the handshake events). */
+/** Events that answer a request (everything but the handshake events and
+ * gateway pushes). */
 export type CoreAnswer = Exclude<
   CoreEvent,
-  { type: 'ready' } | { type: 'incompatible' } | { type: 'recovering' }
+  { type: 'ready' } | { type: 'incompatible' } | { type: 'recovering' } | { type: 'gateway' }
 >;
+
+/** Gateway status, pending edits and scene changes, pushed by the worker
+ * while the view follows a gateway. It answers no request. */
+export type GatewayPush = Extract<CoreEvent, { type: 'gateway' }>;
 
 const EVENT_TYPES: readonly string[] = [
   'ready',
@@ -68,6 +73,8 @@ const EVENT_TYPES: readonly string[] = [
   'entity_detail',
   'state_hash',
   'session_export',
+  'pending',
+  'gateway',
   'incompatible',
   'error',
 ] satisfies readonly CoreEvent['type'][];
@@ -96,6 +103,7 @@ function unavailable(reason: string): CoreAnswer {
 export class CoreBridge {
   #status: CoreStatus = { state: 'starting' };
   readonly #listeners = new Set<(status: CoreStatus) => void>();
+  readonly #pushListeners = new Set<(push: GatewayPush) => void>();
   readonly #worker: WorkerPort;
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** Answers still expected, oldest first. The worker answers every
@@ -126,6 +134,12 @@ export class CoreBridge {
     return () => this.#listeners.delete(listener);
   }
 
+  /** Calls `listener` with every gateway push; returns an unsubscribe function. */
+  onPush(listener: (push: GatewayPush) => void): () => void {
+    this.#pushListeners.add(listener);
+    return () => this.#pushListeners.delete(listener);
+  }
+
   /** Sends `request` and resolves with the core's answer. If the core is
    * not ready, or stops before answering, resolves with an `internal`
    * error instead; it never rejects. */
@@ -142,6 +156,7 @@ export class CoreBridge {
   dispose(): void {
     clearTimeout(this.#timer);
     this.#listeners.clear();
+    this.#pushListeners.clear();
     this.#worker.terminate();
     this.#flush('core stopped');
   }
@@ -175,6 +190,10 @@ export class CoreBridge {
       const reason =
         data.type === 'error' ? data.message : `core sent an unexpected ${data.type} event`;
       this.#fail(reason);
+      return;
+    }
+    if (data.type === 'gateway') {
+      for (const listener of this.#pushListeners) listener(data);
       return;
     }
     const resolve = this.#pending.shift();

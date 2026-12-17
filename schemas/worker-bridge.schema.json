@@ -8,6 +8,10 @@
       "description": "Core to UI.",
       "$ref": "#/$defs/CoreEvent"
     },
+    "outbox": {
+      "description": "Core to worker transport, while following a gateway.",
+      "$ref": "#/$defs/GatewayOutboxDto"
+    },
     "request": {
       "description": "UI to core.",
       "$ref": "#/$defs/UiRequest"
@@ -15,11 +19,12 @@
   },
   "required": [
     "request",
-    "event"
+    "event",
+    "outbox"
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 9
+    "minor": 10
   },
   "$defs": {
     "AnnotationDto": {
@@ -347,6 +352,63 @@
           ]
         },
         {
+          "description": "An edit was sent to the gateway and is pending (the answer to an\nedit request while following a gateway).",
+          "type": "object",
+          "properties": {
+            "pending": {
+              "description": "The edit as it now stands.",
+              "$ref": "#/$defs/PendingEditDto"
+            },
+            "type": {
+              "type": "string",
+              "const": "pending"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "pending"
+          ]
+        },
+        {
+          "description": "Gateway link status, pending edits and scene changes. Pushed by the\nworker whenever they change; it answers no request.",
+          "type": "object",
+          "properties": {
+            "pending": {
+              "description": "Edits sent but not yet visible in the replica, oldest first.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PendingEditDto"
+              }
+            },
+            "status": {
+              "description": "Link and replica state.",
+              "$ref": "#/$defs/GatewayStatusDto"
+            },
+            "type": {
+              "type": "string",
+              "const": "gateway"
+            },
+            "update": {
+              "description": "Scene changes since the previous push, when there are any.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SceneUpdateDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status",
+            "pending"
+          ]
+        },
+        {
           "description": "Handshake refused: this UI and core cannot work together. The UI must\nnot send further requests; reloading fetches a matching bundle.",
           "type": "object",
           "properties": {
@@ -667,6 +729,368 @@
         }
       ]
     },
+    "GatewayActionDto": {
+      "description": "A transport step the worker performs for the core while it follows a\ngateway. URLs are relative to the page's origin.",
+      "oneOf": [
+        {
+          "description": "`GET /v1/checkpoint`; report as input `checkpoint`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "fetch_checkpoint"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Open WebSocket `/v1/stream?after=N`; report each text frame as input\n`frame` and its end as input `closed`, tagged with `connection`.",
+          "type": "object",
+          "properties": {
+            "after": {
+              "description": "Continue after this sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "connection": {
+              "description": "Tags this stream's reports.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "subscribe"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "connection",
+            "after"
+          ]
+        },
+        {
+          "description": "Close the open stream without reporting it.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "disconnect"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`GET /v1/events?after=N&limit=M`; report as input `events`.",
+          "type": "object",
+          "properties": {
+            "after": {
+              "description": "Continue after this sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "limit": {
+              "description": "Most events wanted.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "fetch_events"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "after",
+            "limit"
+          ]
+        },
+        {
+          "description": "Stream `connection` closed before opening: `GET\n/v1/events?after=N&limit=1` and report as input `probe`.",
+          "type": "object",
+          "properties": {
+            "after": {
+              "description": "Its `after`.",
+              "$ref": "#/$defs/U64String"
+            },
+            "connection": {
+              "description": "The stream that failed.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "probe"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "connection",
+            "after"
+          ]
+        },
+        {
+          "description": "`POST /v1/commands` with this JSON body and bearer token; report the\nanswer as input `ack` tagged with `pending`.",
+          "type": "object",
+          "properties": {
+            "body": {
+              "description": "The `OperatorCommandDto` JSON.",
+              "type": "string"
+            },
+            "pending": {
+              "description": "The pending edit.",
+              "$ref": "#/$defs/U64String"
+            },
+            "token": {
+              "description": "The bearer token.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "post_command"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "pending",
+            "body",
+            "token"
+          ]
+        }
+      ]
+    },
+    "GatewayCountersDto": {
+      "description": "Counts since the replica started.",
+      "type": "object",
+      "properties": {
+        "applied": {
+          "description": "Events applied.",
+          "$ref": "#/$defs/U64String"
+        },
+        "conflicts": {
+          "description": "Different events with one sequence.",
+          "$ref": "#/$defs/U64String"
+        },
+        "disconnects": {
+          "description": "Unexpected disconnects and failed requests.",
+          "$ref": "#/$defs/U64String"
+        },
+        "duplicates": {
+          "description": "Matching repeats ignored.",
+          "$ref": "#/$defs/U64String"
+        },
+        "gaps": {
+          "description": "Gaps detected.",
+          "$ref": "#/$defs/U64String"
+        },
+        "resnapshots": {
+          "description": "Checkpoints requested.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "applied",
+        "duplicates",
+        "conflicts",
+        "gaps",
+        "resnapshots",
+        "disconnects"
+      ]
+    },
+    "GatewayLinkDto": {
+      "description": "The gateway stream's state (`verimap_domain::LinkState`). The worker\nstarts its replica at once, so it is never idle.",
+      "oneOf": [
+        {
+          "description": "A subscription or checkpoint request is outstanding.",
+          "type": "string",
+          "const": "connecting"
+        },
+        {
+          "description": "The stream is open.",
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "description": "Waiting to retry after a failure.",
+          "type": "string",
+          "const": "waiting"
+        }
+      ]
+    },
+    "GatewayOutboxDto": {
+      "description": "What the core returns to the worker after each gateway input.",
+      "type": "object",
+      "properties": {
+        "actions": {
+          "description": "Transport steps, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GatewayActionDto"
+          }
+        },
+        "push": {
+          "description": "A [`CoreEvent::Gateway`] to post to the UI, when anything changed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoreEvent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "actions"
+      ]
+    },
+    "GatewayStateDto": {
+      "description": "One summary of the replica for display. Only `current` may be shown as\nup to date.",
+      "oneOf": [
+        {
+          "description": "Stream open and every known event applied.",
+          "type": "string",
+          "const": "current"
+        },
+        {
+          "description": "Stream open, but events are missing, buffered or being fetched.",
+          "type": "string",
+          "const": "catching_up"
+        },
+        {
+          "description": "Fetching a newer checkpoint; the view may be out of date.",
+          "type": "string",
+          "const": "resyncing"
+        },
+        {
+          "description": "Opening the stream or loading the first checkpoint.",
+          "type": "string",
+          "const": "connecting"
+        },
+        {
+          "description": "Disconnected; waiting to retry. The view is cached state.",
+          "type": "string",
+          "const": "reconnecting"
+        },
+        {
+          "description": "The gateway serves another site; nothing of it is shown.",
+          "type": "string",
+          "const": "wrong_site"
+        }
+      ]
+    },
+    "GatewayStatusDto": {
+      "description": "The replica's status (`verimap_domain::ReplicaStatus`) for the UI.",
+      "type": "object",
+      "properties": {
+        "age_ms": {
+          "description": "Milliseconds since the gateway last sent anything. The gateway\nsends no heartbeats, so this grows on an idle open stream.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "behind": {
+          "description": "Events known to exist but not applied.",
+          "$ref": "#/$defs/U64String"
+        },
+        "can_edit": {
+          "description": "Edits are accepted now: a token was given and the stream is open.",
+          "type": "boolean"
+        },
+        "counters": {
+          "description": "Counts since connecting.",
+          "$ref": "#/$defs/GatewayCountersDto"
+        },
+        "current": {
+          "description": "True only when the stream is open and every known event is applied.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "The most recent transport or decoding error. Render as text only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fault": {
+          "description": "The replica's most recent fault. Render as text only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gap": {
+          "description": "Events are missing before buffered ones.",
+          "type": "boolean"
+        },
+        "head": {
+          "description": "Newest sequence the gateway is known to have.",
+          "$ref": "#/$defs/U64String"
+        },
+        "link": {
+          "description": "Stream state.",
+          "$ref": "#/$defs/GatewayLinkDto"
+        },
+        "resyncing": {
+          "description": "A checkpoint is being fetched.",
+          "type": "boolean"
+        },
+        "retry_in_ms": {
+          "description": "Milliseconds until the next retry, while waiting.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "description": "Last applied sequence; absent before the first checkpoint.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "description": "Summary for display.",
+          "$ref": "#/$defs/GatewayStateDto"
+        },
+        "writer": {
+          "description": "A token was given, so edits can be sent.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "link",
+        "head",
+        "behind",
+        "gap",
+        "resyncing",
+        "counters",
+        "current",
+        "writer",
+        "can_edit"
+      ]
+    },
     "GeodeticAnchorDto": {
       "description": "A WGS84 position. Height is above the ellipsoid, not mean sea level.",
       "type": "object",
@@ -832,6 +1256,111 @@
       "required": [
         "id",
         "base_revision"
+      ]
+    },
+    "PendingEditDto": {
+      "description": "An edit sent to the gateway that the replica does not show yet.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Local identifier, for dismissing.",
+          "$ref": "#/$defs/U64String"
+        },
+        "state": {
+          "description": "Where it stands.",
+          "$ref": "#/$defs/PendingStateDto"
+        },
+        "summary": {
+          "description": "What the edit does. Render as text only.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "summary",
+        "state"
+      ]
+    },
+    "PendingStateDto": {
+      "description": "Where a pending edit stands.",
+      "oneOf": [
+        {
+          "description": "Sent; no answer yet.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "sending"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "The gateway committed it as `sequence`; not yet applied here.",
+          "type": "object",
+          "properties": {
+            "sequence": {
+              "description": "The committed event's sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "state": {
+              "type": "string",
+              "const": "accepted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "sequence"
+          ]
+        },
+        {
+          "description": "The gateway refused it; nothing changed. Render as text only.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "Machine-readable reason from the gateway.",
+              "type": "string"
+            },
+            "message": {
+              "description": "Explanation.",
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "code",
+            "message"
+          ]
+        },
+        {
+          "description": "The answer was lost: the edit may or may not have been committed.\nCheck the scene before repeating it.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "description": "What failed.",
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "message"
+          ]
+        }
       ]
     },
     "PlacedPointDto": {
@@ -1241,6 +1770,10 @@
               "type": "null"
             }
           ]
+        },
+        "connected": {
+          "description": "Set while the view follows a gateway's scene as a replica. `live_*`\nand `journal_events` then describe the replica, which keeps no\njournal of its own.",
+          "type": "boolean"
         },
         "journal_events": {
           "description": "Events in the journal.",
@@ -1731,6 +2264,64 @@
           "additionalProperties": false,
           "required": [
             "type"
+          ]
+        },
+        {
+          "description": "Follow the gateway that serves this page's origin as a replica\n(docs/gateway.md). The view shows its scene; edits go to it and stay\npending until acknowledged. The local session is kept unchanged.",
+          "type": "object",
+          "properties": {
+            "token": {
+              "description": "The gateway's session token, needed to edit. Without one the\nview is read-only. Kept in worker memory only, never saved.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null,
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$"
+            },
+            "type": {
+              "type": "string",
+              "const": "connect_gateway"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Stop following the gateway and show the independent local session\nagain. Nothing done in it reaches the gateway.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "leave_gateway"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Remove a refused or unconfirmed edit from the pending list.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "The pending edit.",
+              "$ref": "#/$defs/U64String"
+            },
+            "type": {
+              "type": "string",
+              "const": "dismiss_pending"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
           ]
         }
       ]
