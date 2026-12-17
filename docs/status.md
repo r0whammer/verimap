@@ -50,9 +50,12 @@ console errors or warnings.
 
 ### Known limitations
 
-- **No real devices tested.** Mobile coverage is Chromium's Pixel 7
-  emulation, which checks layout and touch wiring only. Firefox, WebKit,
-  Android, and iOS have not been run.
+- **No real-device matrix yet.** Mobile coverage is Chromium's Pixel 7
+  emulation, which checks layout and touch wiring only. The only physical
+  device run so far is the live-video check below (Pixel 7, GrapheneOS,
+  Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
+  for Android and iOS map, touch, rotation, safe-area, suspend and offline
+  behavior has not been run (#24).
 - No service worker, manifest, or offline cache yet (M3). The CSP meta tag
   is added only to production builds.
 - Build IDs are exchanged and shown but not compared; the protocol version
@@ -348,6 +351,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
+- `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS
+  to one explicit private IPv4 address: an argument, `VERIMAP_LAN_IP`, or
+  the sole detected private address (printed). It refuses wildcard, public
+  and uncovered addresses and an in-repository certificate directory, and
+  prints the phone URL and certificate-trust steps. `just demo-lan-cert`
+  makes a mkcert or self-signed certificate in `~/.config/verimap`.
+  `live` mode starts the pairing server (`scripts/live-server.mjs`). Checked
+  on loopback by `scripts/test-demo-lan.sh` (not in `just verify`; needs
+  OpenSSL and curl). Not yet run against a phone. The real-device
+  checklist is written but has not been run.
 - [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
   `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
   #31). Physical-device validation is pending. The recording uses a local
