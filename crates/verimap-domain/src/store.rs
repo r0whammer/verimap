@@ -366,6 +366,49 @@ impl SceneStore {
         (&self.entities, &self.annotations)
     }
 
+    /// A state assembled from decoded parts. Only the checkpoint decoder
+    /// calls this, and it checks the result before returning it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        site: SiteFrame,
+        epoch: u32,
+        last_sequence: u64,
+        tick: u64,
+        entities: Records<Entity>,
+        annotations: Records<Annotation>,
+        chunks: BTreeMap<ChunkId, Record<SurfaceChunk>>,
+        restored: BTreeSet<ObjectId>,
+    ) -> Self {
+        Self {
+            site,
+            epoch,
+            last_sequence,
+            tick,
+            entities,
+            annotations,
+            chunks,
+            restored,
+        }
+    }
+
+    /// Every record revision and every entity history revision.
+    pub(crate) fn revisions(&self) -> impl Iterator<Item = u64> + '_ {
+        fn revision<T>(record: &Record<T>) -> u64 {
+            match record {
+                Record::Live { revision, .. } | Record::Deleted { revision } => *revision,
+            }
+        }
+        let history = self
+            .entities()
+            .flat_map(|(_, e)| e.history().map(|h| h.revision));
+        self.entities
+            .values()
+            .map(revision)
+            .chain(self.annotations.values().map(revision))
+            .chain(self.chunks.values().map(revision))
+            .chain(history)
+    }
+
     /// Live chunks, in id order.
     pub fn chunks(&self) -> impl Iterator<Item = (u64, &SurfaceChunk)> {
         self.chunks.values().filter_map(Record::live)

@@ -487,7 +487,18 @@ Phone-path tracking: #63. Simulated LiDAR
   phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
-  events. Browser replicas, sensor input and durable checkpoints remain planned.
+  events. Sensor input and durable checkpoints remain planned.
+- Replica sync (#28, partial): `verimap_domain::Replica` and
+  `verimap_protocol::replica::ReplicaClient` bootstrap from
+  `GET /v1/checkpoint`, detect gaps and fetch missing events, ignore equal
+  repeats and resnapshot on conflicts, take a newer checkpoint when slow,
+  and reconnect with backoff from the last applied sequence
+  ([gateway.md](gateway.md#replicas)). Unit tests cover each rule. Gateway
+  tests run the replica against a real server over HTTP and WebSocket for
+  bootstrap at N, a lost frame, a repeat and a forged conflict, a slow
+  subscriber, and a dropped stream with and without a backlog the gateway
+  will stream. Not done: the browser worker transport, the connection and
+  age display in the UI, and any browser or phone test of connected mode.
 
 ### Debug truth (#9)
 

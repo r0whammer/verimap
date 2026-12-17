@@ -34,7 +34,13 @@ and `journal` define the wire format independently of the worker bridge.
   versions, epoch and durable sequence.
 - `GET /v1/snapshot` returns the current scene view, site, epoch, tick,
   sequence N and canonical state hash together under one lock. This is a
-  display snapshot. To reconstruct full reducer history, replay from zero.
+  display snapshot. To continue with the reducer, use the checkpoint below.
+- `GET /v1/checkpoint` returns the complete reducer state at the durable
+  head: site, epoch, sequence N, tick, state hash, and the canonical state
+  encoding as lowercase hex. Unlike the snapshot, it includes tombstones,
+  observation histories and restored deletions, so a replica can apply
+  events N+1 onward to it. It is built from the live state on request;
+  durable server-side checkpoints are still follow-up work.
 - `GET /v1/events?after=N&limit=1000` returns events starting at N+1
   and the current head. Continue after the last received sequence. The
   page size is clamped to 1–1,000. A future cursor gets 409.
@@ -65,6 +71,41 @@ Resnapshot after lag, a gap, an epoch change or an unexplained disconnect.
 Reconnect with backoff. A known clean pause can resume from the last
 applied sequence.
 
+## Replicas
+
+`verimap_domain::Replica` follows the gateway with the shared reducer. It
+is transport- and clock-free: the host performs the actions it returns and
+reports responses with a monotonic time. `verimap_protocol::replica::
+ReplicaClient` decodes the gateway's JSON for it. Both compile to WASM, but
+the browser does not use them yet (no worker transport or UI).
+
+1. **Bootstrap.** `GET /v1/checkpoint`. The checkpoint is decoded from its
+   canonical bytes and must re-encode to the same bytes, keep every
+   revision within its sequence, and match its advertised hash. Then
+   `GET /v1/stream?after=N`. Events that arrive before a checkpoint are
+   held, at most 1,024, and those at or below N are dropped.
+2. **Gaps.** An event after a missing one is buffered (at most 1,024) and
+   the missing range is fetched with `GET /v1/events`. A gap above 1,000
+   events, or a full buffer, takes a newer checkpoint.
+3. **Duplicates.** The last 1,024 applied events and the buffer are kept for
+   comparison. An equal repeat is ignored. A different event with the same
+   sequence, or an event the reducer refuses, discards the copy and takes a
+   newer checkpoint. Older repeats cannot be compared and are ignored.
+4. **Flow control.** A `resnapshot_required` frame, a `hello` more than
+   10,000 events ahead, or a stream refused with `backlog_too_large` or
+   `ahead_of_head` takes a newer checkpoint instead of a backlog.
+5. **Reconnect.** Any other close or refusal retries after 0.5 s, doubling
+   to at most 30 s, with `after` set to the last applied sequence. A
+   `hello` resets the delay. Each stream has a connection number; frames
+   and closes from an older stream are ignored.
+
+The status reports the link (idle, connecting, open, or waiting to retry),
+applied sequence, known head, events behind, gap, resync, milliseconds
+since the gateway last sent anything, the last fault and counters.
+`current` is true only when the stream is open and nothing is pending,
+buffered or behind the known head. There are no heartbeats, so an idle
+open stream is current but its age grows.
+
 ## Persistence and limits
 
 The shared domain Authority validates and sequences commands. One exclusive
@@ -80,8 +121,8 @@ Startup checks format, schema, epoch and sequence continuity, replays
 through the shared reducer and compares the final hash. A mismatch stops
 startup. This detects corruption and provides no authentication. The
 200,000-event limit returns 507 when full. Startup time grows with history.
-Durable checkpoints, sensor ingestion, asset storage and browser replicas
-are follow-up work.
+Durable checkpoints, sensor ingestion, asset storage and the browser
+replica transport are follow-up work.
 
 Tokio supplies the native runtime, blocking pool and bounded broadcast.
 Axum serves HTTP and WebSockets. Bundled rusqlite pins SQLite without a
