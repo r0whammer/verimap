@@ -19,7 +19,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 8
+    "minor": 9
   },
   "$defs": {
     "AnnotationDto": {
@@ -92,6 +92,36 @@
       "required": [
         "min_mm",
         "max_mm"
+      ]
+    },
+    "CaptureDto": {
+      "description": "A recorded phone capture shown instead of the demo session. Its scene\nframe is the capture's local origin mapped onto the demo site, with no\nsurveyed or GPS alignment.",
+      "type": "object",
+      "properties": {
+        "camera": {
+          "description": "Last camera centre at or before this tick, absent before the first exposure.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointMmDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frames": {
+          "description": "Accepted camera exposures (poses) in the whole capture.",
+          "$ref": "#/$defs/U64String"
+        },
+        "known_cells": {
+          "description": "Distinct observed one-metre cells in the current view, including\nobserved-empty cells.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "frames",
+        "known_cells"
       ]
     },
     "CellDto": {
@@ -1201,6 +1231,17 @@
           "description": "Live track and marker records, including tombstones, that an\nexported session file must hold.",
           "$ref": "#/$defs/U64String"
         },
+        "capture": {
+          "description": "Set while a recorded capture replaces the demo view. Its journal is\nin memory only; `live_*` then mean the end of the capture.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaptureDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "journal_events": {
           "description": "Events in the journal.",
           "$ref": "#/$defs/U64String"
@@ -1657,6 +1698,39 @@
             "type",
             "archive",
             "observations"
+          ]
+        },
+        {
+          "description": "Replay a recorded phone-v1 capture (docs/phone-replay.md) into an\nisolated, read-only scene. The demo session, its review position and\nits saved journal are kept. Transported separately from small\nrequests, like `import_session`.",
+          "type": "object",
+          "properties": {
+            "capture": {
+              "description": "UTF-8 phone-v1 JSON; the core enforces the 4 MiB input budget.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "open_capture"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "capture"
+          ]
+        },
+        {
+          "description": "Discard the open capture and show the demo session again.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "close_capture"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
           ]
         }
       ]

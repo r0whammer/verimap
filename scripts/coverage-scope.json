@@ -10,27 +10,27 @@
     "allow": [
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 90,
+        "line": 124,
         "reason": "bundled demo site cannot fail to validate in this build; LocalSession::new error return"
       },
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 91,
+        "line": 125,
         "reason": "bundled demo site cannot fail to validate in this build; LocalSession::new error return"
       },
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 92,
+        "line": 126,
         "reason": "bundled demo site cannot fail to validate in this build; LocalSession::new error return"
       },
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 93,
+        "line": 127,
         "reason": "bundled demo site cannot fail to validate in this build; LocalSession::new error return"
       },
       {
         "path": "crates/verimap-wasm/src/session.rs",
-        "line": 98,
+        "line": 132,
         "reason": "live session is assigned on the line above, so this fallback never runs"
       }
     ]

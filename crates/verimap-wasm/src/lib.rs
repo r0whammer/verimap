@@ -52,6 +52,16 @@ impl Core {
         serde_json::to_string(&event).unwrap_or_default()
     }
 
+    /// Opens a recorded phone-v1 capture in an isolated, read-only scene.
+    /// Bulk transfer like `import_session`: the capture may exceed the
+    /// request limit, and Rust enforces its own 4 MiB budget.
+    pub fn open_capture(&mut self, capture: String) -> String {
+        let event = self
+            .session
+            .handle(verimap_protocol::bridge::UiRequest::OpenCapture { capture });
+        serde_json::to_string(&event).unwrap_or_default()
+    }
+
     /// Handles one JSON `UiRequest`; always returns one JSON `CoreEvent`.
     pub fn handle(&mut self, request_json: &str) -> String {
         self.session.handle_json(request_json)
@@ -111,5 +121,6 @@ mod tests {
                 .contains("rejected")
         );
         assert!(out.contains("\"type\":\"ready\""), "{out}");
+        assert!(core.open_capture("{".to_owned()).contains("rejected"));
     }
 }

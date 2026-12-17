@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_SESSION_BYTES, exportCapacity, readSessionFile } from './transfer.ts';
+import {
+  MAX_CAPTURE_BYTES,
+  MAX_SESSION_BYTES,
+  exportCapacity,
+  readCaptureFile,
+  readSessionFile,
+} from './transfer.ts';
 
 function failing(reason: Error): Blob {
   return {
@@ -59,5 +65,42 @@ describe('exportCapacity', () => {
     expect(exportCapacity('18446744073709551615', '4096').warning).toBe(
       'Over the export limit: this session can no longer be exported.',
     );
+  });
+});
+
+describe('readCaptureFile', () => {
+  it('passes the text through, byte order mark included', async () => {
+    expect(await readCaptureFile(new Blob(['﻿{"format":"phone-v1"}']))).toEqual({
+      ok: true,
+      archive: '﻿{"format":"phone-v1"}',
+    });
+  });
+
+  it('leaves invalid UTF-8 to the core as replacement characters', async () => {
+    expect(await readCaptureFile(new Blob([new Uint8Array([0x7b, 0xff, 0x7d])]))).toEqual({
+      ok: true,
+      archive: '{�}',
+    });
+  });
+
+  it('reads one byte past the budget so the core can refuse an oversized file', async () => {
+    const read = await readCaptureFile(new Blob([new Uint8Array(MAX_CAPTURE_BYTES + 10).fill(32)]));
+    expect(read).toEqual({ ok: true, archive: ' '.repeat(MAX_CAPTURE_BYTES + 1) });
+    // A truncated multi-byte character still leaves the text over budget.
+    const tail = new Uint8Array(MAX_CAPTURE_BYTES + 2).fill(32);
+    tail.set([0xe2, 0x82], MAX_CAPTURE_BYTES - 1);
+    const cut = await readCaptureFile(new Blob([tail]));
+    expect(cut.ok && new TextEncoder().encode(cut.archive).length).toBeGreaterThan(
+      MAX_CAPTURE_BYTES,
+    );
+  });
+
+  it('reports a failed read', async () => {
+    const gone = new DOMException('file was removed', 'NotReadableError');
+    const blob = { slice: () => failing(gone) } as unknown as Blob;
+    expect(await readCaptureFile(blob)).toEqual({
+      ok: false,
+      message: 'Cannot read this file: NotReadableError: file was removed',
+    });
   });
 });

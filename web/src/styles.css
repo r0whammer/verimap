@@ -668,3 +668,22 @@ ul.problem {
   padding: 0.3rem 0.6rem;
   pointer-events: none;
 }
+
+.capture-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.capture-banner p {
+  margin: 0;
+}
+
+.capture-banner strong {
+  color: var(--accent);
+}
+
+.mode-capture {
+  color: var(--warn);
+}

@@ -80,7 +80,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.8: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.9: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -349,6 +349,17 @@ Phone-path tracking: #63. Simulated LiDAR
 
 ## Resilience and recorded replay
 
+- In the desktop Session panel, **Open phone capture** accepts a local
+  [phone-v1 file](phone-replay.md) up to 4 MiB (#76). The read-only scene
+  starts at the end. Play restarts from the beginning. The cyan dot
+  marks the last camera centre, without orientation or interpolation.
+  Empty tick gaps are skipped. The demo journal stays in IndexedDB and
+  the capture is discarded on close or reload. The synthetic fixture
+  expects three observed cells and hash `ce8301a71f179380`; `capture.spec.ts`
+  checks it in Chromium (desktop and Pixel 7 emulation), Firefox and WebKit,
+  and `test-wasm` checks it in the browser WASM build. No private Pixel 7
+  walk or surveyed/GPS alignment has been verified.
+
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
 - `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS
@@ -515,7 +526,18 @@ Phone-path tracking: #63. Simulated LiDAR
   phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
-  events. Browser replicas, sensor input and durable checkpoints remain planned.
+  events. Sensor input and durable checkpoints remain planned.
+- Replica sync (#28, partial): `verimap_domain::Replica` and
+  `verimap_protocol::replica::ReplicaClient` bootstrap from
+  `GET /v1/checkpoint`, detect gaps and fetch missing events, ignore equal
+  repeats and resnapshot on conflicts, take a newer checkpoint when slow,
+  and reconnect with backoff from the last applied sequence
+  ([gateway.md](gateway.md#replicas)). Unit tests cover each rule. Gateway
+  tests run the replica against a real server over HTTP and WebSocket for
+  bootstrap at N, a lost frame, a repeat and a forged conflict, a slow
+  subscriber, and a dropped stream with and without a backlog the gateway
+  will stream. Not done: the browser worker transport, the connection and
+  age display in the UI, and any browser or phone test of connected mode.
 
 ### Debug truth (#9)
 
