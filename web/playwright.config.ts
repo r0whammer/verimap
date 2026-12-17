@@ -2,8 +2,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Browsers come from Nix (PLAYWRIGHT_BROWSERS_PATH); @playwright/test must
 // match its version exactly (just toolchain-check). Runs against the
-// production build served by `vite preview` on loopback.
-const port = 4173;
+// production build served by `vite preview` on loopback. VERIMAP_E2E_PORT
+// picks another loopback port when 4173 is already in use.
+const port = Number(process.env['VERIMAP_E2E_PORT'] ?? 4173);
 const chromium = {
   launchOptions: {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
@@ -19,6 +20,9 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     trace: 'retain-on-failure',
+    // The production build registers an offline service worker; only
+    // e2e/offline.spec.ts allows it, so other tests load from the network.
+    serviceWorkers: 'block',
   },
   projects: [
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'], ...chromium } },
