@@ -50,9 +50,12 @@ console errors or warnings.
 
 ### Known limitations
 
-- **No real devices tested.** Mobile coverage is Chromium's Pixel 7
-  emulation, which checks layout and touch wiring only. Firefox, WebKit,
-  Android, and iOS have not been run.
+- **No real-device matrix yet.** Mobile coverage is Chromium's Pixel 7
+  emulation, which checks layout and touch wiring only. The only physical
+  device run so far is the live-video check below (Pixel 7, GrapheneOS,
+  Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
+  for Android and iOS map, touch, rotation, safe-area, suspend and offline
+  behavior has not been run (#24).
 - No service worker, manifest, or offline cache yet (M3). The CSP meta tag
   is added only to production builds.
 - Build IDs are exchanged and shown but not compared; the protocol version
@@ -348,6 +351,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
+- `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS
+  to one explicit private IPv4 address: an argument, `VERIMAP_LAN_IP`, or
+  the sole detected private address (printed). It refuses wildcard, public
+  and uncovered addresses and an in-repository certificate directory, and
+  prints the phone URL and certificate-trust steps. `just demo-lan-cert`
+  makes a mkcert or self-signed certificate in `~/.config/verimap`.
+  `live` mode starts the pairing server (`scripts/live-server.mjs`). Checked
+  on loopback by `scripts/test-demo-lan.sh` (not in `just verify`; needs
+  OpenSSL and curl). Not yet run against a phone. The real-device
+  checklist is written but has not been run.
 - [LAN preview](demo-lan.md) serves the built app over HTTPS. The experimental
   `/pixel.html` page targets WebXR pose and depth capture on a Pixel 7 (#24,
   #31). Physical-device validation is pending. The recording uses a local
@@ -410,6 +423,17 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- Live depth → map ([live-depth-map.md](live-depth-map.md), ADR 0004 C1):
+  **Map with depth** on `live.html` sends pooled relative depth frames with
+  phone-clock time and grid intrinsics to `LiveIngest.pushDepth`. The Rust
+  core fits scale and shift against a level floor at the declared camera
+  height (default 1.4 m) with a deterministic trimmed fit, back-projects
+  from the newest pose, and commits changed 1 m chunks (`phone-live-depth`)
+  that the map draws as teal (floor) and orange (occupied) cells. Tested with
+  ray-cast synthetic rooms in Rust and through the real worker and Cesium in
+  headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
+  real phone video; the default field of view is a labelled guess, receive
+  latency is assumed, and walking is not tracked.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and

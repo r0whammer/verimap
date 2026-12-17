@@ -831,6 +831,12 @@ pub struct LiveCountsDto {
     pub unresolved: U64String,
     /// Fixes whose pose scene normalization refused.
     pub pose_rejected: U64String,
+    /// Desktop depth frames submitted.
+    pub depth_frames: U64String,
+    /// Depth frames that passed the scale fit and reached the map.
+    pub depth_accepted: U64String,
+    /// Depth frames refused (invalid, no pose or orientation, failed fit).
+    pub depth_rejected: U64String,
 }
 
 /// Live session state after a batch.
@@ -902,6 +908,8 @@ pub struct LiveBatchDto {
 pub enum LiveIngestEventDto {
     /// The batch was processed (possibly with per-message rejects).
     Batch(Box<LiveBatchDto>),
+    /// A desktop depth frame was processed (possibly refused).
+    Depth(Box<crate::live_depth::LiveDepthResultDto>),
     /// The whole batch was refused before any message was processed.
     Error {
         /// Why.
@@ -926,6 +934,8 @@ pub struct LiveSensorsSchema {
     pub message: LiveMessageDto,
     /// One live ingest answer (core → worker).
     pub event: LiveIngestEventDto,
+    /// One pooled relative depth frame (desktop → core).
+    pub depth_frame: crate::live_depth::LiveDepthFrameDto,
 }
 
 #[cfg(test)]

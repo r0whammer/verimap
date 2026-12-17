@@ -1,48 +1,175 @@
-# Pixel 7 over local HTTPS
+# Phones over local HTTPS (`just demo-lan`)
 
-Use a private Wi-Fi network you trust. This preview serves the built app to
-anyone who can reach the selected address. It has no login. Keep the firewall
-limited to the test device and stop the preview with Ctrl+C after testing.
-Ordinary `just dev` stays on loopback.
+Phone browsers allow camera, motion, location and service workers only in a
+secure context. `http://localhost` counts; a plain `http://192.168.x.y` LAN
+address does not. `just demo-lan` serves VeriMap over HTTPS on one explicit
+private address so a phone on the same Wi-Fi can open it.
 
-## First run
+Use a private Wi-Fi network you trust. The server has no login: anyone who
+can reach the address can load the app (the live pairing page still needs the
+one-time code). Keep the firewall limited to the test device and stop the
+server with Ctrl+C after testing. Ordinary `just dev` stays on loopback.
 
-1. In the project's Nix shell, choose the private IPv4 address of the interface
-   that the phone can reach. Under WSL, use a LAN-reachable interface
-   (for example, mirrored networking). A WSL NAT-only address will not work
-   from the phone. Do not bind to every interface.
-2. Create a local test certificate with [mkcert](https://github.com/FiloSottile/mkcert).
-   Substitute your address below. Reissue the certificate if the IP changes.
+## Quick start
+
+In the project's Nix shell:
+
+```sh
+just demo-lan-cert 192.168.1.42   # once per address; writes ~/.config/verimap
+just demo-lan 192.168.1.42        # built map at /, Pixel capture at /pixel.html
+just demo-lan 192.168.1.42 live   # paired live video: /live.html + /camera.html
+```
+
+Substitute the address of the interface the phone can reach.
+
+- **Host.** `just demo-lan` takes the address as its first argument, else
+  `VERIMAP_LAN_IP`. With neither, it lists the machine's private IPv4
+  addresses. It uses one only if it is the sole candidate, and it prints
+  which. With several, it stops and asks you to choose. It refuses `0.0.0.0`,
+  public addresses and malformed input, and it never binds every interface.
+  Under WSL, a NAT-only `172.16/12` address is flagged because a phone cannot
+  reach it. Use mirrored networking and the Windows Wi-Fi address.
+- **Port.** 4173 by default; set `VERIMAP_LAN_PORT` to change it.
+- **Certificates.** `lan.pem` and `lan-key.pem` live in
+  `VERIMAP_CERT_DIR` (default `~/.config/verimap`, mode 700). The script
+  refuses a directory inside the repository, so neither the build nor the
+  server can serve the key. Before serving, it checks with OpenSSL that the
+  certificate covers the chosen address and has not expired.
+- **Output.** It prints the phone URL(s), the certificate type, and the
+  steps to trust it (with the SHA-256 fingerprint for a self-signed
+  certificate) before the server starts.
+- **Modes.** `app` (default) is `vite preview` of `web/dist`, restricted to
+  the exact `Host` and `Origin`. `live` runs `scripts/live-server.mjs`, the
+  WebRTC pairing server described in [live ingest](live-ingest.md). Both
+  modes use the same port, so run one at a time. The live server also accepts
+  the older key name `lan.key`.
+
+## Trusting the certificate
+
+`just demo-lan-cert <ip>` uses mkcert when it is on `PATH`. Otherwise it
+creates a self-signed certificate with OpenSSL. Neither tool is in the Nix
+shell; the system OpenSSL works, and the project adds no package for this.
+
+| | Self-signed, accept once | Local CA (mkcert) |
+| --- | --- | --- |
+| Needs | OpenSSL (usually already installed) | [mkcert](https://github.com/FiloSottile/mkcert) installed on the host |
+| On the phone | Accept the browser warning for this address | Install the CA certificate in system settings |
+| Phone-wide effect | None; only this site in this browser | The CA can certify **any** site until removed |
+| Secure context | Yes after accepting, in Chrome, Vanadium and Safari | Yes, without a warning |
+| Service worker (none yet, M3) | Chromium refuses to register a service worker on a page with a certificate error, even after accepting it. Future offline tests need the CA path | Allowed |
+| Lifetime | 30 days, reissue with `just demo-lan-cert` | mkcert's default (about two years) |
+
+### Self-signed (accept once)
+
+1. Start `just demo-lan <ip>` and note the printed SHA-256 fingerprint.
+2. Open the printed URL on the phone. In Chrome or Vanadium choose
+   **Advanced → Proceed to … (unsafe)**. In iOS Safari choose
+   **Show Details → visit this website**. Check the fingerprint in the
+   certificate viewer first if you can; it must match the printed one.
+3. Grant camera, location or sensor permissions only after the warning is
+   resolved. Chrome may ask again after a restart or a new certificate.
+
+### Local CA with mkcert
+
+1. Install mkcert on the host by your usual method, then run
+   `just demo-lan-cert <ip>`. It writes the certificate and copies the CA
+   certificate to `~/.config/verimap/verimap-test-ca.crt`. Manually:
 
    ```sh
-   export VERIMAP_LAN_IP=192.168.1.42
    dir="$HOME/.config/verimap"
-   mkdir -p "$dir"
-   chmod 700 "$dir"
-   mkcert -cert-file "$dir/lan.pem" -key-file "$dir/lan-key.pem" "$VERIMAP_LAN_IP"
+   mkdir -p "$dir" && chmod 700 "$dir"
+   mkcert -cert-file "$dir/lan.pem" -key-file "$dir/lan-key.pem" 192.168.1.42
    cp "$(mkcert -CAROOT)/rootCA.pem" "$dir/verimap-test-ca.crt"
    ```
 
-3. Transfer only `verimap-test-ca.crt` to the Pixel over a trusted channel
-   such as USB. Install it as a CA certificate in Android settings. This lets
-   the test CA certify other sites, too. Keep both private keys on the host,
-   outside the repository, and remove the CA from the phone after testing.
-4. Run `just demo-lan` in the same shell. Open
-   `https://192.168.1.42:4173/pixel.html` in Chrome using your IP. The map
-   is at `/`. Resolve any certificate warning before granting permissions.
-   A plain HTTP LAN URL does not provide the secure context needed for capture.
+2. Transfer only `verimap-test-ca.crt` to the phone over a trusted channel
+   such as USB. Never copy `rootCA-key.pem` or `lan-key.pem`.
+3. **Android / GrapheneOS:** Settings → Security & privacy → More security
+   settings → Encryption & credentials → Install a certificate → CA
+   certificate. Menu names vary by version. Chrome and Vanadium trust user CAs
+   for ordinary browsing.
+   **iOS:** open the file to download the profile, install it in Settings →
+   General → VPN & Device Management, then enable full trust in Settings →
+   General → About → Certificate Trust Settings.
+4. Remove the CA from the phone after testing. Reissue the certificate if
+   the address changes.
+
+### Android and GrapheneOS notes
+
+- Vanadium (GrapheneOS's browser) blocks local WebRTC by default. For live
+  video, allow local connections under Settings → Privacy and security →
+  WebRTC IP handling policy, or use Chrome. See the troubleshooting below.
+- GrapheneOS adds a per-app **Sensors** permission. Without it, motion and
+  orientation events deliver no data. Location must be allowed for the
+  browser app and for the site.
+- The Pixel 7 on GrapheneOS has no WebXR/ARCore session in Vanadium, so
+  `/pixel.html` immersive capture is unavailable there. Use `/camera.html`.
 
 ## Checks
 
 Run `bash scripts/test-demo-lan.sh` after `just build` with OpenSSL and curl
-available. It uses temporary credentials on loopback and checks HTTPS, the
-Host and Origin restrictions, and rejection of a wildcard bind.
+available. It uses a temporary `HOME`, a throwaway self-signed certificate
+and loopback ports 4421–4422 (`VERIMAP_TEST_PORT` changes them). It checks:
 
-For the physical test, record device, OS, browser, permissions, capture
-support, map rendering, gestures, rotation, safe areas, suspend/resume and
-offline reload results in [status](status.md). Check Android and iOS separately.
-An HTTPS smoke test does not establish device support or transport between
-the capture page and another browser.
+- refusal of `0.0.0.0`, public, malformed and uncovered addresses, an
+  unknown mode, a missing certificate and an in-repository certificate
+  directory;
+- certificate creation and permissions;
+- the printed URL and fingerprint;
+- HTTPS with the exact `Host` and `Origin` accepted and foreign values
+  refused;
+- the live server serving `/live.html` (when the WASM and Cesium assets
+  are built).
+
+It is not part of `just verify`, which does not require OpenSSL.
+
+An HTTPS smoke test does not establish device support. The real-device
+checks below are manual.
+
+## Manual real-device checklist
+
+Record each run in [status](status.md): date, commit, host OS, phone model,
+OS and version, browser and version, certificate path (self-signed or local
+CA), and pass, fail or not tried for each item. Check Android and iOS
+separately. Do not mark an item as passing from emulation.
+
+Connection and trust
+
+- [ ] `just demo-lan <ip>` prints the expected address, URL and trust steps.
+- [ ] Phone loads `https://<ip>:4173/` after trusting the certificate. No
+      mixed-content or certificate error remains.
+- [ ] `window.isSecureContext` is true (remote DevTools, or a permission
+      prompt that appears).
+- [ ] A different `Host` (for example, the machine's hostname) is refused.
+
+Map (`app` mode)
+
+- [ ] 2D and 3D render, with no blank or flickering canvas.
+- [ ] One-finger pan, pinch zoom, two-finger tilt and rotate in 3D.
+- [ ] Tap selects an entity; the entity list works as an alternative.
+- [ ] Annotation drawing and confirm/cancel work by touch; targets are
+      usable.
+- [ ] Portrait ↔ landscape rotation keeps the selection and layout. The
+      bottom sheet stays usable.
+- [ ] Safe areas: no control under the notch, camera cutout or gesture bar.
+- [ ] Suspend: switch apps or lock for 30 s and back. Rendering resumes and
+      replay state is intact, or any loss is visible.
+- [ ] WebGL context loss (if observed) rebuilds from state.
+- [ ] Offline reload (local CA path only; see the table above). Load
+      online, enable airplane mode, reload. The app has no service worker
+      yet (M3), so a failure is expected; record what happens.
+
+Capture (`live` mode, and `/pixel.html` where WebXR exists)
+
+- [ ] Camera permission prompt appears and video reaches `/live.html`.
+- [ ] Vanadium: local WebRTC setting required and effective.
+- [ ] Location and motion (GrapheneOS Sensors permission) deliver samples.
+      The desktop panel shows rates and no sequence gaps.
+- [ ] Rotation updates the `screen` angle on the desktop.
+- [ ] Suspend or lock the phone: the desktop shows the stream as stale or
+      disconnected, never as current.
+- [ ] `/pixel.html` (Chrome with ARCore only): immersive AR session, CPU
+      depth availability, tracking loss and recording export.
 
 ## Live video troubleshooting
 
