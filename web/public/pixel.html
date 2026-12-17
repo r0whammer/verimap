@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; object-src 'none'"
     />
     <title>Depth capture · VeriMap</title>
     <style>
@@ -64,8 +64,17 @@
       }
     </style>
     <script type="module" src="./pixel.mjs"></script>
+    <link rel="stylesheet" href="/site-nav.css" />
   </head>
   <body>
+    <nav class="site-nav" aria-label="VeriMap pages">
+      <span class="site-brand">VeriMap</span>
+      <a href="/">Map app</a>
+      <a href="/live.html">Live viewer</a>
+      <a href="/camera.html">Phone camera</a>
+      <a href="/pixel.html" aria-current="page">WebXR depth scan</a>
+      <a href="/docs/">Docs</a>
+    </nav>
     <main>
       <header>VERIMAP / PIXEL 7</header>
       <h1>Record a depth scan</h1>

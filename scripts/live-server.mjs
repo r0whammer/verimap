@@ -1,8 +1,17 @@
 import { createServer } from "node:https";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { randomBytes, randomInt } from "node:crypto";
 import { join } from "node:path";
 import { isIPv4 } from "node:net";
+import {
+  PAGE_CSP,
+  appFile,
+  appMissingPage,
+  docPage,
+  docPath,
+  docsIndex,
+  typeOf,
+} from "./site.mjs";
 
 const [ip, port, dir] = process.argv.slice(2);
 if (
@@ -37,6 +46,7 @@ const files = new Set([
   "live-intrinsics.mjs",
   "live-record.mjs",
   "live-qr.mjs",
+  "site-nav.css",
 ]);
 // Experimental live-depth assets (ADR 0004), downloaded and hash-checked by
 // scripts/fetch-live-depth.sh into the gitignored .cache/live-depth/.
@@ -73,7 +83,10 @@ const server = createServer(
   {
     // lan-key.pem matches `just demo-lan-cert`; lan.key is the older name.
     key: readFileSync(
-      join(dir, existsSync(join(dir, "lan-key.pem")) ? "lan-key.pem" : "lan.key"),
+      join(
+        dir,
+        existsSync(join(dir, "lan-key.pem")) ? "lan-key.pem" : "lan.key",
+      ),
     ),
     cert: readFileSync(join(dir, "lan.pem")),
   },
@@ -122,16 +135,42 @@ const server = createServer(
         const body = readFileSync(
           new URL("../web/public/" + file, import.meta.url),
         );
-        return res
-          .writeHead(200, {
-            "Content-Type":
-              (file.endsWith("html") ? "text/html" : "text/javascript") +
-              "; charset=utf-8",
-          })
-          .end(body);
+        return res.writeHead(200, { "Content-Type": typeOf(file) }).end(body);
       } catch {
         return reply(404);
       }
+    }
+    // Rendered repository docs: no script runs on these pages.
+    if (req.method === "GET" && (file === "docs" || file.startsWith("docs/"))) {
+      if (file === "docs") {
+        return res.writeHead(301, { Location: "/docs/" }).end();
+      }
+      const doc = file === "docs/" ? "index" : docPath(file);
+      const html = doc === "index" ? docsIndex() : doc && docPage(doc);
+      if (!html) return reply(404);
+      return res
+        .writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": PAGE_CSP,
+        })
+        .end(html);
+    }
+    // The built map app (just build) from web/dist/, so every page is
+    // reachable from one origin.
+    const app = req.method === "GET" && appFile(file);
+    if (app) {
+      const path = new URL("../web/dist/" + app, import.meta.url);
+      if (!existsSync(path) || !statSync(path).isFile()) {
+        if (app !== "index.html") return reply(404);
+        return res
+          .writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": PAGE_CSP,
+          })
+          .end(appMissingPage());
+      }
+      res.writeHead(200, { "Content-Type": typeOf(app) });
+      return createReadStream(path).pipe(res);
     }
     const depth = file.startsWith("live-depth/") && file.slice(11);
     if (["GET", "HEAD"].includes(req.method) && depthFiles.has(depth)) {

@@ -356,6 +356,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 ## Resilience and recorded replay
 
+- **One site with shared navigation.** The map app, live viewer, phone camera,
+  WebXR depth scan and docs share one navigation bar, and the live LAN server
+  (`just demo-lan <ip> live`) serves all of them from one origin, rendering the
+  repository docs at `/docs/` ([demo LAN](demo-lan.md)). Verified with
+  `web/scripts/test-site-unit.mjs` (renderer escaping, link safety, path
+  refusals; part of `pnpm test`) and `web/scripts/test-site.mjs`, which walks
+  live viewer → docs → a doc → phone camera → built map app in headless
+  Chromium through a loopback server and checks the docs CSP and refusals.
+  Not checked on a phone yet.
+
 - Independent camera and pose [fault controls](protocol.md) exercise bounded
   ingestion. The details panel reports peaks, pressure, drops and track age.
 - `just demo-lan [ip] [app|live]` ([setup](demo-lan.md), #24) binds HTTPS

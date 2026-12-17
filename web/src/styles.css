@@ -668,3 +668,36 @@ ul.problem {
   padding: 0.3rem 0.6rem;
   pointer-events: none;
 }
+
+/* Shared page navigation; same links as public/site-nav.css, in the app palette. */
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--focus);
+  text-decoration: none;
+}
+.site-nav a:hover {
+  text-decoration: underline;
+}
+.site-nav a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.site-nav a[aria-current='page'] {
+  background: var(--raised);
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
