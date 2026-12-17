@@ -1,10 +1,14 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { PROTOCOL_VERSION } from './src/generated/protocol.ts';
+import { parseManifest } from './src/offline/bundle.ts';
 
 /** `web.unit` from scripts/coverage-scope.json, relative to web/. */
 function unitTestedModules(): string[] {
@@ -61,6 +65,104 @@ function lanPreview() {
   };
 }
 
+// Paths under dist/ that form the offline bundle: the app shell, its hashed
+// assets (UI, core worker, WASM, CSS), the manifest and icons, and the Cesium
+// runtime files the app loads at run time. Not Cesium.js (the standalone
+// build for the LAN viewer pages), source maps, or the standalone
+// live/camera/pixel tools, which are separate pages.
+const PRECACHE = [
+  /^index\.html$/,
+  /^manifest\.webmanifest$/,
+  /^icons\/[^/]+\.png$/,
+  /^assets\/[^/]+$/,
+  /^cesium\/(?:Assets|ThirdParty|Widgets|Workers)\/.+$/,
+];
+const SW_PLACEHOLDER = /(["'`])__VERIMAP_PRECACHE_MANIFEST__\1/g;
+
+async function listFiles(dir: string, prefix = ''): Promise<string[]> {
+  const entries = await readdir(join(dir, prefix), { withFileTypes: true });
+  const nested = await Promise.all(
+    entries.map((entry) => {
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      return entry.isDirectory() ? listFiles(dir, path) : Promise.resolve([path]);
+    }),
+  );
+  return nested.flat();
+}
+
+// Builds src/offline/sw.ts to dist/sw.js as a self-contained script, then
+// hashes the finished dist/ and embeds the precache manifest in it.
+function offlineBundle(): Plugin {
+  let outDir = '';
+  return {
+    name: 'verimap-offline-bundle',
+    apply: (_, env) => env.command === 'build' && env.mode !== 'bench',
+    config: () => ({
+      define: { __VERIMAP_SW__: JSON.stringify(true) },
+      build: {
+        rolldownOptions: {
+          input: { index: 'index.html', sw: 'src/offline/sw.ts' },
+          output: {
+            entryFileNames: (chunk) => (chunk.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js'),
+          },
+        },
+      },
+    }),
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    generateBundle(_, bundle) {
+      const sw = bundle['sw.js'];
+      if (sw?.type !== 'chunk' || sw.imports.length > 0 || sw.dynamicImports.length > 0) {
+        this.error('sw.js must be one chunk without imports (share no runtime code with the app)');
+      }
+      delete bundle['sw.js.map'];
+      sw.map = null;
+      sw.code = sw.code.replace(/\n\/\/# sourceMappingURL=.*$/, '');
+    },
+    writeBundle: {
+      sequential: true,
+      order: 'post',
+      async handler() {
+        const paths = (await listFiles(outDir))
+          .filter((path) => !path.endsWith('.map') && PRECACHE.some((re) => re.test(path)))
+          .sort();
+        const files = await Promise.all(
+          paths.map(async (path) => {
+            const bytes = await readFile(join(outDir, path));
+            return {
+              path,
+              sha256: createHash('sha256').update(bytes).digest('hex'),
+              bytes: bytes.length,
+            };
+          }),
+        );
+        const swPath = join(outDir, 'sw.js');
+        const code = await readFile(swPath, 'utf8');
+        const id = createHash('sha256')
+          .update(code)
+          .update(JSON.stringify([uiBuild, PROTOCOL_VERSION]));
+        for (const file of files) id.update(`${file.path}\0${file.sha256}\n`);
+        const manifest = JSON.stringify({
+          version: 1,
+          bundle: id.digest('hex').slice(0, 32),
+          uiBuild,
+          protocol: PROTOCOL_VERSION,
+          files,
+        });
+        parseManifest(manifest);
+        const found = code.match(SW_PLACEHOLDER)?.length ?? 0;
+        if (found !== 1) throw new Error(`offline bundle: ${found} manifest placeholders in sw.js`);
+        const literal = JSON.stringify(manifest);
+        await writeFile(
+          swPath,
+          code.replace(SW_PLACEHOLDER, () => literal),
+        );
+      },
+    },
+  };
+}
+
 const lan = process.env['VERIMAP_LAN_PREVIEW'] === '1' ? lanPreview() : undefined;
 
 // Production pages may load only what they ship: no CDN, telemetry, map
@@ -96,9 +198,11 @@ function contentSecurityPolicyMeta(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicyMeta(), lan?.guard],
+  plugins: [react(), contentSecurityPolicyMeta(), offlineBundle(), lan?.guard],
   define: {
     __VERIMAP_UI_BUILD__: JSON.stringify(uiBuild),
+    // offlineBundle() turns this on for production builds.
+    __VERIMAP_SW__: JSON.stringify(false),
   },
   // Loopback only by default; LAN exposure is an explicit, documented step.
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
