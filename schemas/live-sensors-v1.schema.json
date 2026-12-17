@@ -188,6 +188,76 @@
         "pose_rejected"
       ]
     },
+    "LiveInboxDto": {
+      "description": "The session's bounded inbox between the data channel and processing\n(docs/live-ingest.md#bounded-inbox). Every message offered is counted\nexactly once: still queued, drained into a batch, or in one of the shed\nand refused counters.",
+      "type": "object",
+      "properties": {
+        "backlog_us": {
+          "description": "How far processing is behind in the phone's own clock: newest\noffered sample `t_us` minus the oldest queued sample `t_us`, in\nmicroseconds; 0 when nothing timed is queued.",
+          "$ref": "#/$defs/U64String"
+        },
+        "capacity": {
+          "description": "Most messages the inbox holds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "coalesced_orientation": {
+          "description": "Orientations dropped because a newer queued orientation superseded\nthem.",
+          "$ref": "#/$defs/U64String"
+        },
+        "drained": {
+          "description": "Messages handed to processing.",
+          "$ref": "#/$defs/U64String"
+        },
+        "offered": {
+          "description": "Messages offered since the session started.",
+          "$ref": "#/$defs/U64String"
+        },
+        "oversized": {
+          "description": "Messages over 2048 bytes, refused before queueing.",
+          "$ref": "#/$defs/U64String"
+        },
+        "peak": {
+          "description": "Most messages ever waiting at once.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "queued": {
+          "description": "Messages waiting now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "refused": {
+          "description": "Hello, GPS, screen or unsuperseded orientation messages refused\nbecause the inbox was full of messages it may not shed.",
+          "$ref": "#/$defs/U64String"
+        },
+        "shed_invalid": {
+          "description": "Messages that would have been rejected as invalid, shed to make room.",
+          "$ref": "#/$defs/U64String"
+        },
+        "shed_motion": {
+          "description": "Motion samples shed to make room. Motion is retained only and never\nintegrated, so shedding it changes no scene state.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "capacity",
+        "queued",
+        "peak",
+        "offered",
+        "drained",
+        "shed_motion",
+        "coalesced_orientation",
+        "shed_invalid",
+        "refused",
+        "oversized",
+        "backlog_us"
+      ]
+    },
     "LiveIngestEventDto": {
       "description": "A live ingest answer.",
       "oneOf": [
@@ -229,6 +299,17 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/LiveAnchorDto"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "inbox": {
+              "description": "Inbox state after the batch; present only when the batch was\ndrained from the session's bounded inbox.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveInboxDto"
                 },
                 {
                   "type": "null"

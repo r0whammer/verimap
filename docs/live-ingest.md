@@ -189,6 +189,38 @@ A full journal (200 000 events by default) stops processing with
 `stopped: journal_full`; later batches are not processed. Nothing is
 dropped silently.
 
+## Bounded inbox
+
+The desktop worker does not call `push` directly. It offers every message
+to the session's bounded inbox as it arrives
+(`LiveIngest.offer(messages)`, `LiveSession::offer`) and drains at most one
+batch of 256 per worker task (`LiveIngest.drain()`, `LiveSession::drain`).
+A drained batch is processed exactly like `push` and carries an `inbox`
+object (`LiveInboxDto`). Slow processing therefore backs messages up in
+Rust, where each message's meaning is known, not in a JavaScript queue.
+
+The inbox holds at most `INBOX_CAPACITY` = 1024 messages (about 2 MiB of
+text). A message over 2048 bytes is refused before queueing (`oversized`).
+When the inbox is full, room is made in this order:
+
+| Step | What leaves | Counter | Why it is acceptable |
+| --- | --- | --- | --- |
+| 1 | oldest queued motion sample, else the incoming one | `shed_motion` | motion is retained only; no scene state depends on it |
+| 2 | oldest queued invalid message, else the incoming one | `shed_invalid` | it would only have been rejected |
+| 3 | oldest queued orientation, if a newer queued or incoming orientation supersedes it | `coalesced_orientation` | only the newest attitude sets the bearing; a fix may pair with a later orientation, or none |
+| 4 | the incoming message | `refused` | the inbox is full of hello, GPS, screen and unsuperseded orientation messages, which it never removes |
+
+Every offered message is counted exactly once: `offered` = `queued` +
+`drained` + the five loss counters (a unit and a property test check this).
+`peak` is the highest queue length. `backlog_us` is how far processing is
+behind in the phone's own `phone-perf` clock: the newest offered sample's
+`t_us` minus the oldest queued sample's `t_us`. No desktop clock is
+compared with it.
+
+A refused GPS fix is a lost observation, not a lost committed event: the
+inbox sits before the authority, and every committed event stays in the
+journal. Committed events reach the viewer in order in each batch answer.
+
 ## Checks
 
 - `cargo test -p verimap-protocol --lib live` — parser unit and property
@@ -197,7 +229,9 @@ dropped silently.
 - `cargo test -p verimap-sim --lib live` — sequencing, anchoring, ENU
   poses, pairing, camera transform, bounds, batching invariance, and a
   property test over arbitrary streams (balanced counters, determinism,
-  monotone clock, journal replay equal to live state).
+  monotone clock, journal replay equal to live state). The inbox tests
+  check the shedding order, one-batch draining, the backlog and that every
+  offered message is accounted for.
 - `cargo test -p verimap-geometry --lib geodesy` — ECEF/ENU fixtures
   including negative coordinates, and round-trip properties.
 - `just live-replay` (part of `just test`) — native vs Node-hosted WASM
@@ -220,9 +254,22 @@ mode starts a fresh ingest for the same channel, replaying the remembered
 hello and newest screen message; earlier samples are not replayed.
 
 Each sensor channel gets its own worker and volatile `LiveIngest` session.
-The viewer batches messages every 100 ms with at most one batch in flight
-and 256 messages waiting. Overflow stops mapping visibly and leaves video
-running. Disconnect discards the session. No demo journal is changed.
+The viewer forwards messages to the worker every 100 ms, or at once when
+256 are waiting, without waiting for answers. The worker offers each post to
+the [bounded inbox](#bounded-inbox). Each answer reports how many messages
+the worker has taken off the transport (`acked`). If 4096 messages are posted
+but not yet taken (`TRANSIT_LIMIT`; the worker is stalled, for example by a
+slow WASM start), the viewer drops new messages and counts them as
+`dropped (map worker stalled)`. Disconnect discards the session. No demo
+journal is changed.
+
+Under the map status, an ingest line shows the queue length, capacity and
+peak, every non-zero shed, coalesced, refused, oversized and dropped
+count (or `no drops`), the phone-clock backlog when it is at least 50 ms,
+messages in transit, and freshness: `map fresh` within 1 s of the last
+worker answer, otherwise the age in seconds. Draw requests that arrive
+while a frame is being drawn coalesce into one more draw of the newest
+path, so every admitted pose is drawn.
 
 The offline Cesium plan view follows the latest admitted position on a
 north-up local grid. The mint line covers up to 128 fixes. The blue ring
@@ -235,7 +282,10 @@ are no remote imagery requests or reconstructed surfaces.
 To check on loopback, run the server with address `127.0.0.1` and port
 `4417`, then `node web/scripts/test-live-map.mjs`. The test sends fixture
 messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
-heading and teardown.
+heading and teardown. It also stalls a map worker by holding its WASM
+download, floods 5000 messages (one fix per 100), and checks the visible
+drop and shed counts and that all 41 fixes that reached the inbox are
+drawn.
 
 ## Contract questions
 

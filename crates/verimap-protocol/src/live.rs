@@ -894,6 +894,46 @@ pub struct LiveBatchDto {
     pub stopped: Option<LiveRejectCode>,
     /// State after the batch.
     pub status: LiveStatusDto,
+    /// Inbox state after the batch; present only when the batch was
+    /// drained from the session's bounded inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<LiveInboxDto>,
+}
+
+/// The session's bounded inbox between the data channel and processing
+/// (docs/live-ingest.md#bounded-inbox). Every message offered is counted
+/// exactly once: still queued, drained into a batch, or in one of the shed
+/// and refused counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveInboxDto {
+    /// Most messages the inbox holds.
+    pub capacity: u32,
+    /// Messages waiting now.
+    pub queued: u32,
+    /// Most messages ever waiting at once.
+    pub peak: u32,
+    /// Messages offered since the session started.
+    pub offered: U64String,
+    /// Messages handed to processing.
+    pub drained: U64String,
+    /// Motion samples shed to make room. Motion is retained only and never
+    /// integrated, so shedding it changes no scene state.
+    pub shed_motion: U64String,
+    /// Orientations dropped because a newer queued orientation superseded
+    /// them.
+    pub coalesced_orientation: U64String,
+    /// Messages that would have been rejected as invalid, shed to make room.
+    pub shed_invalid: U64String,
+    /// Hello, GPS, screen or unsuperseded orientation messages refused
+    /// because the inbox was full of messages it may not shed.
+    pub refused: U64String,
+    /// Messages over 2048 bytes, refused before queueing.
+    pub oversized: U64String,
+    /// How far processing is behind in the phone's own clock: newest
+    /// offered sample `t_us` minus the oldest queued sample `t_us`, in
+    /// microseconds; 0 when nothing timed is queued.
+    pub backlog_us: U64String,
 }
 
 /// A live ingest answer.

@@ -130,6 +130,50 @@ function drawSite(C, element, anchor, minRadius) {
   };
 }
 
+// Messages the viewer forwards to the map worker per post, and most posted
+// but not yet taken off the transport by the worker. Past that limit the
+// worker is stalled (a long synchronous call or a slow WASM start), and new
+// messages are dropped here and counted, so the transport stays bounded.
+// The Rust inbox behind it bounds and sheds by meaning (docs/live-ingest.md).
+export const POST_BATCH = 256;
+export const TRANSIT_LIMIT = 4096;
+
+// Microseconds as a u64 decimal string to seconds, without passing the
+// whole value through a Number.
+function seconds(us) {
+  return Number(BigInt(us) / 1000n) / 1000;
+}
+
+// One line of queue, drop and freshness state for the map panel.
+export function ingestSummary(inbox, { transit = 0, dropped = 0, ageMs } = {}) {
+  const parts = [];
+  if (inbox) {
+    parts.push('Queue ' + inbox.queued + '/' + inbox.capacity + ' (peak ' + inbox.peak + ')');
+  }
+  const losses = inbox
+    ? [
+        [inbox.shed_motion, 'motion shed'],
+        [inbox.coalesced_orientation, 'orientations coalesced'],
+        [inbox.shed_invalid, 'invalid shed'],
+        [inbox.refused, 'refused (queue full)'],
+        [inbox.oversized, 'oversized'],
+      ]
+        .filter(([n]) => n !== '0')
+        .map(([n, label]) => n + ' ' + label)
+    : [];
+  if (dropped) losses.push(dropped + ' dropped (map worker stalled)');
+  parts.push(losses.length ? losses.join(', ') : 'no drops');
+  const behind = inbox ? seconds(inbox.backlog_us) : 0;
+  if (behind >= 0.05) parts.push('behind ' + behind.toFixed(1) + ' s (phone clock)');
+  if (transit) parts.push(transit + ' in transit');
+  if (ageMs === undefined) parts.push('no map update yet');
+  else
+    parts.push(
+      ageMs < 1000 ? 'map fresh' : 'last map update ' + Math.round(ageMs / 1000) + ' s ago',
+    );
+  return parts.join(' · ');
+}
+
 const MODE_KEY = 'verimap.live.mapMode';
 
 function savedMode() {
@@ -165,14 +209,20 @@ export function attachLiveMap(channel) {
   const element = document.querySelector('#map');
   const title = document.querySelector('#map-title');
   const select = document.querySelector('#map-mode');
+  const ingestLine = document.querySelector('#map-ingest');
   panel.hidden = false;
   let mode = savedMode();
   select.value = mode;
   select.disabled = false;
   let worker,
-    busy,
     closed = false,
     drawing = false,
+    dirty = false,
+    inbox,
+    posted = 0,
+    acked = 0,
+    dropped = 0,
+    lastAnswer,
     site,
     batch = [],
     timer,
@@ -199,8 +249,10 @@ export function attachLiveMap(channel) {
     stopWorker();
     generation += 1;
     const current = generation;
-    busy = true;
     batch = [hello, screen].filter(Boolean);
+    posted = acked = dropped = 0;
+    inbox = lastAnswer = undefined;
+    ingestLine.textContent = '';
     path.length = 0;
     lastFix = lastOrientation = -Infinity;
     heading = anchor = georeference = spacing = undefined;
@@ -213,6 +265,13 @@ export function attachLiveMap(channel) {
       if (current === generation) handle(data);
     };
     worker.postMessage({ type: 'init', mode });
+    flush();
+  }
+  function flush() {
+    if (!worker || !batch.length) return;
+    posted += batch.length;
+    worker.postMessage({ type: 'messages', messages: batch });
+    batch = [];
   }
   function detach(error) {
     if (closed) return;
@@ -246,11 +305,20 @@ export function attachLiveMap(channel) {
     const k = kind(data);
     if (k === 'hello') hello ??= data;
     else if (k === 'screen') screen = data;
-    if (batch.length >= 256) {
-      detach('Map stopped: sensor buffer exceeded. Pair again.');
+    if (posted - acked + batch.length >= TRANSIT_LIMIT) {
+      dropped += 1;
       return;
     }
     batch.push(data);
+    if (batch.length >= POST_BATCH) flush();
+  }
+  function showIngest() {
+    const ageMs = lastAnswer === undefined ? undefined : performance.now() - lastAnswer;
+    ingestLine.textContent = ingestSummary(inbox, {
+      transit: posted - acked + batch.length,
+      dropped,
+      ageMs,
+    });
   }
   function camera(angle) {
     if (angle === null || angle === undefined) return 'No camera bearing';
@@ -282,9 +350,15 @@ export function attachLiveMap(channel) {
     }
     site.heading(angle ?? null);
   }
+  // Draw requests that arrive while drawing coalesce into one more draw of
+  // the newest path, so an admitted pose is never left undrawn.
   async function render() {
-    if (drawing) return;
+    if (drawing) {
+      dirty = true;
+      return;
+    }
     drawing = true;
+    dirty = false;
     const current = generation;
     try {
       if (!site) {
@@ -299,12 +373,11 @@ export function attachLiveMap(channel) {
       fail();
     } finally {
       drawing = false;
-      // A pose that arrived while drawing for an older generation.
-      if (!closed && current !== generation && path.length) void render();
+      // A pose that arrived while drawing, possibly for a newer generation.
+      if (!closed && (dirty || current !== generation) && path.length) void render();
     }
   }
   function handle(data) {
-    busy = false;
     if (data.type === 'error' || data.stopped) {
       detach('Map stopped: ' + (data.code || data.stopped));
       return;
@@ -316,6 +389,9 @@ export function attachLiveMap(channel) {
           : 'Indoor: the map starts where the phone is. Waiting for sensors…';
       return;
     }
+    lastAnswer = performance.now();
+    if (data.acked !== undefined) acked = data.acked;
+    if (data.inbox) inbox = data.inbox;
     if (data.georeference) georeference = data.georeference;
     if (data.orientation) {
       lastOrientation = performance.now();
@@ -335,12 +411,9 @@ export function attachLiveMap(channel) {
   channel.addEventListener('close', disconnect);
   start();
   timer = setInterval(() => {
-    if (!busy && batch.length && worker) {
-      busy = true;
-      worker.postMessage(batch);
-      batch = [];
-    }
+    flush();
     refresh();
+    showIngest();
   }, 100);
   return disconnect;
 }

@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-16.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -410,6 +410,26 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- [Bounded live ingestion](live-ingest.md#bounded-inbox) (#19, live phone
+  path): the map worker offers every sensor message to a 1024-message Rust
+  inbox in `LiveSession` and drains one 256-message batch per task. When
+  full, the inbox sheds motion first, then invalid messages, then
+  superseded orientations, and otherwise refuses the newest message; it
+  never removes a queued hello, GPS or screen message. Each case has a
+  counter, and `offered` = `queued` + `drained` + losses (unit and property
+  tests). The viewer forwards without waiting for answers, bounds messages
+  in transit to a stalled worker at 4096 and counts what it drops. An ingest
+  line under the map shows queue/peak, every non-zero loss count,
+  phone-clock backlog, messages in transit and map freshness. Draw requests
+  that arrive while drawing coalesce instead of being skipped. Verified:
+  `cargo test`, `just test-wasm` (inbox path equals `push` on the fixtures)
+  and `test-live-map.mjs` in headless Chromium on WSL2, which stalls the
+  worker, floods 5000 messages and checks 905 visible viewer drops, 3072
+  motion shed and all 41 fixes drawn. **Not verified:** a physical Pixel 7
+  run, a 10-minute live soak with memory metrics, and depth frames: on
+  `main` depth does not reach the map worker yet (#82/#84), and the desktop
+  frame tap still drops frames while the depth worker is busy and counts
+  them. The simulated-session path keeps its #74 admission bounds.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and

@@ -53,6 +53,25 @@ impl LiveIngest {
         to_json(&self.session.push_batch(&messages))
     }
 
+    /// Offers raw data-channel messages to the session's bounded inbox
+    /// (docs/live-ingest.md#bounded-inbox) and returns how many were queued.
+    /// The rest are counted as shed or refused in the inbox state.
+    pub fn offer(&mut self, messages: Vec<String>) -> u32 {
+        let queued = messages.iter().filter(|m| self.session.offer(m)).count();
+        u32::try_from(queued).unwrap_or(u32::MAX)
+    }
+
+    /// Processes up to 256 queued messages and returns one JSON
+    /// `LiveIngestEventDto` whose batch carries the inbox state.
+    pub fn drain(&mut self) -> String {
+        to_json(&self.session.drain())
+    }
+
+    /// Messages waiting in the inbox.
+    pub fn queued(&self) -> u32 {
+        u32::try_from(self.session.queued()).unwrap_or(u32::MAX)
+    }
+
     /// The current `LiveStatusDto` as JSON.
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
@@ -92,5 +111,11 @@ mod tests {
         assert!(err.contains("latitude"), "{err}");
         let local: Value = serde_json::from_str(&LiveIngest::local().unwrap().status()).unwrap();
         assert_eq!(local["anchor"]["origin"], "local_nominal");
+        assert_eq!(live.offer(vec!["{}".into(), "[]".into()]), 2);
+        assert_eq!(live.queued(), 2);
+        let drained: Value = serde_json::from_str(&live.drain()).unwrap();
+        assert_eq!(drained["processed"], 2);
+        assert_eq!(drained["inbox"]["drained"], "2");
+        assert_eq!(live.queued(), 0);
     }
 }
