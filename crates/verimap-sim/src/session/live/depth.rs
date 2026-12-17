@@ -1,0 +1,954 @@
+//! Desktop depth frames into live surface chunks. See
+//! docs/live-depth-map.md and ADR 0004 (option C1).
+//!
+//! A frame carries RELATIVE inverse depth `d ≈ s / Z + t` with unknown `s`
+//! and `t`. With the frame's orientation (gravity) and a declared camera
+//! height, every ray that points below the horizon would hit a level
+//! ground plane at a known depth `Z_g`. A deterministic trimmed
+//! least-squares fit of `d` against `1 / Z_g` over those rays recovers `s`
+//! and `t`; rays that see furniture instead of floor are trimmed as
+//! outliers. Frames that fail the checks are refused, never guessed.
+//! Accepted pixels are back-projected from the newest pose and binned into
+//! 1 m cells: mostly-elevated cells become occupied at their highest
+//! point, the rest observed empty at ground height.
+//!
+//! This is a floating-point estimate outside the proof boundary. It is
+//! not SLAM: the pose is assumed (local mode) or GPS-derived, so whole
+//! frames inherit its error, and per-frame fits flicker.
+
+use std::collections::BTreeMap;
+use std::num::TryFromIntError;
+
+use verimap_domain::{
+    CELL_COUNT, CHUNK_EDGE, Cell, ChunkId, Command, CommandError, DomainError, ObservationRef,
+    SCENE_FRAME, ScenePoint, SourceId, SurfaceChunk,
+};
+use verimap_geometry::{GeometryError, Quaternion};
+use verimap_protocol::U64String;
+use verimap_protocol::live::{LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample};
+use verimap_protocol::live_depth::{
+    LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthRejectCode,
+    LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
+};
+
+use super::{
+    AnchorPolicy, Anchored, LiveSession, ORIENTATION_PAIR_US, Stop, TICK_US, orientation_dto,
+};
+
+/// Provenance source of live depth chunks.
+pub const DEPTH_SOURCE: &str = "phone-live-depth";
+/// Nearest accepted depth along the optical axis, metres.
+pub const DEPTH_MIN_RANGE_M: f64 = 0.3;
+/// Farthest accepted depth along the optical axis, metres.
+pub const DEPTH_MAX_RANGE_M: f64 = 8.0;
+/// A GPS pose further than this from the frame time is too old.
+pub const DEPTH_POSE_MAX_AGE_US: u64 = 2_000_000;
+/// A ray must point at least this far below the horizon (sine of the
+/// angle, about 10°) to count as a ground ray.
+const MIN_DOWN_SIN: f64 = 0.17;
+/// Fewest ground rays to attempt a fit.
+pub const MIN_GROUND_RAYS: usize = 48;
+/// Fraction of ground rays kept by each trimming pass.
+const KEEP_FRACTION: f64 = 0.6;
+const TRIM_PASSES: usize = 3;
+/// Largest accepted `rms / spread` of the kept rays.
+pub const MAX_RELATIVE_RMS: f64 = 0.15;
+/// A point higher than this above the ground plane is elevated.
+pub const ELEVATED_M: f64 = 0.25;
+/// A cell needs this fraction of elevated points to be occupied.
+const OCCUPIED_FRACTION: f64 = 0.3;
+/// Chunk edge in 1 m cells, as a coordinate.
+const EDGE: i64 = 32;
+/// Fewest points for a cell to be written.
+const MIN_POINTS_PER_CELL: u32 = 2;
+
+#[derive(Default)]
+struct Bin {
+    points: u32,
+    elevated: u32,
+    top_mm: i64,
+}
+
+enum Refusal {
+    Reject(LiveDepthRejectCode, Option<&'static str>),
+    Stop(LiveRejectCode),
+}
+
+impl From<Stop> for Refusal {
+    fn from(Stop(code): Stop) -> Self {
+        Self::Stop(code)
+    }
+}
+
+/// Domain, geometry and integer failures after validation would be core
+/// bugs or scene limits; they refuse the frame without a partial commit
+/// where they can occur before any submission.
+impl From<DomainError> for Refusal {
+    fn from(_: DomainError) -> Self {
+        Self::Reject(LiveDepthRejectCode::SceneRefused, None)
+    }
+}
+
+impl From<GeometryError> for Refusal {
+    fn from(_: GeometryError) -> Self {
+        Self::Reject(LiveDepthRejectCode::SceneRefused, None)
+    }
+}
+
+impl From<TryFromIntError> for Refusal {
+    fn from(_: TryFromIntError) -> Self {
+        Self::Reject(LiveDepthRejectCode::SceneRefused, None)
+    }
+}
+
+impl From<CommandError> for Refusal {
+    fn from(error: CommandError) -> Self {
+        match error {
+            CommandError::JournalFull { .. } => Self::Stop(LiveRejectCode::JournalFull),
+            _ => Self::Reject(LiveDepthRejectCode::SceneRefused, Some("chunk")),
+        }
+    }
+}
+
+struct Fit {
+    scale: f64,
+    shift: f64,
+    inliers: usize,
+    rms: f64,
+    relative_rms: f64,
+}
+
+/// Ordinary least squares of `d = s·q + t`; `None` when `q` has no spread.
+fn least_squares(pairs: &[(f64, f64)]) -> Option<(f64, f64)> {
+    #[allow(clippy::cast_precision_loss)]
+    let n = pairs.len() as f64;
+    let (sq, sd) = pairs
+        .iter()
+        .fold((0.0, 0.0), |(a, b), (q, d)| (a + q, b + d));
+    let (mq, md) = (sq / n, sd / n);
+    let (cov, var) = pairs.iter().fold((0.0, 0.0), |(c, v), (q, d)| {
+        (c + (q - mq) * (d - md), v + (q - mq) * (q - mq))
+    });
+    if var <= 1e-12 * n {
+        return None;
+    }
+    let s = cov / var;
+    Some((s, md - s * mq))
+}
+
+/// Deterministic trimmed fit over `(1 / Z_ground, inverse_depth)` pairs.
+fn trimmed_fit(pairs: &[(f64, f64)]) -> Option<Fit> {
+    let mut kept: Vec<(f64, f64)> = pairs.to_vec();
+    let (mut s, mut t) = least_squares(&kept)?;
+    for _ in 0..TRIM_PASSES {
+        let mut ranked: Vec<(f64, usize)> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (q, d))| ((d - (s * q + t)).abs(), i))
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let keep = ((pairs.len() as f64) * KEEP_FRACTION).ceil() as usize;
+        kept = ranked
+            .iter()
+            .take(keep)
+            .filter_map(|(_, i)| pairs.get(*i).copied())
+            .collect();
+        (s, t) = least_squares(&kept)?;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = kept.len() as f64;
+    let rms = (kept
+        .iter()
+        .map(|(q, d)| (d - (s * q + t)).powi(2))
+        .sum::<f64>()
+        / n)
+        .sqrt();
+    let (low, high) = kept
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), (_, d)| {
+            (l.min(*d), h.max(*d))
+        });
+    let spread = high - low;
+    let relative_rms = if spread > 0.0 {
+        rms / spread
+    } else {
+        f64::INFINITY
+    };
+    Some(Fit {
+        scale: s,
+        shift: t,
+        inliers: kept.len(),
+        rms,
+        relative_rms,
+    })
+}
+
+fn saturate(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Metres to millimetres, rounded; refuses values outside `i64`.
+fn metres_mm(m: f64) -> Result<i64, Refusal> {
+    let mm = (m * 1000.0).round();
+    if mm.is_finite() && mm.abs() < 9.0e15 {
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(mm as i64)
+    } else {
+        Err(Refusal::Reject(
+            LiveDepthRejectCode::SceneRefused,
+            Some("height"),
+        ))
+    }
+}
+
+/// Back-projects every pixel whose fitted depth is in range and bins the
+/// points that land inside the site into 1 m cells (east, north metres).
+fn back_project(
+    anchored: &Anchored,
+    rays: &[[f64; 3]],
+    frame: &LiveDepthFrame,
+    fit: &Fit,
+    camera: [f64; 3],
+) -> (usize, BTreeMap<(i64, i64), Bin>) {
+    let bounds = *anchored.authority.store().site().bounds();
+    let ground_z = camera[2] - frame.camera_height_m;
+    let mut bins: BTreeMap<(i64, i64), Bin> = BTreeMap::new();
+    let mut points = 0usize;
+    for (ray, d) in rays.iter().zip(&frame.inverse_depth) {
+        let inverse = (d - fit.shift) / fit.scale;
+        if inverse <= 1.0 / DEPTH_MAX_RANGE_M || inverse > 1.0 / DEPTH_MIN_RANGE_M {
+            continue;
+        }
+        let z = 1.0 / inverse;
+        let world = [
+            camera[0] + z * ray[0],
+            camera[1] + z * ray[1],
+            camera[2] + z * ray[2],
+        ];
+        let Some(p) = ScenePoint::from_metres(world[0], world[1], world[2])
+            .ok()
+            .filter(|p| bounds.contains(p))
+        else {
+            continue;
+        };
+        points += 1;
+        let bin = bins
+            .entry((p.x_mm().div_euclid(1000), p.y_mm().div_euclid(1000)))
+            .or_insert(Bin {
+                top_mm: i64::MIN,
+                ..Bin::default()
+            });
+        bin.points += 1;
+        if world[2] > ground_z + ELEVATED_M {
+            bin.elevated += 1;
+            bin.top_mm = bin.top_mm.max(p.z_mm());
+        }
+    }
+    (points, bins)
+}
+
+/// A changed chunk with its known cells, for the renderer.
+fn chunk_dto(id: ChunkId, cells: &[Cell; CELL_COUNT]) -> LiveChunkDto {
+    LiveChunkDto {
+        ix: id.ix(),
+        iy: id.iy(),
+        origin_x_mm: id.origin_x_mm(),
+        origin_y_mm: id.origin_y_mm(),
+        cells: (0u16..)
+            .zip(cells.iter())
+            .filter(|(_, c)| c.is_known())
+            .map(|(index, c)| LiveCellDto {
+                index,
+                height_mm: c.height_mm(),
+                occupancy_bp: c.occupancy_bp(),
+            })
+            .collect(),
+    }
+}
+
+impl LiveSession {
+    /// Processes one desktop depth frame (`LiveDepthFrameDto` JSON). Never
+    /// panics on input; refusals change nothing but the depth counters.
+    pub fn push_depth(&mut self, text: &str) -> LiveIngestEventDto {
+        self.counts.depth_frames += 1;
+        let events_before = self.journal_len();
+        let mut result = LiveDepthResultDto {
+            frame: None,
+            reject: None,
+            fit: None,
+            points: 0,
+            cells: 0,
+            chunks: Vec::new(),
+            events: 0,
+            stopped: self.stopped,
+            status: self.status(),
+        };
+        let outcome = match parse_live_depth(text) {
+            Err(e) => Err(e.reject()),
+            Ok(frame) => {
+                result.frame = Some(U64String(frame.frame));
+                match self.depth(&frame, &mut result) {
+                    Ok(()) => Ok(()),
+                    Err(Refusal::Reject(code, field)) => Err(LiveDepthRejectDto {
+                        code,
+                        field: field.map(str::to_owned),
+                    }),
+                    Err(Refusal::Stop(code)) => {
+                        self.stopped = Some(code);
+                        Err(LiveDepthRejectDto {
+                            code: LiveDepthRejectCode::Stopped,
+                            field: None,
+                        })
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok(()) => self.counts.depth_accepted += 1,
+            Err(reject) => {
+                self.counts.depth_rejected += 1;
+                result.reject = Some(reject);
+                result.points = 0;
+                result.cells = 0;
+                result.chunks.clear();
+            }
+        }
+        result.events =
+            u32::try_from(self.journal_len().saturating_sub(events_before)).unwrap_or(u32::MAX);
+        result.stopped = self.stopped;
+        result.status = self.status();
+        LiveIngestEventDto::Depth(Box::new(result))
+    }
+
+    fn depth(
+        &mut self,
+        frame: &LiveDepthFrame,
+        result: &mut LiveDepthResultDto,
+    ) -> Result<(), Refusal> {
+        use LiveDepthRejectCode as C;
+        let reject = |code, field| Err(Refusal::Reject(code, field));
+        if self.stopped.is_some() {
+            return reject(C::Stopped, None);
+        }
+        let Some(hello_us) = self.hello.as_ref().map(|h| h.t_us) else {
+            return reject(C::NoHello, None);
+        };
+        let Some(since_hello) = frame.t_us.checked_sub(hello_us) else {
+            return reject(C::BeforeHello, Some("t_us"));
+        };
+        let tick = since_hello / TICK_US;
+        let local = matches!(self.policy, AnchorPolicy::Local { .. });
+        let journal_limit = self.journal_limit;
+        let screen = self.newest_screen;
+        // Disjoint borrows: the scene is written while poses and history
+        // are read.
+        let Self {
+            anchored,
+            poses,
+            orientation,
+            ..
+        } = self;
+        // Poses exist only once the scene does.
+        let (Some(anchored), Some(pose)) = (
+            anchored.as_mut(),
+            poses.back().filter(|p| {
+                p.source == LivePoseSourceDto::AssumedOrigin
+                    || p.t_us.0.abs_diff(frame.t_us) <= DEPTH_POSE_MAX_AGE_US
+            }),
+        ) else {
+            return reject(C::NoPose, None);
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let camera = [
+            pose.position.x_mm as f64 / 1000.0,
+            pose.position.y_mm as f64 / 1000.0,
+            pose.position.z_mm as f64 / 1000.0,
+        ];
+        let nearest = orientation
+            .iter()
+            .filter_map(|r| match r.sample {
+                LiveSample::Orientation(o)
+                    if !r.late && r.t_us.abs_diff(frame.t_us) <= ORIENTATION_PAIR_US =>
+                {
+                    Some((r.t_us.abs_diff(frame.t_us), r.seq, r.t_us, o))
+                }
+                _ => None,
+            })
+            .min_by_key(|(gap, seq, _, _)| (*gap, *seq));
+        let Some((_, seq, t_us, sample)) = nearest else {
+            return reject(C::NoOrientation, None);
+        };
+        if !sample.absolute && !local {
+            return reject(C::RelativeOrientation, None);
+        }
+        // An accepted orientation is a unit quaternion, so this composes.
+        let [x, y, z, w] = orientation_dto(seq, t_us, sample, screen)
+            .map_or([0.0, 0.0, 0.0, 1.0], |o| o.camera_xyzw);
+        let rotation = Quaternion::from_xyzw(x, y, z, w)?;
+
+        // Rays in scene ENU for every grid pixel; camera depth Z scales each.
+        let [fx, fy, cx, cy] = frame.intrinsics;
+        let h = frame.camera_height_m;
+        let mut rays = Vec::with_capacity(frame.inverse_depth.len());
+        let mut pairs = Vec::new();
+        for (i, d) in frame.inverse_depth.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let (u, v) = ((i % frame.width) as f64, (i / frame.width) as f64);
+            let ray = rotation.rotate([(u + 0.5 - cx) / fx, (v + 0.5 - cy) / fy, 1.0])?;
+            let norm = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt();
+            if ray[2] < -MIN_DOWN_SIN * norm {
+                let z_ground = h / -ray[2];
+                if (DEPTH_MIN_RANGE_M..=DEPTH_MAX_RANGE_M).contains(&z_ground) {
+                    pairs.push((1.0 / z_ground, *d));
+                }
+            }
+            rays.push(ray);
+        }
+        if pairs.len() < MIN_GROUND_RAYS {
+            return reject(C::FewGroundRays, None);
+        }
+        let Some(fit) =
+            trimmed_fit(&pairs).filter(|f| f.scale > 0.0 && f.relative_rms <= MAX_RELATIVE_RMS)
+        else {
+            return reject(C::FitFailed, None);
+        };
+
+        let (points, bins) = back_project(anchored, &rays, frame, &fit, camera);
+        let ground_mm = metres_mm(camera[2] - h)?;
+        let store = anchored.authority.store();
+        let mut patches: BTreeMap<ChunkId, [Cell; CELL_COUNT]> = BTreeMap::new();
+        let mut written = 0usize;
+        for ((east_m, north_m), bin) in &bins {
+            if bin.points < MIN_POINTS_PER_CELL {
+                continue;
+            }
+            let fraction = f64::from(bin.elevated) / f64::from(bin.points);
+            let (height_mm, occupancy_bp) = if fraction >= OCCUPIED_FRACTION {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let bp = (fraction * 10_000.0).round().min(10_000.0) as u16;
+                (bin.top_mm, bp)
+            } else {
+                (ground_mm, 0)
+            };
+            let id = ChunkId::containing(east_m * 1000, north_m * 1000)?;
+            let cells = patches.entry(id).or_insert_with(|| {
+                store
+                    .chunk(&id)
+                    .map_or([Cell::unknown(); CELL_COUNT], |(_, c)| *c.cells())
+            });
+            // 1 m cells in 32 m chunks: the in-chunk offset is the
+            // Euclidean remainder (negative coordinates included).
+            let index = usize::try_from(north_m.rem_euclid(EDGE))? * CHUNK_EDGE
+                + usize::try_from(east_m.rem_euclid(EDGE))?;
+            let cell = Cell::observed(i32::try_from(height_mm)?, occupancy_bp)?;
+            *cells
+                .get_mut(index)
+                .ok_or(DomainError::OutOfRange { field: "cell" })? = cell;
+            written += 1;
+        }
+        let changed: Vec<(ChunkId, [Cell; CELL_COUNT])> = patches
+            .into_iter()
+            .filter(|(id, cells)| store.chunk(id).is_none_or(|(_, c)| c.cells() != cells))
+            .collect();
+        // All-or-nothing: refuse before committing if the journal can't hold
+        // the clock advance and every chunk.
+        let needed = changed.len() + usize::from(tick > store.tick());
+        if anchored.authority.journal().len() + needed > journal_limit {
+            return Err(Refusal::Stop(LiveRejectCode::JournalFull));
+        }
+        Self::advance_clock(anchored, tick)?;
+        let source = SourceId::new("source", DEPTH_SOURCE)?;
+        for (id, cells) in &changed {
+            let chunk = SurfaceChunk::from_cells(*id, SCENE_FRAME, cells)?;
+            let observed = ObservationRef {
+                source: source.clone(),
+                sequence: frame.frame,
+            };
+            let command = Command::ObserveChunk {
+                chunk,
+                source: observed,
+            };
+            anchored.authority.submit(command)?;
+            result.chunks.push(chunk_dto(*id, cells));
+        }
+        result.fit = Some(LiveDepthFitDto {
+            scale: fit.scale,
+            shift: fit.shift,
+            ground_rays: saturate(pairs.len()),
+            inliers: saturate(fit.inliers),
+            rms: fit.rms,
+            relative_rms: fit.relative_rms,
+            camera_height_m: h,
+            fov_assumed: frame.fov_assumed,
+        });
+        result.points = saturate(points);
+        result.cells = saturate(written);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::{ANCHOR_MAX_H_ACC_M, AnchorPolicy, LiveSession};
+    use serde_json::json;
+    use verimap_protocol::live::LiveIngestEventDto;
+    use verimap_protocol::live_depth::LiveDepthResultDto;
+
+    const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    const T0: u64 = 5_000_000;
+    const W: usize = 32;
+    const H: usize = 24;
+    const F: f64 = 24.0;
+    const SCALE: f64 = 2.0;
+    const SHIFT: f64 = 0.1;
+
+    fn hello() -> String {
+        json!({"v":1,"kind":"hello","source":SOURCE,"clock":"phone-perf",
+           "wall_unix_ms":"1765800000000","t_us":T0.to_string(),"ua":"test"})
+        .to_string()
+    }
+
+    fn orientation(seq: u64, t_us: u64, absolute: bool, q: [f64; 4]) -> String {
+        json!({"v":1,"kind":"orientation","seq":seq.to_string(),"t_us":t_us.to_string(),
+           "absolute":absolute,"quat_xyzw":q})
+        .to_string()
+    }
+
+    fn gps(seq: u64, t_us: u64) -> String {
+        json!({"v":1,"kind":"gps","seq":seq.to_string(),"t_us":t_us.to_string(),
+           "fix_unix_ms":"1765800000500","lat_deg":38.75,"lon_deg":-98.35,
+           "alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":3.92,
+           "heading_deg":null,"speed_mps":null})
+        .to_string()
+    }
+
+    /// Quaternion `[x, y, z, w]` of a rotation matrix given by columns.
+    fn quat(c: [[f64; 3]; 3]) -> [f64; 4] {
+        let m = |r: usize, k: usize| c[k][r];
+        let trace = m(0, 0) + m(1, 1) + m(2, 2);
+        if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            [
+                (m(2, 1) - m(1, 2)) / s,
+                (m(0, 2) - m(2, 0)) / s,
+                (m(1, 0) - m(0, 1)) / s,
+                s / 4.0,
+            ]
+        } else if m(0, 0) > m(1, 1) && m(0, 0) > m(2, 2) {
+            let s = (1.0 + m(0, 0) - m(1, 1) - m(2, 2)).sqrt() * 2.0;
+            [
+                s / 4.0,
+                (m(0, 1) + m(1, 0)) / s,
+                (m(0, 2) + m(2, 0)) / s,
+                (m(2, 1) - m(1, 2)) / s,
+            ]
+        } else if m(1, 1) > m(2, 2) {
+            let s = (1.0 + m(1, 1) - m(0, 0) - m(2, 2)).sqrt() * 2.0;
+            [
+                (m(0, 1) + m(1, 0)) / s,
+                s / 4.0,
+                (m(1, 2) + m(2, 1)) / s,
+                (m(0, 2) - m(2, 0)) / s,
+            ]
+        } else {
+            let s = (1.0 + m(2, 2) - m(0, 0) - m(1, 1)).sqrt() * 2.0;
+            [
+                (m(0, 2) + m(2, 0)) / s,
+                (m(1, 2) + m(2, 1)) / s,
+                s / 4.0,
+                (m(1, 0) - m(0, 1)) / s,
+            ]
+        }
+    }
+
+    /// `T_enu_from_device` for a portrait rear camera facing `heading`
+    /// (radians clockwise from north) pitched `pitch` radians below level.
+    fn device(heading: f64, pitch: f64) -> [f64; 4] {
+        let (sh, ch) = heading.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let forward = [sh * cp, ch * cp, -sp];
+        let right = [ch, -sh, 0.0];
+        let down = [-sh * sp, -ch * sp, -cp];
+        let camera = Quaternion::from_xyzw_array(quat([right, down, forward]));
+        // device = camera · (device_from_camera)⁻¹, a half turn about x.
+        let half = Quaternion::from_xyzw(1.0, 0.0, 0.0, 0.0).unwrap();
+        (camera * half.inverse()).xyzw()
+    }
+
+    trait FromArray {
+        fn from_xyzw_array(q: [f64; 4]) -> Self;
+    }
+    impl FromArray for Quaternion {
+        fn from_xyzw_array([x, y, z, w]: [f64; 4]) -> Self {
+            Quaternion::from_xyzw(x, y, z, w).unwrap()
+        }
+    }
+
+    /// Exact relative inverse depth of a room seen from (0, 0, 0): a floor
+    /// 1.4 m down and a wall `wall` metres along the heading.
+    fn scene(heading: f64, pitch: f64, wall: f64) -> Vec<f64> {
+        let q = Quaternion::from_xyzw_array(device(heading, pitch))
+            * Quaternion::from_xyzw(1.0, 0.0, 0.0, 0.0).unwrap();
+        let (sh, ch) = heading.sin_cos();
+        (0..W * H)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let (u, v) = ((i % W) as f64, (i / W) as f64);
+                let r = q
+                    .rotate([(u + 0.5 - 16.0) / F, (v + 0.5 - 12.0) / F, 1.0])
+                    .unwrap();
+                let mut z = f64::INFINITY;
+                if r[2] < 0.0 {
+                    z = 1.4 / -r[2];
+                }
+                let along = r[0] * sh + r[1] * ch;
+                if along > 0.0 {
+                    let zw = wall / along;
+                    let height = zw * r[2];
+                    if (-1.4..=1.1).contains(&height) && zw < z {
+                        z = zw;
+                    }
+                }
+                SCALE / z + SHIFT
+            })
+            .collect()
+    }
+
+    fn frame_json(frame: u64, t_us: u64, values: &[f64]) -> String {
+        json!({"v":1,"frame":frame.to_string(),"t_us":t_us.to_string(),
+            "t_uncertainty_us":"20000","width":W,"height":H,"fx":F,"fy":F,
+            "cx":16.0,"cy":12.0,"fov_assumed":true,"camera_height_m":1.4,
+            "inverse_depth":values})
+        .to_string()
+    }
+
+    fn depth(session: &mut LiveSession, text: &str) -> LiveDepthResultDto {
+        match session.push_depth(text) {
+            LiveIngestEventDto::Depth(d) => *d,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn code(r: &LiveDepthResultDto) -> Option<LiveDepthRejectCode> {
+        r.reject.as_ref().map(|r| r.code)
+    }
+
+    fn local_session(q: [f64; 4], absolute: bool) -> LiveSession {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let out = s.push_batch(&[hello(), orientation(0, T0 + 100_000, absolute, q)]);
+        assert!(matches!(out, LiveIngestEventDto::Batch(_)));
+        s
+    }
+
+    #[test]
+    fn a_room_scan_recovers_scale_and_maps_floor_and_wall() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 150_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&r), None, "{r:?}");
+        let fit = r.fit.clone().unwrap();
+        assert!((fit.scale - SCALE).abs() < 1e-6, "{fit:?}");
+        assert!((fit.shift - SHIFT).abs() < 1e-6, "{fit:?}");
+        assert!(fit.relative_rms < 1e-6);
+        assert!(fit.inliers < fit.ground_rays, "wall rays were trimmed");
+        assert!(fit.fov_assumed);
+        assert!(r.points > 0 && r.cells > 0);
+        assert_eq!(r.frame, Some(U64String(1)));
+        assert_eq!(r.chunks.len(), 2, "cells on both sides of x = 0");
+        let cells: Vec<_> = r
+            .chunks
+            .iter()
+            .flat_map(|c| {
+                c.cells.iter().map(move |cell| {
+                    let i = i64::from(cell.index);
+                    (
+                        c.origin_x_mm / 1000 + i % 32,
+                        c.origin_y_mm / 1000 + i / 32,
+                        *cell,
+                    )
+                })
+            })
+            .collect();
+        // The floor in front is observed empty at ground height.
+        let floor = cells.iter().find(|(e, n, _)| (*e, *n) == (0, 2)).unwrap().2;
+        assert_eq!((floor.height_mm, floor.occupancy_bp), (-1400, 0));
+        // The wall row (4.5 m north) is occupied and stands above the floor.
+        let wall: Vec<_> = cells.iter().filter(|(_, n, _)| *n == 4).collect();
+        assert!(!wall.is_empty());
+        assert!(
+            wall.iter()
+                .all(|(_, _, c)| c.occupancy_bp >= 3000 && c.height_mm > -1000)
+        );
+        // Cells west of the origin index from the far edge of chunk −1.
+        assert!(
+            r.chunks
+                .iter()
+                .any(|c| c.ix == -1 && c.origin_x_mm == -32_000)
+        );
+        assert!(r.events >= 2);
+        assert_eq!(r.status.counts.depth_accepted, U64String(1));
+        assert_eq!(r.status.counts.depth_frames, U64String(1));
+        let committed = s.authority().unwrap().store().chunks().count();
+        assert_eq!(committed, 2);
+
+        // The same frame again changes nothing.
+        let again = depth(
+            &mut s,
+            &frame_json(2, T0 + 150_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&again), None);
+        assert!(again.chunks.is_empty());
+        assert_eq!(again.events, 0);
+    }
+
+    #[test]
+    fn facing_south_maps_negative_coordinates() {
+        let pitch = 35f64.to_radians();
+        let heading = std::f64::consts::PI;
+        let mut s = local_session(device(heading, pitch), false);
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 100_000, &scene(heading, pitch, 3.5)),
+        );
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(r.chunks.iter().all(|c| c.iy == -1));
+        assert!(
+            r.chunks
+                .iter()
+                .flat_map(|c| &c.cells)
+                .any(|c| c.occupancy_bp > 0)
+        );
+    }
+
+    #[test]
+    fn frames_without_the_needed_context_are_refused_without_effect() {
+        let pitch = 30f64.to_radians();
+        let values = scene(0.0, pitch, 4.5);
+        // Invalid JSON.
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let r = depth(&mut s, "{}");
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::Malformed));
+        assert_eq!(r.frame, None);
+        // No hello.
+        let r = depth(&mut s, &frame_json(1, T0, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::NoHello));
+        // Before the hello.
+        assert!(matches!(
+            s.push_batch(&[hello()]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 - 1, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::BeforeHello));
+        assert_eq!(r.reject.unwrap().field.as_deref(), Some("t_us"));
+        // Local mode with no sample yet has no pose.
+        let r = depth(&mut s, &frame_json(1, T0 + 1, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::NoPose));
+        // A pose but no orientation near the frame.
+        let q = device(0.0, pitch);
+        assert!(matches!(
+            s.push_batch(&[orientation(0, T0 + 100_000, false, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 100_000 + 300_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::NoOrientation));
+        // Looking up at the ceiling: no ground rays.
+        let up = device(0.0, -40f64.to_radians());
+        assert!(matches!(
+            s.push_batch(&[orientation(1, T0 + 200_000, false, up)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 200_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::FewGroundRays));
+        // Flat inverse depth has no positive scale.
+        assert!(matches!(
+            s.push_batch(&[orientation(2, T0 + 300_000, false, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 300_000, &vec![1.0; W * H]));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::FitFailed));
+        // Noise has no consistent fit.
+        let noise: Vec<f64> = (0..W * H)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let x = ((i * 7919) % 101) as f64;
+                x / 10.0
+            })
+            .collect();
+        let r = depth(&mut s, &frame_json(1, T0 + 300_000, &noise));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::FitFailed));
+        let status = s.status();
+        assert_eq!(status.counts.depth_rejected, U64String(8));
+        assert_eq!(status.counts.depth_accepted, U64String(0));
+        assert_eq!(s.authority().unwrap().store().chunks().count(), 0);
+    }
+
+    #[test]
+    fn gps_mode_needs_an_absolute_orientation_and_a_recent_pose() {
+        let pitch = 30f64.to_radians();
+        let q = device(0.0, pitch);
+        let values = scene(0.0, pitch, 4.5);
+        let mut s = LiveSession::new(AnchorPolicy::FirstFix {
+            max_h_acc_m: ANCHOR_MAX_H_ACC_M,
+        })
+        .unwrap();
+        assert!(matches!(
+            s.push_batch(&[hello(), orientation(0, T0 + 100_000, false, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 100_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::NoPose), "no anchor yet");
+        assert!(matches!(
+            s.push_batch(&[gps(1, T0 + 100_000)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 100_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::RelativeOrientation));
+        assert!(matches!(
+            s.push_batch(&[orientation(2, T0 + 150_000, true, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(1, T0 + 150_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        // A frame 2 s after the newest fix has no recent pose.
+        assert!(matches!(
+            s.push_batch(&[orientation(3, T0 + 2_200_000, true, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(&mut s, &frame_json(2, T0 + 2_200_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::NoPose));
+    }
+
+    #[test]
+    fn a_full_journal_stops_before_any_chunk_is_committed() {
+        let pitch = 30f64.to_radians();
+        let q = device(0.0, pitch);
+        let mut s = LiveSession::with_journal_limit(AnchorPolicy::local(), 2).unwrap();
+        assert!(matches!(
+            s.push_batch(&[hello(), orientation(0, T0 + 100_000, false, q)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 150_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::Stopped));
+        assert_eq!(r.stopped, Some(LiveRejectCode::JournalFull));
+        assert_eq!(r.events, 0);
+        assert!(r.chunks.is_empty() && r.points == 0);
+        assert_eq!(s.authority().unwrap().store().chunks().count(), 0);
+        let r = depth(
+            &mut s,
+            &frame_json(2, T0 + 150_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::Stopped));
+    }
+
+    #[test]
+    fn far_rays_late_orientations_and_points_outside_the_site_are_skipped() {
+        // A shallow pitch: some ground rays hit beyond 8 m, the top of the
+        // image sees nothing (far), and a late orientation is ignored.
+        let pitch = 12f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let wrong = device(1.0, -0.5);
+        assert!(matches!(
+            s.push_batch(&[orientation(1, T0 + 50_000, false, wrong)]),
+            LiveIngestEventDto::Batch(_)
+        ));
+        // One pixel nearer than 0.3 m (top left, not a ground ray).
+        let mut values = scene(0.0, pitch, 30.0);
+        values[0] = 1000.0;
+        let r = depth(&mut s, &frame_json(1, T0 + 60_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(r.points > 0 && (r.points as usize) < W * H);
+        let fit = r.fit.unwrap();
+        assert!(
+            (fit.scale - SCALE).abs() < 1e-6,
+            "the late orientation was not used"
+        );
+        // A 3 m camera height puts the shallow ground rays beyond 8 m.
+        let tall = frame_json(2, T0 + 60_000, &values)
+            .replace("\"camera_height_m\":1.4", "\"camera_height_m\":3.0");
+        assert!(tall.contains("3.0"));
+        let r = depth(&mut s, &tall);
+        let tall_rays = r.fit.map_or(0, |f| f.ground_rays);
+        assert!(
+            tall_rays < fit.ground_rays,
+            "{tall_rays} vs {}",
+            fit.ground_rays
+        );
+
+        // A GPS pose 996 m east of the anchor, facing east: most points fall
+        // outside the ±1 km site and are skipped, never refused.
+        let pitch = 30f64.to_radians();
+        let east = std::f64::consts::FRAC_PI_2;
+        let q = device(east, pitch);
+        let mut s = LiveSession::new(AnchorPolicy::default()).unwrap();
+        let near_edge = gps(2, T0 + 200_000).replace("-98.35", "-98.33854");
+        let out = s.push_batch(&[
+            hello(),
+            gps(1, T0 + 100_000),
+            near_edge.clone(),
+            orientation(3, T0 + 200_000, true, q),
+        ]);
+        let LiveIngestEventDto::Batch(b) = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(b.poses.len(), 2, "{near_edge} {b:?}");
+        let x_mm = s.poses().last().unwrap().position.x_mm;
+        assert!((993_000..999_000).contains(&x_mm), "{x_mm}");
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 200_000, &scene(east, pitch, 50.0)),
+        );
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(r.points > 0);
+        assert!(r.chunks.iter().all(|c| c.origin_x_mm < 1_000_000));
+    }
+
+    #[test]
+    fn helpers_and_conversions() {
+        assert!(matches!(
+            Refusal::from(Stop(LiveRejectCode::SceneRefused)),
+            Refusal::Stop(LiveRejectCode::SceneRefused)
+        ));
+        assert!(metres_mm(1.0e13).is_err());
+        assert_eq!(usize::try_from(EDGE).unwrap(), CHUNK_EDGE);
+        assert_eq!(metres_mm(-1.4).ok(), Some(-1400));
+        assert!(matches!(
+            metres_mm(f64::NAN),
+            Err(Refusal::Reject(
+                LiveDepthRejectCode::SceneRefused,
+                Some("height")
+            ))
+        ));
+        let scene = |r: Refusal| matches!(r, Refusal::Reject(LiveDepthRejectCode::SceneRefused, _));
+        assert!(scene(DomainError::OutOfRange { field: "x" }.into()));
+        assert!(scene(
+            Quaternion::from_xyzw(0.0, 0.0, 0.0, 0.0)
+                .unwrap_err()
+                .into()
+        ));
+        assert!(scene(u8::try_from(300i32).unwrap_err().into()));
+        assert!(matches!(
+            Refusal::from(CommandError::JournalFull { limit: 1 }),
+            Refusal::Stop(LiveRejectCode::JournalFull)
+        ));
+        assert!(scene(
+            CommandError::Invalid(DomainError::OutOfRange { field: "x" }).into()
+        ));
+        assert!(least_squares(&[(1.0, 2.0), (1.0, 3.0)]).is_none());
+        assert!(trimmed_fit(&[(1.0, 2.0), (1.0, 3.0)]).is_none());
+        let flat = trimmed_fit(&[(1.0, 2.0), (2.0, 2.0), (3.0, 2.0)]).unwrap();
+        assert!(flat.relative_rms.is_infinite());
+        assert_eq!(saturate(usize::MAX), u32::MAX);
+    }
+}

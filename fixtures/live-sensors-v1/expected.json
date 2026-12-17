@@ -118,6 +118,9 @@
       "camera_transform_version": 2,
       "counts": {
         "accepted": "3",
+        "depth_accepted": "0",
+        "depth_frames": "0",
+        "depth_rejected": "0",
         "duplicates": "0",
         "gps": "1",
         "late": "0",
@@ -250,6 +253,9 @@
       "camera_transform_version": 2,
       "counts": {
         "accepted": "18",
+        "depth_accepted": "0",
+        "depth_frames": "0",
+        "depth_rejected": "0",
         "duplicates": "1",
         "gps": "7",
         "late": "3",
