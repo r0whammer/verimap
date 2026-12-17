@@ -1,4 +1,4 @@
-﻿/* global RTCPeerConnection */
+/* global RTCPeerConnection */
 import { CLOCK_CHANNEL, createClockLink } from './live-clock.mjs';
 
 export async function connectLive({
@@ -105,7 +105,8 @@ export async function connectLive({
   }
   async function poll() {
     try {
-      const { messages } = await request('poll');
+      const { messages, code: renewed } = await request('poll');
+      if (!closed && renewed) onCode?.(renewed);
       for (const message of messages) {
         if (closed) return;
         if (!phone) {
