@@ -53,6 +53,39 @@ impl LiveIngest {
         to_json(&self.session.push_batch(&messages))
     }
 
+    /// Offers raw data-channel messages to the session's bounded inbox
+    /// (docs/live-ingest.md#bounded-inbox) and returns how many were queued.
+    /// The rest are counted as shed or refused in the inbox state.
+    pub fn offer(&mut self, messages: Vec<String>) -> u32 {
+        let queued = messages.iter().filter(|m| self.session.offer(m)).count();
+        u32::try_from(queued).unwrap_or(u32::MAX)
+    }
+
+    /// Offers one desktop depth frame (`LiveDepthFrameDto` JSON) to the
+    /// session's keep-only-latest depth slot; a waiting frame is superseded
+    /// and counted. `drain` processes it once no sensor message is queued.
+    #[wasm_bindgen(js_name = offerDepth)]
+    pub fn offer_depth(&mut self, frame: &str) {
+        self.session.offer_depth(frame);
+    }
+
+    /// Processes up to 256 queued messages, or else the waiting depth frame,
+    /// and returns one JSON `LiveIngestEventDto` carrying the inbox state.
+    pub fn drain(&mut self) -> String {
+        to_json(&self.session.drain())
+    }
+
+    /// Messages waiting in the inbox.
+    pub fn queued(&self) -> u32 {
+        u32::try_from(self.session.queued()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether `drain` has queued messages or a waiting depth frame.
+    #[wasm_bindgen(js_name = hasPending)]
+    pub fn has_pending(&self) -> bool {
+        self.session.has_pending()
+    }
+
     /// Processes one desktop depth frame (`LiveDepthFrameDto` JSON) and
     /// returns a JSON `LiveIngestEventDto` of type `depth`.
     #[wasm_bindgen(js_name = pushDepth)]
@@ -99,6 +132,19 @@ mod tests {
         assert!(err.contains("latitude"), "{err}");
         let local: Value = serde_json::from_str(&LiveIngest::local().unwrap().status()).unwrap();
         assert_eq!(local["anchor"]["origin"], "local_nominal");
+        assert_eq!(live.offer(vec!["{}".into(), "[]".into()]), 2);
+        assert_eq!(live.queued(), 2);
+        live.offer_depth("{}");
+        let drained: Value = serde_json::from_str(&live.drain()).unwrap();
+        assert_eq!(drained["processed"], 2);
+        assert_eq!(drained["inbox"]["drained"], "2");
+        assert_eq!(live.queued(), 0);
+        assert!(live.has_pending());
+        let slot: Value = serde_json::from_str(&live.drain()).unwrap();
+        assert_eq!(slot["type"], "depth");
+        assert_eq!(slot["reject"]["code"], "malformed");
+        assert_eq!(slot["inbox"]["depth_drained"], "1");
+        assert!(!live.has_pending());
         let depth: Value = serde_json::from_str(&live.push_depth("{}")).unwrap();
         assert_eq!(depth["type"], "depth");
         assert_eq!(depth["reject"]["code"], "malformed");

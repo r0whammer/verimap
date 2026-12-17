@@ -84,11 +84,33 @@ try {
       const ingest = new LiveIngest();
       out[name] = JSON.parse(ingest.push(messages));
       ingest.free();
+      // The bounded inbox path processes the same messages identically and
+      // reports where each offered message went.
+      const queued = new LiveIngest();
+      const offered = queued.offer(messages);
+      const { inbox, ...drained } = JSON.parse(queued.drain());
+      queued.free();
+      out[name + 'Inbox'] = { offered, inbox, drained };
     }
     return out;
   }, streams);
+  // The inbox refuses messages over 2048 bytes before queueing them (one
+  // in the invalid stream), so they are counted there, not rejected.
+  for (const name of Object.keys(streams)) {
+    const { offered, inbox, drained } = liveResult[name + 'Inbox'];
+    delete liveResult[name + 'Inbox'];
+    const oversized = streams[name].filter((m) => new TextEncoder().encode(m).length > 2048);
+    expect(inbox.oversized, name + ' oversized').toBe(String(oversized.length));
+    expect(offered, name + ' queued').toBe(streams[name].length - oversized.length);
+    expect(inbox.drained, name + ' drained').toBe(String(offered));
+    expect(inbox.queued, name + ' left').toBe(0);
+    if (!oversized.length) expect(drained, name + ' via the inbox').toEqual(liveExpected[name]);
+    else expect(drained.processed, name + ' processed').toBe(offered);
+  }
   expect(liveResult, 'live sensor fixtures').toEqual(liveExpected);
-  console.log('Chromium WASM matched the live sensor fixture outcomes.');
+  console.log(
+    'Chromium WASM matched the live sensor fixture outcomes, directly and via the inbox.',
+  );
 } finally {
   await browser.close();
 }

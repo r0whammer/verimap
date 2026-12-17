@@ -31,8 +31,8 @@ use verimap_geometry::{GeometryError, Quaternion};
 use verimap_protocol::U64String;
 use verimap_protocol::live::{LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample};
 use verimap_protocol::live_depth::{
-    LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthRejectCode,
-    LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
+    LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthParseError,
+    LiveDepthRejectCode, LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
 };
 
 use super::{
@@ -309,6 +309,15 @@ impl LiveSession {
     /// Processes one desktop depth frame (`LiveDepthFrameDto` JSON). Never
     /// panics on input; refusals change nothing but the depth counters.
     pub fn push_depth(&mut self, text: &str) -> LiveIngestEventDto {
+        LiveIngestEventDto::Depth(Box::new(self.depth_result(parse_live_depth(text))))
+    }
+
+    /// Processes one already parsed (or refused) depth frame: the shared
+    /// path of [`LiveSession::push_depth`] and the inbox's depth slot.
+    pub(super) fn depth_result(
+        &mut self,
+        parsed: Result<LiveDepthFrame, LiveDepthParseError>,
+    ) -> LiveDepthResultDto {
         self.counts.depth_frames += 1;
         let events_before = self.journal_len();
         let mut result = LiveDepthResultDto {
@@ -321,8 +330,9 @@ impl LiveSession {
             events: 0,
             stopped: self.stopped,
             status: self.status(),
+            inbox: None,
         };
-        let outcome = match parse_live_depth(text) {
+        let outcome = match parsed {
             Err(e) => Err(e.reject()),
             Ok(frame) => {
                 result.frame = Some(U64String(frame.frame));
@@ -356,7 +366,7 @@ impl LiveSession {
             u32::try_from(self.journal_len().saturating_sub(events_before)).unwrap_or(u32::MAX);
         result.stopped = self.stopped;
         result.status = self.status();
-        LiveIngestEventDto::Depth(Box::new(result))
+        result
     }
 
     fn depth(
@@ -777,6 +787,45 @@ mod tests {
         assert_eq!(code(&again), None);
         assert!(again.chunks.is_empty());
         assert_eq!(again.events, 0);
+    }
+
+    #[test]
+    fn the_depth_slot_keeps_the_latest_frame_and_waits_for_sensors() {
+        let pitch = 30f64.to_radians();
+        let q = device(0.0, pitch);
+        let latest = frame_json(2, T0 + 150_000, &scene(0.0, pitch, 4.5));
+        let mut direct = local_session(q, false);
+        let expected = depth(&mut direct, &latest);
+        let mut s = local_session(q, false);
+        s.offer_depth(&frame_json(1, T0 + 140_000, &scene(0.0, pitch, 2.0)));
+        s.offer_depth(&latest);
+        assert!(s.offer(&orientation(1, T0 + 145_000, false, q)));
+        // The queued orientation is processed first; the depth frame waits.
+        let LiveIngestEventDto::Batch(batch) = s.drain() else {
+            panic!("sensor batch first");
+        };
+        let inbox = batch.inbox.unwrap();
+        assert_eq!(batch.processed, 1);
+        assert!(inbox.depth_pending && s.has_pending());
+        let LiveIngestEventDto::Depth(got) = s.drain() else {
+            panic!("depth next");
+        };
+        let inbox = got.inbox.clone().unwrap();
+        let counts = (
+            inbox.depth_offered.0,
+            inbox.depth_drained.0,
+            inbox.depth_superseded.0,
+        );
+        assert_eq!(counts, (2, 1, 1));
+        assert!(!inbox.depth_pending && !s.has_pending());
+        // Only the latest frame was fitted, exactly as push_depth fits it.
+        assert_eq!(got.frame, Some(U64String(2)));
+        assert_eq!(
+            (&got.fit, got.cells, got.events),
+            (&expected.fit, expected.cells, expected.events)
+        );
+        assert_eq!(got.chunks, expected.chunks);
+        assert!(expected.inbox.is_none());
     }
 
     #[test]

@@ -443,6 +443,45 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
+- Live depth → map ([live-depth-map.md](live-depth-map.md), ADR 0004 C1):
+  **Map with depth** on `live.html` sends pooled relative depth frames with
+  phone-clock time and grid intrinsics to `LiveIngest.pushDepth`. The Rust
+  core fits scale and shift against a level floor at the declared camera
+  height (default 1.4 m) with a deterministic trimmed fit, back-projects
+  from the newest pose, and commits changed 1 m chunks (`phone-live-depth`)
+  that the map draws as teal (floor) and orange (occupied) cells. Tested with
+  ray-cast synthetic rooms in Rust and through the real worker and Cesium in
+  headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
+  real phone video; the default field of view is a labelled guess, receive
+  latency is assumed, and walking is not tracked.
+- [Bounded live ingestion](live-ingest.md#bounded-inbox) (#19, live phone
+  path): the map worker offers every sensor message to a 1024-message Rust
+  inbox in `LiveSession` and drains one 256-message batch per task. When
+  full, the inbox sheds motion first, then invalid messages, then
+  superseded orientations, and otherwise refuses the newest message; it
+  never removes a queued hello, GPS or screen message. Each case has a
+  counter, and `offered` = `queued` + `drained` + losses (unit and property
+  tests). The viewer forwards without waiting for answers, bounds messages
+  in transit to a stalled worker at 4096 and counts what it drops. An ingest
+  line under the map shows queue/peak, every non-zero loss count,
+  phone-clock backlog, messages in transit and map freshness. Draw requests
+  that arrive while drawing coalesce instead of being skipped. Verified:
+  `cargo test`, `just test-wasm` (inbox path equals `push` on the fixtures)
+  and `test-live-map.mjs` in headless Chromium on WSL2, which stalls the
+  worker, floods 5000 messages and checks 905 visible viewer drops, 3072
+  motion shed and all 41 fixes drawn. Depth frames use a keep-only-latest
+  [depth slot](live-ingest.md#depth-slot) in the same `LiveSession`: a newer
+  frame supersedes a waiting one (`depth_superseded`), and a frame is
+  processed only when no sensor message is queued, so depth never delays a
+  sensor batch. While the worker is stalled the viewer holds only the newest
+  frame and counts the ones it replaces; both counts appear on the ingest
+  line. Verified by a Rust unit test (latest frame fitted exactly as
+  `push_depth` after the queued sensor batch) and a burst in
+  `test-live-depth-map.mjs`. **Not verified:** a physical Pixel 7 run, a
+  10-minute live soak with memory metrics, and depth-slot behaviour on real
+  phone video. The desktop frame tap still drops frames while the depth
+  model is busy and counts them. The simulated-session path keeps its #74
+  admission bounds.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and

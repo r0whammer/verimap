@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::U64String;
-use crate::live::{LiveRejectCode, LiveStatusDto};
+use crate::live::{LiveInboxDto, LiveRejectCode, LiveStatusDto};
 
 /// Depth frame contract major version.
 pub const LIVE_DEPTH_VERSION: u64 = 1;
@@ -292,6 +292,10 @@ pub struct LiveDepthResultDto {
     pub stopped: Option<LiveRejectCode>,
     /// State after the frame.
     pub status: LiveStatusDto,
+    /// Inbox state after the frame; present only when the frame was drained
+    /// from the session's depth slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<LiveInboxDto>,
 }
 
 #[cfg(test)]

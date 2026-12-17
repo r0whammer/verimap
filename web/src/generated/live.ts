@@ -37,6 +37,11 @@ export type LiveIngestEventDto =
        */
       georeference?: LiveAnchorDto | null;
       /**
+       * Inbox state after the batch; present only when the batch was
+       * drained from the session's bounded inbox.
+       */
+      inbox?: LiveInboxDto | null;
+      /**
        * Accepted but late samples (also counted in `accepted`).
        */
       late: number;
@@ -93,6 +98,11 @@ export type LiveIngestEventDto =
        * Desktop frame counter, when the frame parsed.
        */
       frame?: U64String | null;
+      /**
+       * Inbox state after the frame; present only when the frame was drained
+       * from the session's depth slot.
+       */
+      inbox?: LiveInboxDto | null;
       /**
        * Back-projected points within range and the site.
        */
@@ -422,6 +432,45 @@ export interface LiveAnchorDto {
    * Vertical 95 % accuracy of the anchoring fix, metres.
    */
   v_acc_m?: number | null;
+}
+/**
+ * The session's bounded inbox between the data channel and processing
+ * (docs/live-ingest.md#bounded-inbox). Every message offered is counted
+ * exactly once: still queued, drained into a batch, or in one of the shed
+ * and refused counters.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveInboxDto".
+ */
+export interface LiveInboxDto {
+  backlog_us: U64String;
+  /**
+   * Most messages the inbox holds.
+   */
+  capacity: number;
+  coalesced_orientation: U64String;
+  depth_drained: U64String;
+  depth_offered: U64String;
+  /**
+   * Whether a depth frame is waiting in the slot. It waits while sensor
+   * messages are queued, so depth never delays a sensor batch.
+   */
+  depth_pending: boolean;
+  depth_superseded: U64String;
+  drained: U64String;
+  offered: U64String;
+  oversized: U64String;
+  /**
+   * Most messages ever waiting at once.
+   */
+  peak: number;
+  /**
+   * Messages waiting now.
+   */
+  queued: number;
+  refused: U64String;
+  shed_invalid: U64String;
+  shed_motion: U64String;
 }
 /**
  * Device attitude, as the camera sees it.

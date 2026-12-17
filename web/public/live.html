@@ -225,7 +225,13 @@
         font: 600 0.95rem system-ui;
         border-radius: 0.55rem;
       }
-      #map-status {
+      #map-ingest {
+        display: block;
+        margin-top: 0.35rem;
+        font-size: 0.85rem;
+      }
+      #map-status,
+      #map-ingest {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
       }
@@ -427,6 +433,7 @@
         >
         <button id="map-depth" type="button">Map with depth</button>
         <output id="map-status"></output>
+        <output id="map-ingest" aria-live="polite"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
     </aside>

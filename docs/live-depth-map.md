@@ -27,7 +27,7 @@ That value is an unverified guess for a Pixel 7 main camera at 1×.
    - whether the field of view was assumed;
    - the declared camera height.
 
-   The frame time is the mapped `captureTime` when the browser provides it. Otherwise it is the receive time minus 80 ms, with an uncertainty of ±150 ms. Chromium currently omits `captureTime`. Without a phone clock estimate the frame is not sent. Only one frame is in flight at a time; others are dropped.
+   The frame time is the mapped `captureTime` when the browser provides it. Otherwise it is the receive time minus 80 ms, with an uncertainty of ±150 ms. Chromium currently omits `captureTime`. Without a phone clock estimate the frame is not sent. The map worker offers the frame to the core's keep-only-latest [depth slot](live-ingest.md#depth-slot): a newer frame supersedes a waiting one, every superseded frame is counted on the ingest line, and the frame is processed only after queued sensor messages.
 3. **Rust core** (`LiveSession::push_depth`, `crates/verimap-sim/src/session/live/depth.rs`), all in f64:
    - **Validation:** bounded parsing happens before any state changes (`verimap-protocol::live_depth`).
    - **Context:** the frame needs the newest admitted pose, and an orientation within 250 ms. In local mode that pose is the assumed origin; in GPS mode it is a fix at most 2 s old. GPS mode needs an absolute orientation; local mode accepts a relative one. The camera rotation is `T_enu_from_device · R_device_from_camera(screen angle)`.

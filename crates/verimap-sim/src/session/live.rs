@@ -38,6 +38,10 @@ pub use depth::{
     DEPTH_MAX_RANGE_M, DEPTH_MIN_RANGE_M, DEPTH_POSE_MAX_AGE_US, DEPTH_SOURCE, ELEVATED_M,
     MAX_RELATIVE_RMS, MIN_GROUND_RAYS,
 };
+mod inbox;
+
+pub use inbox::INBOX_CAPACITY;
+use inbox::Inbox;
 
 /// Most messages one batch may carry; a larger batch is refused whole.
 pub const MAX_BATCH: usize = 256;
@@ -202,6 +206,7 @@ pub struct LiveSession {
     depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
     stopped: Option<LiveRejectCode>,
+    inbox: Inbox,
 }
 
 impl LiveSession {
@@ -279,6 +284,7 @@ impl LiveSession {
             depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
+            inbox: Inbox::default(),
         })
     }
 
@@ -317,6 +323,11 @@ impl LiveSession {
                 message: format!("{} messages; at most {MAX_BATCH} per batch", messages.len()),
             };
         }
+        LiveIngestEventDto::Batch(Box::new(self.process(messages)))
+    }
+
+    /// Processes at most [`MAX_BATCH`] messages (the caller checks) in order.
+    fn process<S: AsRef<str>>(&mut self, messages: &[S]) -> LiveBatchDto {
         let events_before = self.journal_len();
         let mut batch = LiveBatchDto {
             processed: 0,
@@ -333,6 +344,7 @@ impl LiveSession {
             events: 0,
             stopped: self.stopped,
             status: self.status(),
+            inbox: None,
         };
         if self.stopped.is_none() {
             for (index, text) in (0u32..).zip(messages) {
@@ -347,7 +359,7 @@ impl LiveSession {
         batch.events =
             u32::try_from(self.journal_len().saturating_sub(events_before)).unwrap_or(u32::MAX);
         batch.status = self.status();
-        LiveIngestEventDto::Batch(Box::new(batch))
+        batch
     }
 
     fn journal_len(&self) -> usize {

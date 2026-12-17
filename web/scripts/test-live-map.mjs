@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
-import { bearing } from '../public/live-map.mjs';
+import { bearing, ingestSummary, TRANSIT_LIMIT } from '../public/live-map.mjs';
 
 const orientation = { absolute: true, camera_xyzw: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] };
 assert.equal(bearing(orientation), 0);
@@ -10,6 +10,43 @@ assert.equal(bearing({ ...orientation, absolute: false }), null);
 assert.equal(bearing({ ...orientation, absolute: false }, true), 0);
 assert.equal(bearing(null, true), null);
 assert.equal(bearing({ ...orientation, camera_xyzw: [0, 0, 0, 1] }), null);
+const quiet = {
+  capacity: 1024,
+  queued: 0,
+  peak: 3,
+  shed_motion: '0',
+  coalesced_orientation: '0',
+  shed_invalid: '0',
+  refused: '0',
+  oversized: '0',
+  backlog_us: '0',
+  depth_superseded: '0',
+  depth_pending: false,
+};
+assert.equal(ingestSummary(undefined), 'no drops · no map update yet');
+assert.equal(ingestSummary(quiet, { ageMs: 200 }), 'Queue 0/1024 (peak 3) · no drops · map fresh');
+assert.equal(
+  ingestSummary(
+    {
+      ...quiet,
+      queued: 1024,
+      peak: 1024,
+      shed_motion: '18446744073709551615',
+      coalesced_orientation: '2',
+      shed_invalid: '1',
+      refused: '4',
+      oversized: '5',
+      backlog_us: '2500000',
+      depth_superseded: '6',
+      depth_pending: true,
+    },
+    { transit: 7, dropped: 3, depthStalled: 2, ageMs: 4400 },
+  ),
+  'Queue 1024/1024 (peak 1024) · 18446744073709551615 motion shed, 2 orientations coalesced, ' +
+    '1 invalid shed, 4 refused (queue full), 5 oversized, 6 depth frames superseded, ' +
+    '3 dropped (map worker stalled), 2 depth frames superseded (map worker stalled) · ' +
+    'behind 2.5 s (phone clock) · depth frame waiting · 7 in transit · last map update 4 s ago',
+);
 const fixture = readFileSync(
   new URL('../../fixtures/live-sensors-v1/valid.jsonl', import.meta.url),
   'utf8',
@@ -134,12 +171,86 @@ try {
   await desktop.waitForFunction(() =>
     document.querySelector('#map-status').textContent.includes('No camera bearing'),
   );
+  // Overload: hold the next map worker's WASM download so it stalls, flood
+  // the channel, then release it. The viewer bounds what is in transit and
+  // counts the rest; the Rust inbox sheds motion, never fixes, and every
+  // fix that reached it becomes a pose.
+  await desktop.selectOption('#map-mode', 'local');
+  await desktop.waitForFunction(() =>
+    document.querySelector('#map-status').textContent.includes('Waiting for sensors'),
+  );
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await desktop.context().route('**/verimap_core_bg.wasm', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await desktop.selectOption('#map-mode', 'gps');
+  const flood = 5000;
+  await phone.evaluate((count) => {
+    for (let i = 0; i < count; i++) {
+      const seq = String(1000 + i);
+      const t_us = String(9_000_000 + i * 1000);
+      const message =
+        i % 100 === 0
+          ? {
+              v: 1,
+              kind: 'gps',
+              seq,
+              t_us,
+              fix_unix_ms: '1765800010000',
+              lat_deg: 38.75 + i * 1e-7,
+              lon_deg: -98.35,
+              alt_ellipsoid_m: 0,
+              h_acc_m: 4,
+              v_acc_m: null,
+              heading_deg: null,
+              speed_mps: null,
+            }
+          : {
+              v: 1,
+              kind: 'motion',
+              seq,
+              t_us,
+              accel_mps2: null,
+              accel_incl_gravity_mps2: null,
+              gyro_rps: null,
+              interval_ms: 1,
+            };
+      globalThis.sensor.send(JSON.stringify(message));
+    }
+  }, flood);
+  // The remembered hello is the first message in transit.
+  const dropped = flood - (TRANSIT_LIMIT - 1);
+  const ingest = desktop.locator('#map-ingest');
+  await desktop.waitForFunction(
+    (text) => document.querySelector('#map-ingest').textContent.includes(text),
+    dropped + ' dropped (map worker stalled)',
+  );
+  assert.match(await ingest.textContent(), new RegExp(TRANSIT_LIMIT + ' in transit'));
+  await desktop.waitForTimeout(300);
+  release();
+  // Fixes at i = 0, 100, ..., 4000 were in transit; all 41 must be drawn.
+  await desktop.waitForFunction(() =>
+    /41 fixes|unavailable|stopped/.test(document.querySelector('#map-status').textContent),
+  );
+  assert.match(await status.textContent(), /41 fixes/);
+  await desktop.waitForFunction(() =>
+    /Queue 0\/1024/.test(document.querySelector('#map-ingest').textContent),
+  );
+  const summary = await ingest.textContent();
+  console.log(summary);
+  const shed = Number(/(\d+) motion shed/.exec(summary)?.[1]);
+  assert.ok(shed > 0 && shed <= TRANSIT_LIMIT - 1024, summary);
+  assert.match(summary, /peak 1024/);
+  assert.doesNotMatch(summary, /refused|in transit/);
+  await desktop.context().unroute('**/verimap_core_bg.wasm');
   await desktop.click('#stop');
   assert.equal(await desktop.locator('#map canvas').count(), 0);
   assert.deepEqual(failures, []);
   assert.equal(await desktop.locator('#map-mode').isDisabled(), true);
   console.log(
-    'Live map: indoor default, optional GPS reference, GPS mode switch, quality gate, pose trail, bearing expiry and cleanup passed.',
+    'Live map: indoor default, optional GPS reference, GPS mode switch, quality gate, pose trail, bearing expiry, bounded overload with visible drops and cleanup passed.',
   );
 } finally {
   await browser.close();

@@ -195,6 +195,30 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('#map-status').textContent.includes('could not fit the floor'),
   );
+  // A burst of six frames in one task: two go to the worker, and the viewer
+  // keeps only the newest of the other four, counting the three it replaced.
+  // The core's slot keeps the latest frame and counts what it replaces, and
+  // the newest frame is fitted.
+  await page.evaluate(
+    ({ values, W, H, F, t }) => {
+      for (let i = 0; i < 6; i++)
+        globalThis.map.depth(
+          { grid: { width: W, height: H, values: Float32Array.from(values) } },
+          { width: W, height: H, camera: { fx: F, fy: F }, time: { phoneReceiveUs: t } },
+        );
+    },
+    { values, W, H, F, t: T0 + 150_000 + 80_000 },
+  );
+  await page.waitForFunction(() => {
+    const line = document.querySelector('#map-ingest').textContent;
+    const status = document.querySelector('#map-status').textContent;
+    return (
+      line.includes('3 depth frames superseded (map worker stalled)') &&
+      !line.includes('depth frame waiting') &&
+      /Depth: \d+ cells mapped/.test(status)
+    );
+  });
+  console.log(await page.locator('#map-ingest').textContent());
   assert.deepEqual(failures, []);
   console.log('Live depth map: grid pooling, frame packaging, floor fit, chunk rendering passed.');
 } finally {
