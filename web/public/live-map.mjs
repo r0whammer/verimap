@@ -342,5 +342,7 @@ export function attachLiveMap(channel) {
     }
     refresh();
   }, 100);
+  // Messages waiting for the worker, so a replay can pace itself.
+  disconnect.pending = () => batch.length;
   return disconnect;
 }
