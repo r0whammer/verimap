@@ -262,7 +262,10 @@ test('an interrupted update does not activate and the cached bundle keeps workin
   );
   expect(server.requests).toContain('/assets/update-b.js');
   await expect(page.getByTestId('update-ready')).toHaveCount(0);
-  expect(await bundleCaches(page)).toEqual([before]);
+  // The failed worker deletes its partial cache before its install rejects,
+  // yet CI has seen the page still list it right after the worker turned
+  // redundant (#93; cause not pinned down). It must still disappear.
+  await expect.poll(() => bundleCaches(page), { timeout: 10_000 }).toEqual([before]);
   expect(
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.waiting),
   ).toBeNull();
