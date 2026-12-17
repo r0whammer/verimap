@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-15.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-17.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -449,7 +449,17 @@ Phone-path tracking: #63. Simulated LiDAR
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
-- `just bench` records rendering and playback metrics.
+- `just bench` runs the §11 reference load (1,000 renderer entities, 50
+  entity updates/s, 5 dirty chunks/s) in headless Chromium for ten minutes
+  and writes JSON with FPS, p50/p95/max accepted-to-rendered latency, queue
+  peaks, page heap (CDP) and WASM capacity samples, and target verdicts.
+  `just bench-smoke` runs it for 15 s. The 2026-12-17 run on WSL2 with
+  SwiftShader on a shared, loaded host ([results](benchmarks/README.md))
+  met the load and showed no heap growth, but reached 0.97 FPS and 5,890 ms
+  p95, far from the 30 FPS and 200 ms targets. It cannot qualify GPU
+  hardware. Not run: a reference laptop with a GPU, and any physical phone.
+  The [phone procedure](benchmarks/phone.md) attaches the same script to a
+  phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
   events. Browser replicas, sensor input and durable checkpoints remain planned.
