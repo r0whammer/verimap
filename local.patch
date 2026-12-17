@@ -1,0 +1,2235 @@
+diff --git a/crates/verimap-protocol/src/lib.rs b/crates/verimap-protocol/src/lib.rs
+index 66c109c..2928385 100644
+--- a/crates/verimap-protocol/src/lib.rs
++++ b/crates/verimap-protocol/src/lib.rs
+@@ -11,6 +11,7 @@
+ 
+ pub mod bridge;
+ pub mod live;
++pub mod recording;
+ pub mod scene;
+ pub mod site;
+ mod u64s;
+diff --git a/crates/verimap-protocol/src/recording.rs b/crates/verimap-protocol/src/recording.rs
+new file mode 100644
+index 0000000..e140904
+--- /dev/null
++++ b/crates/verimap-protocol/src/recording.rs
+@@ -0,0 +1,583 @@
++//! Recorded live phone walks: the `verimap-live-recording` file format,
++//! version 1. See docs/live-recording.md.
++//!
++//! The desktop viewer captures every text message of the `verimap-sensors`
++//! data channel verbatim, with its desktop receive time, so a walk can be
++//! replayed through the same validation path ([`crate::live`]) as live
++//! data. This module only checks the file's framing; each recorded `data`
++//! string is still an untrusted contract message, parsed later by the live
++//! session.
++//!
++//! The file is UTF-8 JSON lines separated by `\n` (a `\r` before it is
++//! tolerated). Line 1 is the header; every later line is one message:
++//!
++//! ```text
++//! {"format":"verimap-live-recording","version":1,"created_unix_ms":"…","user_agent":"…","messages":2,"skipped":0,"stopped_at_cap":false}
++//! {"rx_ms":0,"data":"{\"v\":1,\"kind\":\"hello\",…}"}
++//! {"rx_ms":16.4,"data":"…"}
++//! ```
++//!
++//! Every limit is checked before the value it bounds is allocated.
++
++use std::io::Read;
++
++use serde::Deserialize;
++use serde_json::Value;
++
++use crate::U64String;
++
++/// The header's `format` value.
++pub const RECORDING_FORMAT: &str = "verimap-live-recording";
++/// The only supported header `version`.
++pub const RECORDING_VERSION: u64 = 1;
++/// Largest accepted file, bytes. The browser recorder stops at 48 MiB.
++pub const RECORDING_MAX_BYTES: usize = 64 * 1024 * 1024;
++const MAX_BYTES_U64: u64 = 64 * 1024 * 1024;
++/// Longest accepted line, bytes, excluding the newline. A recorded message
++/// of [`RECORDING_MAX_DATA_BYTES`] fits even if every byte is escaped.
++pub const RECORDING_MAX_LINE_BYTES: usize = 64 * 1024;
++/// Most recorded messages in one file.
++pub const RECORDING_MAX_MESSAGES: usize = 200_000;
++/// Longest recorded message, UTF-8 bytes. The browser skips (and counts)
++/// longer ones; contract messages are at most 2048 bytes anyway.
++pub const RECORDING_MAX_DATA_BYTES: usize = 8192;
++/// Longest header `user_agent`, characters.
++pub const RECORDING_MAX_UA_CHARS: usize = 512;
++/// Largest `rx_ms` (about 115 days).
++pub const RECORDING_MAX_RX_MS: f64 = 1e10;
++
++/// Why a recording was refused.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum RecordingErrorCode {
++    /// The file could not be read.
++    Unreadable,
++    /// More than [`RECORDING_MAX_BYTES`].
++    TooLarge,
++    /// No header line.
++    Empty,
++    /// A line over [`RECORDING_MAX_LINE_BYTES`].
++    LineTooLong,
++    /// A line that is not UTF-8.
++    NotUtf8,
++    /// Not the expected JSON shape (including an empty line, an unknown
++    /// field, a missing field or a wrong type).
++    Malformed,
++    /// Header `format` is not [`RECORDING_FORMAT`].
++    UnsupportedFormat,
++    /// Header `version` is not [`RECORDING_VERSION`].
++    UnsupportedVersion,
++    /// Header `user_agent` too long or containing control characters.
++    InvalidText,
++    /// More than [`RECORDING_MAX_MESSAGES`] messages, declared or present.
++    TooManyMessages,
++    /// The number of message lines differs from the header's `messages`
++    /// (for example, a truncated file).
++    CountMismatch,
++    /// `rx_ms` negative or above [`RECORDING_MAX_RX_MS`].
++    InvalidRxMs,
++    /// `rx_ms` smaller than the previous message's.
++    RxDecreasing,
++    /// `data` over [`RECORDING_MAX_DATA_BYTES`].
++    DataTooLarge,
++}
++
++impl RecordingErrorCode {
++    /// Stable snake_case name.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Unreadable => "unreadable",
++            Self::TooLarge => "too_large",
++            Self::Empty => "empty",
++            Self::LineTooLong => "line_too_long",
++            Self::NotUtf8 => "not_utf8",
++            Self::Malformed => "malformed",
++            Self::UnsupportedFormat => "unsupported_format",
++            Self::UnsupportedVersion => "unsupported_version",
++            Self::InvalidText => "invalid_text",
++            Self::TooManyMessages => "too_many_messages",
++            Self::CountMismatch => "count_mismatch",
++            Self::InvalidRxMs => "invalid_rx_ms",
++            Self::RxDecreasing => "rx_decreasing",
++            Self::DataTooLarge => "data_too_large",
++        }
++    }
++}
++
++/// A refused recording: the reason and the 1-based line (0 for the whole
++/// file).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct RecordingError {
++    /// 1-based line number; 0 when the problem is the whole file.
++    pub line: usize,
++    /// Why.
++    pub code: RecordingErrorCode,
++}
++
++impl std::fmt::Display for RecordingError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        if self.line == 0 {
++            write!(f, "recording: {}", self.code.as_str())
++        } else {
++            write!(f, "recording line {}: {}", self.line, self.code.as_str())
++        }
++    }
++}
++
++impl std::error::Error for RecordingError {}
++
++/// The recording's first line.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct RecordingHeader {
++    /// Desktop wall-clock time when the file was written, Unix ms. Only
++    /// informational; never compared with phone clocks.
++    pub created_unix_ms: u64,
++    /// The recording browser's user agent, if given.
++    pub user_agent: Option<String>,
++    /// Message lines that follow.
++    pub messages: usize,
++    /// Data-channel messages the recorder did not keep (not text, or over
++    /// [`RECORDING_MAX_DATA_BYTES`]). They are counted, never hidden.
++    pub skipped: u64,
++    /// Whether recording stopped at the browser's size or message cap.
++    pub stopped_at_cap: bool,
++}
++
++/// One data-channel message as received.
++#[derive(Debug, Clone, PartialEq)]
++pub struct RecordedMessage {
++    /// Desktop `performance.now()` at receipt, ms from the recording start.
++    pub rx_ms: f64,
++    /// The raw message text, verbatim.
++    pub data: String,
++}
++
++/// A parsed recording.
++#[derive(Debug, Clone, PartialEq)]
++pub struct LiveRecording {
++    /// Line 1.
++    pub header: RecordingHeader,
++    /// Lines 2 onward, in file order.
++    pub messages: Vec<RecordedMessage>,
++}
++
++impl LiveRecording {
++    /// The raw message strings in order, ready for a live session.
++    pub fn data(&self) -> Vec<&str> {
++        self.messages.iter().map(|m| m.data.as_str()).collect()
++    }
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct HeaderWire {
++    #[allow(dead_code)]
++    format: String,
++    #[allow(dead_code)]
++    version: u64,
++    created_unix_ms: U64String,
++    user_agent: Option<String>,
++    messages: u64,
++    skipped: u64,
++    stopped_at_cap: bool,
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct MessageWire {
++    rx_ms: f64,
++    data: String,
++}
++
++/// Reads at most [`RECORDING_MAX_BYTES`] from `reader`; a longer input is
++/// [`RecordingErrorCode::TooLarge`] without reading past one extra byte.
++pub fn read_recording_bytes<R: Read>(reader: R) -> Result<Vec<u8>, RecordingError> {
++    let whole = |code| RecordingError { line: 0, code };
++    let mut bytes = Vec::new();
++    reader
++        .take(MAX_BYTES_U64 + 1)
++        .read_to_end(&mut bytes)
++        .map_err(|_| whole(RecordingErrorCode::Unreadable))?;
++    if bytes.len() > RECORDING_MAX_BYTES {
++        return Err(whole(RecordingErrorCode::TooLarge));
++    }
++    Ok(bytes)
++}
++
++/// Parses a whole recording. The first failure is returned; nothing is
++/// partially accepted.
++pub fn parse_recording(bytes: &[u8]) -> Result<LiveRecording, RecordingError> {
++    if bytes.len() > RECORDING_MAX_BYTES {
++        return Err(RecordingError {
++            line: 0,
++            code: RecordingErrorCode::TooLarge,
++        });
++    }
++    // One trailing newline ends the last line; it does not start a new one.
++    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
++    if body.is_empty() {
++        return Err(RecordingError {
++            line: 0,
++            code: RecordingErrorCode::Empty,
++        });
++    }
++    let mut header = None;
++    let mut messages = Vec::new();
++    let mut previous_rx = 0.0;
++    for (raw, line) in body.split(|&b| b == b'\n').zip(1usize..) {
++        let fail = |code| RecordingError { line, code };
++        if raw.len() > RECORDING_MAX_LINE_BYTES {
++            return Err(fail(RecordingErrorCode::LineTooLong));
++        }
++        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
++        let text = std::str::from_utf8(raw).map_err(|_| fail(RecordingErrorCode::NotUtf8))?;
++        let Some(expected) = header.as_ref().map(|h: &RecordingHeader| h.messages) else {
++            let parsed = parse_header(text).map_err(fail)?;
++            messages.reserve_exact(parsed.messages);
++            header = Some(parsed);
++            continue;
++        };
++        if messages.len() >= expected {
++            return Err(fail(RecordingErrorCode::CountMismatch));
++        }
++        let message = parse_message(text).map_err(fail)?;
++        if message.rx_ms < previous_rx {
++            return Err(fail(RecordingErrorCode::RxDecreasing));
++        }
++        previous_rx = message.rx_ms;
++        messages.push(message);
++    }
++    // `body` is non-empty, so the loop saw at least the header line.
++    let header = header.ok_or(RecordingError {
++        line: 0,
++        code: RecordingErrorCode::Empty,
++    })?;
++    if messages.len() != header.messages {
++        return Err(RecordingError {
++            line: 0,
++            code: RecordingErrorCode::CountMismatch,
++        });
++    }
++    Ok(LiveRecording { header, messages })
++}
++
++fn parse_header(text: &str) -> Result<RecordingHeader, RecordingErrorCode> {
++    // Check format and version before the field set, so a newer file is
++    // reported as unsupported rather than malformed.
++    let value: Value = serde_json::from_str(text).map_err(|_| RecordingErrorCode::Malformed)?;
++    if value.get("format").and_then(Value::as_str) != Some(RECORDING_FORMAT) {
++        return Err(RecordingErrorCode::UnsupportedFormat);
++    }
++    if value.get("version").and_then(Value::as_u64) != Some(RECORDING_VERSION) {
++        return Err(RecordingErrorCode::UnsupportedVersion);
++    }
++    let wire: HeaderWire =
++        serde_json::from_value(value).map_err(|_| RecordingErrorCode::Malformed)?;
++    if let Some(ua) = &wire.user_agent
++        && (ua.chars().count() > RECORDING_MAX_UA_CHARS || ua.chars().any(char::is_control))
++    {
++        return Err(RecordingErrorCode::InvalidText);
++    }
++    let messages = usize::try_from(wire.messages)
++        .ok()
++        .filter(|&n| n <= RECORDING_MAX_MESSAGES)
++        .ok_or(RecordingErrorCode::TooManyMessages)?;
++    Ok(RecordingHeader {
++        created_unix_ms: wire.created_unix_ms.0,
++        user_agent: wire.user_agent,
++        messages,
++        skipped: wire.skipped,
++        stopped_at_cap: wire.stopped_at_cap,
++    })
++}
++
++fn parse_message(text: &str) -> Result<RecordedMessage, RecordingErrorCode> {
++    let wire: MessageWire =
++        serde_json::from_str(text).map_err(|_| RecordingErrorCode::Malformed)?;
++    if !(0.0..=RECORDING_MAX_RX_MS).contains(&wire.rx_ms) {
++        return Err(RecordingErrorCode::InvalidRxMs);
++    }
++    if wire.data.len() > RECORDING_MAX_DATA_BYTES {
++        return Err(RecordingErrorCode::DataTooLarge);
++    }
++    Ok(RecordedMessage {
++        rx_ms: wire.rx_ms,
++        data: wire.data,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use proptest::prelude::*;
++    use serde_json::json;
++
++    fn header(messages: u64) -> Value {
++        json!({"format":RECORDING_FORMAT,"version":1,"created_unix_ms":"1765800000000",
++            "user_agent":"Mozilla/5.0 test","messages":messages,"skipped":0,"stopped_at_cap":false})
++    }
++
++    fn file(header: &Value, lines: &[Value]) -> String {
++        let mut text = header.to_string();
++        for line in lines {
++            text.push('\n');
++            text.push_str(&line.to_string());
++        }
++        text.push('\n');
++        text
++    }
++
++    fn msg(rx: f64, data: &str) -> Value {
++        json!({"rx_ms":rx,"data":data})
++    }
++
++    fn err(text: &str) -> RecordingError {
++        parse_recording(text.as_bytes()).unwrap_err()
++    }
++
++    fn at(line: usize, code: RecordingErrorCode) -> RecordingError {
++        RecordingError { line, code }
++    }
++
++    #[test]
++    fn parses_header_and_messages_verbatim() {
++        let raw = r#"{"v":1,"kind":"hello","t_us":"5"}"#;
++        let text = file(&header(2), &[msg(0.0, raw), msg(16.5, "not json")]);
++        let rec = parse_recording(text.as_bytes()).unwrap();
++        assert_eq!(rec.header.created_unix_ms, 1_765_800_000_000);
++        assert_eq!(rec.header.user_agent.as_deref(), Some("Mozilla/5.0 test"));
++        assert_eq!(rec.header.messages, 2);
++        assert_eq!(rec.header.skipped, 0);
++        assert!(!rec.header.stopped_at_cap);
++        assert_eq!(rec.data(), vec![raw, "not json"]);
++        assert_eq!(rec.messages[1].rx_ms, 16.5);
++    }
++
++    #[test]
++    fn tolerates_crlf_and_a_missing_final_newline() {
++        let text = file(&header(1), &[msg(1.0, "a")]).replace('\n', "\r\n");
++        assert_eq!(parse_recording(text.as_bytes()).unwrap().messages.len(), 1);
++        let text = file(&header(1), &[msg(1.0, "a")]);
++        let trimmed = text.trim_end();
++        assert_eq!(parse_recording(trimmed.as_bytes()).unwrap().data(), ["a"]);
++    }
++
++    #[test]
++    fn accepts_an_empty_recording_and_null_user_agent() {
++        let mut h = header(0);
++        h["user_agent"] = Value::Null;
++        h["stopped_at_cap"] = json!(true);
++        h["skipped"] = json!(3);
++        let rec = parse_recording(file(&h, &[]).as_bytes()).unwrap();
++        assert!(rec.messages.is_empty());
++        assert_eq!(rec.header.user_agent, None);
++        assert_eq!(rec.header.skipped, 3);
++        assert!(rec.header.stopped_at_cap);
++    }
++
++    #[test]
++    fn refuses_empty_input() {
++        assert_eq!(err(""), at(0, RecordingErrorCode::Empty));
++        assert_eq!(err("\n"), at(0, RecordingErrorCode::Empty));
++    }
++
++    #[test]
++    fn refuses_oversize_input_before_parsing() {
++        let big = vec![b' '; RECORDING_MAX_BYTES + 1];
++        assert_eq!(
++            parse_recording(&big).unwrap_err(),
++            at(0, RecordingErrorCode::TooLarge)
++        );
++        let read = read_recording_bytes(std::io::repeat(b'x')).unwrap_err();
++        assert_eq!(read, at(0, RecordingErrorCode::TooLarge));
++        let ok = read_recording_bytes(&b"abc"[..]).unwrap();
++        assert_eq!(ok, b"abc");
++    }
++
++    #[test]
++    fn reports_unreadable_input() {
++        struct Broken;
++        impl Read for Broken {
++            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
++                Err(std::io::Error::other("disk"))
++            }
++        }
++        assert_eq!(
++            read_recording_bytes(Broken).unwrap_err(),
++            at(0, RecordingErrorCode::Unreadable)
++        );
++    }
++
++    #[test]
++    fn refuses_long_lines_and_invalid_utf8() {
++        let long = format!(
++            "{}\n{}\n",
++            header(1),
++            "x".repeat(RECORDING_MAX_LINE_BYTES + 1)
++        );
++        assert_eq!(err(&long), at(2, RecordingErrorCode::LineTooLong));
++        let mut bytes = header(1).to_string().into_bytes();
++        bytes.extend_from_slice(b"\n\xff\xfe\n");
++        assert_eq!(
++            parse_recording(&bytes).unwrap_err(),
++            at(2, RecordingErrorCode::NotUtf8)
++        );
++    }
++
++    #[test]
++    fn checks_the_header() {
++        assert_eq!(err("nope\n"), at(1, RecordingErrorCode::Malformed));
++        let mut h = header(0);
++        h["format"] = json!("other");
++        assert_eq!(
++            err(&file(&h, &[])),
++            at(1, RecordingErrorCode::UnsupportedFormat)
++        );
++        let mut h = header(0);
++        h["version"] = json!(2);
++        h["new_field"] = json!(true);
++        assert_eq!(
++            err(&file(&h, &[])),
++            at(1, RecordingErrorCode::UnsupportedVersion)
++        );
++        let mut h = header(0);
++        h["extra"] = json!(1);
++        assert_eq!(err(&file(&h, &[])), at(1, RecordingErrorCode::Malformed));
++        let mut h = header(0);
++        h["created_unix_ms"] = json!(1_765_800_000_000_u64);
++        assert_eq!(err(&file(&h, &[])), at(1, RecordingErrorCode::Malformed));
++        for ua in ["a\u{7}b".to_owned(), "u".repeat(RECORDING_MAX_UA_CHARS + 1)] {
++            let mut h = header(0);
++            h["user_agent"] = json!(ua);
++            assert_eq!(err(&file(&h, &[])), at(1, RecordingErrorCode::InvalidText));
++        }
++        let mut h = header(0);
++        h["user_agent"] = json!("é".repeat(RECORDING_MAX_UA_CHARS));
++        assert!(parse_recording(file(&h, &[]).as_bytes()).is_ok());
++        let too_many = u64::try_from(RECORDING_MAX_MESSAGES).unwrap() + 1;
++        assert_eq!(
++            err(&file(&header(too_many), &[])),
++            at(1, RecordingErrorCode::TooManyMessages)
++        );
++        assert_eq!(
++            err(&file(&header(u64::MAX), &[])),
++            at(1, RecordingErrorCode::TooManyMessages)
++        );
++    }
++
++    #[test]
++    fn checks_the_message_count() {
++        let short = file(&header(2), &[msg(0.0, "a")]);
++        assert_eq!(err(&short), at(0, RecordingErrorCode::CountMismatch));
++        let long = file(&header(1), &[msg(0.0, "a"), msg(1.0, "b")]);
++        assert_eq!(err(&long), at(3, RecordingErrorCode::CountMismatch));
++    }
++
++    #[test]
++    fn checks_each_message() {
++        let cases = [
++            (
++                json!({"rx_ms":1,"data":"a","x":1}),
++                RecordingErrorCode::Malformed,
++            ),
++            (
++                json!({"rx_ms":"1","data":"a"}),
++                RecordingErrorCode::Malformed,
++            ),
++            (json!({"rx_ms":1,"data":7}), RecordingErrorCode::Malformed),
++            (json!({"data":"a"}), RecordingErrorCode::Malformed),
++            (msg(-0.5, "a"), RecordingErrorCode::InvalidRxMs),
++            (
++                msg(RECORDING_MAX_RX_MS * 2.0, "a"),
++                RecordingErrorCode::InvalidRxMs,
++            ),
++            (
++                msg(1.0, &"d".repeat(RECORDING_MAX_DATA_BYTES + 1)),
++                RecordingErrorCode::DataTooLarge,
++            ),
++        ];
++        for (line, code) in cases {
++            assert_eq!(err(&file(&header(1), &[line])), at(2, code));
++        }
++        let overflow = format!("{}\n{{\"rx_ms\":1e400,\"data\":\"a\"}}\n", header(1));
++        assert_eq!(err(&overflow), at(2, RecordingErrorCode::Malformed));
++        let blank = format!("{}\n\n{}\n", header(1), msg(0.0, "a"));
++        assert_eq!(err(&blank), at(2, RecordingErrorCode::Malformed));
++        let max = msg(RECORDING_MAX_RX_MS, &"d".repeat(RECORDING_MAX_DATA_BYTES));
++        assert!(parse_recording(file(&header(1), &[max]).as_bytes()).is_ok());
++    }
++
++    #[test]
++    fn requires_non_decreasing_receive_times() {
++        let same = file(&header(2), &[msg(5.0, "a"), msg(5.0, "b")]);
++        assert!(parse_recording(same.as_bytes()).is_ok());
++        let back = file(&header(2), &[msg(5.0, "a"), msg(4.9, "b")]);
++        assert_eq!(err(&back), at(3, RecordingErrorCode::RxDecreasing));
++    }
++
++    #[test]
++    fn worst_case_escaped_data_fits_in_a_line() {
++        let data = "\u{1}".repeat(RECORDING_MAX_DATA_BYTES);
++        let line = msg(1.0, &data).to_string();
++        assert!(line.len() <= RECORDING_MAX_LINE_BYTES);
++        assert!(parse_recording(file(&header(1), &[msg(1.0, &data)]).as_bytes()).is_ok());
++    }
++
++    #[test]
++    fn errors_display_their_line() {
++        assert_eq!(
++            at(0, RecordingErrorCode::TooLarge).to_string(),
++            "recording: too_large"
++        );
++        assert_eq!(
++            at(4, RecordingErrorCode::RxDecreasing).to_string(),
++            "recording line 4: rx_decreasing"
++        );
++        let names = [
++            RecordingErrorCode::Unreadable,
++            RecordingErrorCode::TooLarge,
++            RecordingErrorCode::Empty,
++            RecordingErrorCode::LineTooLong,
++            RecordingErrorCode::NotUtf8,
++            RecordingErrorCode::Malformed,
++            RecordingErrorCode::UnsupportedFormat,
++            RecordingErrorCode::UnsupportedVersion,
++            RecordingErrorCode::InvalidText,
++            RecordingErrorCode::TooManyMessages,
++            RecordingErrorCode::CountMismatch,
++            RecordingErrorCode::InvalidRxMs,
++            RecordingErrorCode::RxDecreasing,
++            RecordingErrorCode::DataTooLarge,
++        ]
++        .map(RecordingErrorCode::as_str);
++        let unique: std::collections::BTreeSet<_> = names.iter().collect();
++        assert_eq!(unique.len(), names.len());
++    }
++
++    proptest! {
++        #![proptest_config(ProptestConfig::with_cases(256))]
++
++        #[test]
++        fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
++            let _ = parse_recording(&bytes);
++        }
++
++        #[test]
++        fn written_recordings_round_trip(
++            data in proptest::collection::vec(".{0,64}", 0..20),
++            steps in proptest::collection::vec(0.0f64..1000.0, 20),
++        ) {
++            let mut rx = 0.0;
++            let lines: Vec<Value> = data
++                .iter()
++                .zip(&steps)
++                .map(|(d, step)| {
++                    rx += step;
++                    msg(rx, d)
++                })
++                .collect();
++            let n = u64::try_from(lines.len()).unwrap();
++            let rec = parse_recording(file(&header(n), &lines).as_bytes()).unwrap();
++            prop_assert_eq!(rec.data(), data.iter().map(String::as_str).collect::<Vec<_>>());
++        }
++    }
++}
+diff --git a/crates/verimap-sim/examples/live_recording.rs b/crates/verimap-sim/examples/live_recording.rs
+new file mode 100644
+index 0000000..f2d3ba5
+--- /dev/null
++++ b/crates/verimap-sim/examples/live_recording.rs
+@@ -0,0 +1,76 @@
++//! Replay a recorded live phone walk natively (docs/live-recording.md):
++//!
++//! ```text
++//! cargo run -q -p verimap-sim --example live_recording -- WALK.jsonl [--local]
++//! ```
++//!
++//! Parses the recording with bounded reads, feeds its raw messages through
++//! `LiveSession` twice, and prints a JSON summary. Exits 1 on a refused
++//! file and 2 if the two replays differ.
++
++use std::fs::File;
++use std::process::ExitCode;
++
++use serde_json::json;
++use verimap_protocol::recording::{parse_recording, read_recording_bytes};
++use verimap_sim::live::AnchorPolicy;
++use verimap_sim::recording::replay_recording_twice;
++
++fn main() -> ExitCode {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    let local = args.iter().any(|a| a == "--local");
++    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
++    let (Some(path), 1, true) = (
++        paths.first(),
++        paths.len(),
++        args.iter().all(|a| !a.starts_with("--") || a == "--local"),
++    ) else {
++        eprintln!("usage: live_recording RECORDING.jsonl [--local]");
++        return ExitCode::from(1);
++    };
++    let fail = |message: String| {
++        eprintln!("{}", json!({ "error": message }));
++        ExitCode::from(1)
++    };
++    let file = match File::open(path) {
++        Ok(file) => file,
++        Err(error) => return fail(format!("{path}: {error}")),
++    };
++    let recording = match read_recording_bytes(file).and_then(|b| parse_recording(&b)) {
++        Ok(recording) => recording,
++        Err(error) => return fail(error.to_string()),
++    };
++    let policy = if local {
++        AnchorPolicy::local()
++    } else {
++        AnchorPolicy::default()
++    };
++    let checked = match replay_recording_twice(&recording.data(), policy) {
++        Ok(checked) => checked,
++        Err(error) => return fail(format!("live session: {error:?}")),
++    };
++    let header = &recording.header;
++    println!(
++        "{:#}",
++        json!({
++            "recording": {
++                "created_unix_ms": header.created_unix_ms.to_string(),
++                "user_agent": header.user_agent,
++                "messages": header.messages,
++                "skipped": header.skipped,
++                "stopped_at_cap": header.stopped_at_cap,
++                "duration_ms": recording.messages.last().map_or(0.0, |m| m.rx_ms)
++                    - recording.messages.first().map_or(0.0, |m| m.rx_ms),
++            },
++            "policy": if local { "local" } else { "first_fix" },
++            "deterministic": checked.deterministic,
++            "summary": checked.summary,
++        })
++    );
++    if checked.deterministic {
++        ExitCode::SUCCESS
++    } else {
++        eprintln!("{}", json!({ "error": "the two replays differ" }));
++        ExitCode::from(2)
++    }
++}
+diff --git a/crates/verimap-sim/src/lib.rs b/crates/verimap-sim/src/lib.rs
+index 5b8b8b8..4a3aa9c 100644
+--- a/crates/verimap-sim/src/lib.rs
++++ b/crates/verimap-sim/src/lib.rs
+@@ -26,7 +26,7 @@ pub use sensor::{DETECTOR_SOURCE_ID, SCENE_CLOCK_DOMAIN};
+ pub use session::{
+     ARCHIVE_OBJECT_LIMIT, Advanced, ArchiveError, IngestStats, LocalSession, QueueStats, Unresolved,
+ };
+-pub use session::{live, phone};
++pub use session::{live, phone, recording};
+ use verimap_domain::{
+     DomainError, GeodeticAnchor, ObservationEnvelope, SceneBounds, SensorAdapter, SiteFrame, SiteId,
+ };
+diff --git a/crates/verimap-sim/src/session.rs b/crates/verimap-sim/src/session.rs
+index 445f43b..0d68e64 100644
+--- a/crates/verimap-sim/src/session.rs
++++ b/crates/verimap-sim/src/session.rs
+@@ -7,6 +7,7 @@ mod depth;
+ pub mod live;
+ pub mod phone;
+ mod queues;
++pub mod recording;
+ 
+ pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
+ pub use queues::QueueStats;
+diff --git a/crates/verimap-sim/src/session/recording.rs b/crates/verimap-sim/src/session/recording.rs
+new file mode 100644
+index 0000000..3fd8798
+--- /dev/null
++++ b/crates/verimap-sim/src/session/recording.rs
+@@ -0,0 +1,264 @@
++//! Native replay of a recorded live phone walk (docs/live-recording.md).
++//!
++//! The recorded raw messages go, in file order and in batches of at most
++//! [`MAX_BATCH`], through the public [`LiveSession`] API, exactly as the
++//! desktop worker feeds a live channel. Splitting a stream into batches
++//! does not change the resulting state (docs/live-ingest.md), so native
++//! replay and the browser's paced replay reach the same final state.
++
++use std::collections::BTreeMap;
++use std::fmt::Write as _;
++
++use serde::Serialize;
++use sha2::{Digest, Sha256};
++use verimap_domain::DomainError;
++use verimap_protocol::live::{
++    LiveAnchorDto, LiveIngestEventDto, LivePoseDto, LiveRejectCode, LiveStatusDto,
++};
++
++use super::live::{AnchorPolicy, LiveSession, MAX_BATCH};
++
++/// What one replay produced.
++#[derive(Debug, Clone, PartialEq, Serialize)]
++pub struct ReplaySummary {
++    /// Recorded messages fed to the session.
++    pub messages: u64,
++    /// Batches submitted.
++    pub batches: u64,
++    /// Messages the session processed (all, unless it stopped).
++    pub processed: u64,
++    /// New valid messages, late ones included.
++    pub accepted: u64,
++    /// Exact repeats.
++    pub duplicates: u64,
++    /// Accepted but late samples.
++    pub late: u64,
++    /// Refused messages.
++    pub rejected: u64,
++    /// Refused messages by reject code.
++    pub reject_codes: BTreeMap<&'static str, u64>,
++    /// Poses admitted to the scene.
++    pub poses: u64,
++    /// Valid fixes whose pose the scene refused.
++    pub pose_rejects: u64,
++    /// Committed scene events.
++    pub events: u64,
++    /// Why processing stopped, if it did.
++    pub stopped: Option<LiveRejectCode>,
++    /// The scene anchor, once chosen.
++    pub anchor: Option<LiveAnchorDto>,
++    /// Local mode: the recorded GPS georeference, if any.
++    pub georeference: Option<LiveAnchorDto>,
++    /// The first admitted pose.
++    pub first_pose: Option<LivePoseDto>,
++    /// The last admitted pose.
++    pub last_pose: Option<LivePoseDto>,
++    /// Final session status (includes the canonical state hash).
++    pub status: LiveStatusDto,
++    /// SHA-256 of every batch answer in order, as a determinism witness.
++    /// It covers the in-memory answers, not a stable wire encoding, so
++    /// compare it only between runs of the same build.
++    pub outcomes_sha256: String,
++}
++
++/// Feeds `messages` in order through a new [`LiveSession`] with `policy`.
++pub fn replay_recording<S: AsRef<str>>(
++    messages: &[S],
++    policy: AnchorPolicy,
++) -> Result<ReplaySummary, DomainError> {
++    let mut session = LiveSession::new(policy)?;
++    let mut hasher = HashWriter(Sha256::new());
++    let mut summary = ReplaySummary {
++        messages: count(messages.len()),
++        batches: 0,
++        processed: 0,
++        accepted: 0,
++        duplicates: 0,
++        late: 0,
++        rejected: 0,
++        reject_codes: BTreeMap::new(),
++        poses: 0,
++        pose_rejects: 0,
++        events: 0,
++        stopped: None,
++        anchor: None,
++        georeference: None,
++        first_pose: None,
++        last_pose: None,
++        status: session.status(),
++        outcomes_sha256: String::new(),
++    };
++    for chunk in messages.chunks(MAX_BATCH) {
++        let event = session.push_batch(chunk);
++        summary.batches += 1;
++        // Debug formatting of an in-memory value cannot fail.
++        let _ = writeln!(hasher, "{event:?}");
++        // Chunks never exceed MAX_BATCH, so every answer is a batch.
++        if let LiveIngestEventDto::Batch(batch) = event {
++            summary.processed += u64::from(batch.processed);
++            summary.accepted += u64::from(batch.accepted);
++            summary.duplicates += u64::from(batch.duplicates);
++            summary.late += u64::from(batch.late);
++            summary.rejected += u64::from(batch.rejected);
++            summary.events += u64::from(batch.events);
++            for reject in &batch.rejects {
++                *summary
++                    .reject_codes
++                    .entry(reject.code.as_str())
++                    .or_default() += 1;
++            }
++            summary.pose_rejects += count(batch.pose_rejects.len());
++            summary.poses += count(batch.poses.len());
++            if summary.first_pose.is_none() {
++                summary.first_pose = batch.poses.first().cloned();
++            }
++            summary.last_pose = batch.poses.last().cloned().or(summary.last_pose);
++            summary.stopped = summary.stopped.or(batch.stopped);
++        }
++    }
++    summary.status = session.status();
++    summary.anchor = summary.status.anchor.clone();
++    summary.georeference = summary.status.georeference.clone();
++    summary.outcomes_sha256 = hasher
++        .0
++        .finalize()
++        .iter()
++        .map(|b| format!("{b:02x}"))
++        .collect();
++    Ok(summary)
++}
++
++/// The summary of one replay and whether a second, independent replay of
++/// the same messages produced an identical summary.
++#[derive(Debug, Clone, PartialEq, Serialize)]
++pub struct CheckedReplay {
++    /// Both runs produced the same summary, outcome hash included.
++    pub deterministic: bool,
++    /// The first run's summary.
++    pub summary: ReplaySummary,
++}
++
++/// Replays twice with fresh sessions and compares the results.
++pub fn replay_recording_twice<S: AsRef<str>>(
++    messages: &[S],
++    policy: AnchorPolicy,
++) -> Result<CheckedReplay, DomainError> {
++    let summary = replay_recording(messages, policy)?;
++    let again = replay_recording(messages, policy)?;
++    Ok(CheckedReplay {
++        deterministic: summary == again,
++        summary,
++    })
++}
++
++fn count(n: usize) -> u64 {
++    u64::try_from(n).unwrap_or(u64::MAX)
++}
++
++struct HashWriter(Sha256);
++
++impl std::fmt::Write for HashWriter {
++    fn write_str(&mut self, s: &str) -> std::fmt::Result {
++        self.0.update(s.as_bytes());
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use verimap_protocol::live::{LiveAnchorOriginDto, LivePhaseDto};
++    use verimap_protocol::recording::parse_recording;
++
++    const VALID: &str = include_str!("../../../../fixtures/live-sensors-v1/valid.jsonl");
++    const INVALID: &str = include_str!("../../../../fixtures/live-sensors-v1/invalid.jsonl");
++    const WALK: &str = include_str!("../../../../fixtures/live-recording-v1/walk.jsonl");
++
++    fn direct(text: &str, policy: AnchorPolicy) -> LiveStatusDto {
++        let lines: Vec<&str> = text.lines().collect();
++        let mut session = LiveSession::new(policy).unwrap();
++        session.push_batch(&lines);
++        session.status()
++    }
++
++    #[test]
++    fn fixture_recording_replays_like_the_sensor_fixture() {
++        let recording = parse_recording(WALK.as_bytes()).unwrap();
++        let valid: Vec<&str> = VALID.lines().collect();
++        assert_eq!(recording.data(), valid);
++        for policy in [AnchorPolicy::default(), AnchorPolicy::local()] {
++            let checked = replay_recording_twice(&recording.data(), policy).unwrap();
++            assert!(checked.deterministic);
++            let s = &checked.summary;
++            assert_eq!(s.status, direct(VALID, policy));
++            assert_eq!(s.messages, u64::try_from(valid.len()).unwrap());
++            assert_eq!(s.batches, 1);
++            assert_eq!(s.processed, s.messages);
++            assert_eq!(s.accepted + s.duplicates + s.rejected, s.processed);
++            assert_eq!(s.stopped, None);
++            assert_eq!(s.outcomes_sha256.len(), 64);
++            assert_eq!(s.anchor, s.status.anchor);
++        }
++        let first_fix = replay_recording(&recording.data(), AnchorPolicy::default()).unwrap();
++        let anchor = first_fix.anchor.unwrap();
++        assert_eq!(anchor.origin, LiveAnchorOriginDto::FirstFix);
++        assert_eq!(first_fix.poses, 3);
++        assert_eq!(first_fix.pose_rejects, 1);
++        assert!(first_fix.georeference.is_none());
++        assert_ne!(first_fix.first_pose, first_fix.last_pose);
++        let local = replay_recording(&recording.data(), AnchorPolicy::local()).unwrap();
++        assert_eq!(
++            local.anchor.unwrap().origin,
++            LiveAnchorOriginDto::LocalNominal
++        );
++        assert_eq!(
++            local.georeference.unwrap().origin,
++            LiveAnchorOriginDto::FirstFix
++        );
++        assert_eq!(local.poses, 1);
++        assert_eq!(local.first_pose, local.last_pose);
++        assert_ne!(local.outcomes_sha256, first_fix.outcomes_sha256);
++    }
++
++    #[test]
++    fn batching_follows_the_session_limit() {
++        // The stream repeated over 600 messages: after the first copy every
++        // message is an exact duplicate, spread over three batches, so
++        // the scene state equals one copy's.
++        let lines: Vec<&str> = VALID.lines().cycle().take(600).collect();
++        let s = replay_recording(&lines, AnchorPolicy::default()).unwrap();
++        assert_eq!(s.batches, 3);
++        assert_eq!(s.processed, 600);
++        assert_eq!(s.duplicates, 600 - s.accepted - s.rejected);
++        assert_eq!(
++            s.status.state_hash,
++            direct(VALID, AnchorPolicy::default()).state_hash
++        );
++    }
++
++    #[test]
++    fn counts_reject_codes() {
++        let lines: Vec<&str> = INVALID.lines().collect();
++        let s = replay_recording(&lines, AnchorPolicy::default()).unwrap();
++        assert_eq!(s.reject_codes.values().sum::<u64>(), s.rejected);
++        assert!(s.reject_codes.contains_key("no_hello"));
++        assert!(s.reject_codes.contains_key("too_large"));
++        assert_eq!(s.poses, 0);
++        assert!(s.first_pose.is_none() && s.last_pose.is_none());
++    }
++
++    #[test]
++    fn empty_recording_reports_the_initial_status() {
++        let s = replay_recording::<&str>(&[], AnchorPolicy::default()).unwrap();
++        assert_eq!(s.batches, 0);
++        assert_eq!(s.status.phase, LivePhaseDto::AwaitingHello);
++        assert_eq!(s.anchor, None);
++    }
++
++    #[test]
++    fn refuses_an_invalid_policy() {
++        let bad = AnchorPolicy::FirstFix { max_h_acc_m: -1.0 };
++        assert!(replay_recording(&["x"], bad).is_err());
++        assert!(replay_recording_twice(&["x"], bad).is_err());
++    }
++}
+diff --git a/docs/live-ingest.md b/docs/live-ingest.md
+index a16e366..ccc9c9e 100644
+--- a/docs/live-ingest.md
++++ b/docs/live-ingest.md
+@@ -237,6 +237,9 @@ To check on loopback, run the server with address `127.0.0.1` and port
+ messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
+ heading and teardown.
+ 
++To capture a walk once and replay it without a phone, see
++[live-recording.md](live-recording.md).
++
+ ## Contract questions
+ 
+ - Re-hello: a reconnect or page reload cannot continue a session, because
+diff --git a/docs/live-recording.md b/docs/live-recording.md
+new file mode 100644
+index 0000000..7a4ca50
+--- /dev/null
++++ b/docs/live-recording.md
+@@ -0,0 +1,132 @@
++# Recording and replaying live phone walks
++
++Capture a real walk once on the desktop viewer, then replay it many times
++without a phone, in the browser or natively in Rust. Part of issues #30
++and #31; the live sensor contract is in [live-ingest.md](live-ingest.md).
++
++> **Privacy.** A recording contains the phone's GPS positions (when GPS
++> is on), orientation and motion, with timestamps and the browser's user
++> agent. Treat it as personal location data. Keep recordings private,
++> out of the repository and off GitHub. Only the synthetic fixture in
++> `fixtures/live-recording-v1/` is committed.
++
++## Recording on the desktop
++
++`live.html` has a **Sensor recording** panel. **Record sensors** is off
++by default. While it is on, every text message on the phone's
++`verimap-sensors` data channel is kept verbatim, in memory, with the
++desktop's `performance.now()` receive time in ms since recording started
++(never decreasing). Nothing leaves the browser unless you press
++**Download recording**, which saves a `.jsonl` file. Video is not
++recorded.
++
++Limits (`web/public/live-record.mjs`):
++
++| Limit | Value | What happens |
++| --- | --- | --- |
++| File size | 48 MiB | Recording stops, the panel says so, and the header records `stopped_at_cap: true` |
++| Messages | 200,000 | Same |
++| One message | 8192 UTF-8 bytes | Not kept; counted in `skipped` and shown in the panel |
++| Non-text message | — | Not kept; counted in `skipped` |
++
++Contract messages are at most 2048 bytes, so the per-message limit only
++drops messages the live parser would refuse as `too_large` anyway; they
++are counted, never hidden. Recording stops when the phone session ends.
++Starting a new recording asks before discarding one that was not
++downloaded. Reloading the page loses an undownloaded recording.
++
++## File format, version 1
++
++UTF-8 JSON lines separated by `\n` (`\r\n` is accepted). Line 1 is the
++header; every later line is one message:
++
++```text
++{"format":"verimap-live-recording","version":1,"created_unix_ms":"1765800000000","user_agent":"…","messages":2,"skipped":0,"stopped_at_cap":false}
++{"rx_ms":0.25,"data":"{\"v\":1,\"kind\":\"hello\",…}"}
++{"rx_ms":40.25,"data":"{\"v\":1,\"kind\":\"orientation\",…}"}
++```
++
++| Field | Rule |
++| --- | --- |
++| `format`, `version` | Exactly `verimap-live-recording` and `1`; checked first (`unsupported_format`, `unsupported_version`) |
++| `created_unix_ms` | Canonical decimal `u64` string; desktop wall clock, informational only and never compared with phone clocks |
++| `user_agent` | String of at most 512 characters with no control characters (`invalid_text`), or null |
++| `messages` | Number of message lines; at most 200,000 (`too_many_messages`); a different number of lines is `count_mismatch` (e.g. a truncated file) |
++| `skipped`, `stopped_at_cap` | What the recorder did not keep, and whether it hit its limit |
++| `rx_ms` | Number in [0, 1e10] (`invalid_rx_ms`), not smaller than the previous line's (`rx_decreasing`) |
++| `data` | The raw message text, at most 8192 bytes (`data_too_large`) |
++
++Unknown or missing fields, wrong types and empty lines are `malformed`.
++Readers refuse files over 64 MiB (`too_large`) and lines over 64 KiB
++(`line_too_long`) before parsing them. The `data` strings are *not*
++validated here: replay feeds them to the live session, which validates
++each one exactly as it validates a live channel.
++
++The Rust parser (`verimap_protocol::recording`) is the reference; the
++browser parser in `live-record.mjs` applies the same rules and codes.
++
++## Native replay
++
++```sh
++cargo run -q -p verimap-sim --example live_recording -- walk.jsonl          # first-fix anchor (outdoor)
++cargo run -q -p verimap-sim --example live_recording -- walk.jsonl --local  # local frame (indoor)
++```
++
++The example reads the file with a 64 MiB bound, parses it, and feeds
++the `data` strings in order to a new `verimap_sim::live::LiveSession` in
++batches of 256 (`verimap_sim::recording::replay_recording`). It does this
++twice with fresh sessions and prints a JSON summary: the header, the
++policy, `deterministic`, and the counts (processed, accepted, duplicates,
++late, rejected by code), poses and pose rejects, committed events, the
++anchor and local-mode georeference, first and last pose, the final status
++with its canonical state hash, and `outcomes_sha256`, a hash of every
++batch answer. It exits 1 for a refused file and 2 if the two replays
++differ. `outcomes_sha256` hashes in-memory answers, so compare it only
++between runs of the same build; compare `status.state_hash` across builds.
++
++The browser batches by time (every 100 ms), the native replay by count.
++Splitting a stream into batches does not change the session state
++(live-ingest.md), so both reach the same final state hash for the same
++recording and frame mode. Display-only status (stale fix, orientation age)
++in the browser uses desktop time and is not part of that state.
++
++## Browser replay
++
++**Replay recording** on `live.html` takes a `.jsonl` file, checks its size
++before reading and its framing before playing, and shows a refusal with
++the line and code on failure. A valid file ends any pairing, then feeds a
++fresh live map session and the sensor panel through a stand-in data channel,
++at the recorded pace or 2×, 4× or 8×. The map frame selector works as for a
++live phone. At most 40 messages go out per 50 ms so the map's 256-message
++buffer cannot overflow; if that limits the pace the status says how far
++behind it is. **Stop replay** or **Pair again** closes the replay. A replay
++is never recorded.
++
++## Checks
++
++- `cargo test -p verimap-protocol --lib recording`: header, limits,
++  each error code, CRLF, worst-case escaping, arbitrary bytes, round trip.
++- `cargo test -p verimap-sim --lib recording`: the fixture replays to the
++  same status as pushing `fixtures/live-sensors-v1/valid.jsonl` directly,
++  in both anchor policies; batching, reject counts, determinism.
++- `node web/scripts/test-live-record-unit.mjs`: recorder caps and skips,
++  monotone receive times, parser rules matching Rust, the committed
++  fixture, paced playback with a fake clock.
++- `just live-recording` (part of `just test`) runs the example on the
++  fixture in both policies, then the web unit test.
++- `node web/scripts/test-live-replay.mjs` (needs `just build` and a
++  loopback live server, see below) loads the fixture through the file
++  input in headless Chromium and checks the map shows the replayed poses.
++
++Run the loopback server for the browser check with a throwaway
++certificate (never the LAN address):
++
++```sh
++node scripts/live-server.mjs 127.0.0.1 4431 /tmp/verimap-cert &
++LIVE_URL=https://127.0.0.1:4431 node web/scripts/test-live-replay.mjs
++```
++
++Not yet verified: recording a real phone walk end to end on a physical
++device. Not done: video recording.
++
++Regenerate the fixture with `node web/scripts/make-live-recording-fixture.mjs`.
+diff --git a/docs/status.md b/docs/status.md
+index a974213..e7f2888 100644
+--- a/docs/status.md
++++ b/docs/status.md
+@@ -403,6 +403,18 @@ Phone-path tracking: #63. Simulated LiDAR
+   `test-live-map.mjs` covers the indoor default, the reference and a
+   mid-stream switch to GPS. Positions are assumed, not measured: walking
+   indoors needs visual odometry, which is not implemented.
++- [Live walk recording and replay](live-recording.md) (part of #30, #31):
++  `live.html` can record the raw sensor channel (off by default; in memory,
++  stops visibly at 48 MiB or 200,000 messages) and download it as a
++  versioned `.jsonl`, and can replay such a file into a fresh map session
++  without a phone at 1–8× pace. `verimap_protocol::recording` parses the
++  format with bounded reads and typed errors; the
++  `verimap-sim` `live_recording` example replays it natively through
++  `LiveSession` twice and prints a JSON summary with a determinism check.
++  Tested with a synthetic fixture (Rust unit tests, `just live-recording`,
++  `web/scripts/test-live-replay.mjs` in headless Chromium). Not yet done
++  with a real phone walk; no video recording. Recordings contain location:
++  keep them off GitHub.
+ - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
+   `/live.html` samples decoded frames at a capped rate and size, attaches
+   timestamps from the desktop's frame callbacks, drops frames while the
+diff --git a/fixtures/live-recording-v1/README.md b/fixtures/live-recording-v1/README.md
+new file mode 100644
+index 0000000..93698a0
+--- /dev/null
++++ b/fixtures/live-recording-v1/README.md
+@@ -0,0 +1,14 @@
++# Live recording fixture (format v1)
++
++`walk.jsonl` is a synthetic `verimap-live-recording` file
++([docs/live-recording.md](../../docs/live-recording.md)). Its message
++lines carry the lines of `../live-sensors-v1/valid.jsonl` verbatim, with
++made-up desktop receive times 40 ms apart (lines 5 and 6 share one). It
++contains no real location: the coordinates are the fictional Synthetic
++Site Alpha. Real recordings contain location data and must not be
++committed.
++
++Regenerate with `node web/scripts/make-live-recording-fixture.mjs`; the
++web unit test checks the generator reproduces this file exactly, and
++`cargo test -p verimap-sim --lib recording` checks it replays to the same
++state as the sensor fixture.
+diff --git a/fixtures/live-recording-v1/walk.jsonl b/fixtures/live-recording-v1/walk.jsonl
+new file mode 100644
+index 0000000..409b78c
+--- /dev/null
++++ b/fixtures/live-recording-v1/walk.jsonl
+@@ -0,0 +1,20 @@
++{"format":"verimap-live-recording","version":1,"created_unix_ms":"1765800000000","user_agent":"VeriMap synthetic fixture","messages":19,"skipped":0,"stopped_at_cap":false}
++{"rx_ms":0.25,"data":"{\"v\":1,\"kind\":\"hello\",\"source\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"clock\":\"phone-perf\",\"wall_unix_ms\":\"1765800000000\",\"t_us\":\"5000000\",\"ua\":\"Mozilla/5.0 (Linux; Android 16; Pixel 7) fixture\"}"}
++{"rx_ms":40.25,"data":"{\"v\":1,\"kind\":\"orientation\",\"seq\":\"0\",\"t_us\":\"5100000\",\"absolute\":true,\"quat_xyzw\":[0,0,0.7071067811865476,0.7071067811865476]}"}
++{"rx_ms":80.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"1\",\"t_us\":\"5200000\",\"fix_unix_ms\":\"1765800000200\",\"lat_deg\":38.75,\"lon_deg\":-98.35,\"alt_ellipsoid_m\":0.0,\"h_acc_m\":45.0,\"v_acc_m\":null,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":120.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"2\",\"t_us\":\"6200000\",\"fix_unix_ms\":\"1765800001200\",\"lat_deg\":38.75,\"lon_deg\":-98.35,\"alt_ellipsoid_m\":null,\"h_acc_m\":8.0,\"v_acc_m\":null,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":160.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"3\",\"t_us\":\"7200000\",\"fix_unix_ms\":\"1765800002200\",\"lat_deg\":38.75,\"lon_deg\":-98.35,\"alt_ellipsoid_m\":0.0,\"h_acc_m\":6.0,\"v_acc_m\":4.0,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":160.25,"data":"{\"v\":1,\"kind\":\"motion\",\"seq\":\"4\",\"t_us\":\"7210000\",\"accel_mps2\":[0.02,-0.05,0.01],\"accel_incl_gravity_mps2\":[0.1,9.79,0.4],\"gyro_rps\":[0.003,-0.001,0.0],\"interval_ms\":16.7}"}
++{"rx_ms":240.25,"data":"{\"v\":1,\"kind\":\"motion\",\"seq\":\"5\",\"t_us\":\"7226700\",\"accel_mps2\":[0.02,-0.05,0.01],\"accel_incl_gravity_mps2\":[0.1,9.79,0.4],\"gyro_rps\":[0.003,-0.001,0.0],\"interval_ms\":16.7}"}
++{"rx_ms":280.25,"data":"{\"v\":1,\"kind\":\"orientation\",\"seq\":\"6\",\"t_us\":\"8150000\",\"absolute\":true,\"quat_xyzw\":[0,0,0,1]}"}
++{"rx_ms":320.25,"data":"{\"v\":1,\"kind\":\"motion\",\"seq\":\"7\",\"t_us\":\"7243400\",\"accel_mps2\":[0.02,-0.05,0.01],\"accel_incl_gravity_mps2\":[0.1,9.79,0.4],\"gyro_rps\":[0.003,-0.001,0.0],\"interval_ms\":16.7}"}
++{"rx_ms":360.25,"data":"{\"v\":1,\"kind\":\"motion\",\"seq\":\"8\",\"t_us\":\"7220000\",\"accel_mps2\":[0.02,-0.05,0.01],\"accel_incl_gravity_mps2\":[0.1,9.79,0.4],\"gyro_rps\":[0.003,-0.001,0.0],\"interval_ms\":16.7}"}
++{"rx_ms":400.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"9\",\"t_us\":\"8200000\",\"fix_unix_ms\":\"1765800003200\",\"lat_deg\":38.7505,\"lon_deg\":-98.3485,\"alt_ellipsoid_m\":30.0,\"h_acc_m\":4.0,\"v_acc_m\":6.0,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":440.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"9\",\"t_us\":\"8200000\",\"fix_unix_ms\":\"1765800003200\",\"lat_deg\":38.7505,\"lon_deg\":-98.3485,\"alt_ellipsoid_m\":30.0,\"h_acc_m\":4.0,\"v_acc_m\":6.0,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":480.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"10\",\"t_us\":\"8000000\",\"fix_unix_ms\":\"1765800003000\",\"lat_deg\":38.7495,\"lon_deg\":-98.3505,\"alt_ellipsoid_m\":1.0,\"h_acc_m\":4.0,\"v_acc_m\":null,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":520.25,"data":"{\"v\":1,\"kind\":\"orientation\",\"seq\":\"11\",\"t_us\":\"8100000\",\"absolute\":false,\"quat_xyzw\":[0,0,0,1]}"}
++{"rx_ms":560.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"12\",\"t_us\":\"9200000\",\"fix_unix_ms\":\"1765800004200\",\"lat_deg\":38.749,\"lon_deg\":-98.351,\"alt_ellipsoid_m\":-12.5,\"h_acc_m\":5.0,\"v_acc_m\":null,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":600.25,"data":"{\"v\":1,\"kind\":\"orientation\",\"seq\":\"13\",\"t_us\":\"9300000\",\"absolute\":false,\"quat_xyzw\":[0.7071067811865476,0,0,0.7071067811865476]}"}
++{"rx_ms":640.25,"data":"{\"v\":1,\"kind\":\"gps\",\"seq\":\"14\",\"t_us\":\"10200000\",\"fix_unix_ms\":\"1765800005200\",\"lat_deg\":38.76,\"lon_deg\":-98.35,\"alt_ellipsoid_m\":0.0,\"h_acc_m\":4.0,\"v_acc_m\":null,\"heading_deg\":null,\"speed_mps\":null}"}
++{"rx_ms":680.25,"data":"{\"v\":1,\"kind\":\"screen\",\"seq\":\"15\",\"t_us\":\"10300000\",\"angle_deg\":90}"}
++{"rx_ms":720.25,"data":"{\"v\":1,\"kind\":\"orientation\",\"seq\":\"16\",\"t_us\":\"10400000\",\"absolute\":true,\"quat_xyzw\":[0,0,0,1]}"}
+diff --git a/justfile b/justfile
+index 5ad253b..4327423 100644
+--- a/justfile
++++ b/justfile
+@@ -47,7 +47,7 @@ mutations:
+     python3 scripts/mutations.py
+ 
+ # Deterministic Rust and web unit/integration tests
+-test: web-install chunk-replay live-replay
++test: web-install chunk-replay live-replay live-recording
+     just rust-test
+     cd web && pnpm run test
+ 
+@@ -210,3 +210,11 @@ live-replay:
+     node -e 'console.log(require(process.argv[1]).live_outcomes())' "$tmp/live_replay.js" > "$tmp/wasm"
+     diff -u "$tmp/native" "$tmp/wasm"
+     python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a!=b)' "$tmp/native" fixtures/live-sensors-v1/expected.json
++
++# Replay the synthetic live recording natively with both anchor policies
++# (each replays twice and fails unless the results match), then run the
++# browser recorder's format tests (docs/live-recording.md).
++live-recording:
++    cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl > /dev/null
++    cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl --local > /dev/null
++    node web/scripts/test-live-record-unit.mjs
+diff --git a/scripts/live-server.mjs b/scripts/live-server.mjs
+index f797d07..35fb1b9 100644
+--- a/scripts/live-server.mjs
++++ b/scripts/live-server.mjs
+@@ -35,6 +35,7 @@ const files = new Set([
+   "live-depth-worker.mjs",
+   "live-depth-client.mjs",
+   "live-intrinsics.mjs",
++  "live-record.mjs",
+ ]);
+ // Experimental live-depth assets (ADR 0004), downloaded and hash-checked by
+ // scripts/fetch-live-depth.sh into the gitignored .cache/live-depth/.
+diff --git a/web/public/live-record.mjs b/web/public/live-record.mjs
+new file mode 100644
+index 0000000..7eb2c72
+--- /dev/null
++++ b/web/public/live-record.mjs
+@@ -0,0 +1,471 @@
++/* global document, performance, Blob, URL, navigator, EventTarget, Event, MessageEvent, TextEncoder, setTimeout, clearTimeout, confirm */
++// Record the raw `verimap-sensors` data channel and replay it without a
++// phone (docs/live-recording.md). The file format matches the Rust parser
++// in crates/verimap-protocol/src/recording.rs; message contents are not
++// interpreted here: replay feeds them to the same Rust validation path.
++
++export const RECORDING_FORMAT = 'verimap-live-recording';
++export const RECORDING_VERSION = 1;
++/** Largest file accepted for replay (same as the Rust parser). */
++export const MAX_FILE_BYTES = 64 * 1024 * 1024;
++/** The recorder stops at this size, header reserve included. */
++export const MAX_RECORD_BYTES = 48 * 1024 * 1024;
++export const MAX_MESSAGES = 200_000;
++export const MAX_LINE_BYTES = 64 * 1024;
++export const MAX_DATA_BYTES = 8192;
++export const MAX_UA_CHARS = 512;
++export const MAX_RX_MS = 1e10;
++const HEADER_RESERVE = 1024;
++const HEADER_KEYS = [
++  'format',
++  'version',
++  'created_unix_ms',
++  'user_agent',
++  'messages',
++  'skipped',
++  'stopped_at_cap',
++].sort();
++const U64_MAX = 18446744073709551615n;
++
++const encoder = new TextEncoder();
++const utf8 = (text) => encoder.encode(text).length;
++
++export class RecordingError extends Error {
++  constructor(line, code) {
++    super(line ? `line ${line}: ${code}` : code);
++    this.line = line;
++    this.code = code;
++  }
++}
++
++function cleanAgent(agent) {
++  if (typeof agent !== 'string') return null;
++  return Array.from(agent.replace(/\p{Cc}/gu, ''))
++    .slice(0, MAX_UA_CHARS)
++    .join('');
++}
++
++/** The header line (without newline). */
++export function headerLine({ messages, createdUnixMs, userAgent, skipped, stoppedAtCap }) {
++  return JSON.stringify({
++    format: RECORDING_FORMAT,
++    version: RECORDING_VERSION,
++    created_unix_ms: String(Math.max(0, Math.trunc(createdUnixMs))),
++    user_agent: cleanAgent(userAgent),
++    messages,
++    skipped,
++    stopped_at_cap: stoppedAtCap,
++  });
++}
++
++/** One message line (without newline). */
++export const messageLine = (rxMs, data) => JSON.stringify({ rx_ms: rxMs, data });
++
++/** A whole recording as text, from `{ rx_ms, data }` messages. */
++export function serializeRecording(messages, meta) {
++  const lines = messages.map((m) => messageLine(m.rx_ms, m.data) + '\n');
++  return headerLine({ ...meta, messages: messages.length }) + '\n' + lines.join('');
++}
++
++/**
++ * Bounded in-memory recorder. record() keeps a text message verbatim with
++ * its receive time (ms since start(), never decreasing). Non-text and
++ * messages over MAX_DATA_BYTES are counted in `skipped`. At the byte or
++ * message cap recording stops and `stoppedAtCap` is set: nothing is dropped
++ * silently.
++ */
++export function createRecorder({
++  maxBytes = MAX_RECORD_BYTES,
++  maxMessages = MAX_MESSAGES,
++  now = () => performance.now(),
++} = {}) {
++  let lines = [];
++  let bytes = HEADER_RESERVE;
++  let origin = 0;
++  let lastRx = 0;
++  let recording = false;
++  let skipped = 0;
++  let stoppedAtCap = false;
++  let saved = true;
++  return {
++    start() {
++      lines = [];
++      bytes = HEADER_RESERVE;
++      origin = now();
++      lastRx = 0;
++      recording = true;
++      skipped = 0;
++      stoppedAtCap = false;
++      saved = false;
++    },
++    stop() {
++      recording = false;
++    },
++    record(data) {
++      if (!recording) return false;
++      if (typeof data !== 'string' || data.length > MAX_DATA_BYTES || utf8(data) > MAX_DATA_BYTES) {
++        skipped += 1;
++        return false;
++      }
++      const rx = Math.max(lastRx, Math.round((now() - origin) * 1000) / 1000);
++      const line = messageLine(rx, data) + '\n';
++      const size = utf8(line);
++      if (lines.length >= maxMessages || bytes + size > maxBytes) {
++        recording = false;
++        stoppedAtCap = true;
++        return false;
++      }
++      lines.push(line);
++      bytes += size;
++      lastRx = rx;
++      return true;
++    },
++    markSaved() {
++      saved = true;
++    },
++    state() {
++      return {
++        recording,
++        messages: lines.length,
++        bytes: lines.length ? bytes - HEADER_RESERVE : 0,
++        maxBytes,
++        skipped,
++        stoppedAtCap,
++        saved,
++      };
++    },
++    /** File parts for a Blob: the header line, then every message line. */
++    parts({ createdUnixMs, userAgent }) {
++      const head = headerLine({
++        messages: lines.length,
++        createdUnixMs,
++        userAgent,
++        skipped,
++        stoppedAtCap,
++      });
++      return [head + '\n', ...lines];
++    },
++  };
++}
++
++const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
++const sameKeys = (value, keys) => {
++  const own = Object.keys(value).sort();
++  return own.length === keys.length && own.every((k, i) => k === keys[i]);
++};
++const count = (value) => Number.isInteger(value) && value >= 0;
++
++function parseJson(text, line) {
++  try {
++    return JSON.parse(text);
++  } catch {
++    throw new RecordingError(line, 'malformed');
++  }
++}
++
++function parseHeader(text) {
++  const value = parseJson(text, 1);
++  const fail = (code) => {
++    throw new RecordingError(1, code);
++  };
++  if (!plain(value) || value.format !== RECORDING_FORMAT) fail('unsupported_format');
++  if (value.version !== RECORDING_VERSION) fail('unsupported_version');
++  const ms = value.created_unix_ms;
++  if (
++    !sameKeys(value, HEADER_KEYS) ||
++    typeof ms !== 'string' ||
++    !/^(0|[1-9]\d{0,19})$/.test(ms) ||
++    BigInt(ms) > U64_MAX ||
++    !(value.user_agent === null || typeof value.user_agent === 'string') ||
++    !(Number.isInteger(value.messages) && value.messages >= 0) ||
++    !count(value.skipped) ||
++    typeof value.stopped_at_cap !== 'boolean'
++  )
++    fail('malformed');
++  const ua = value.user_agent;
++  if (ua !== null && (Array.from(ua).length > MAX_UA_CHARS || /\p{Cc}/u.test(ua)))
++    fail('invalid_text');
++  if (value.messages > MAX_MESSAGES) fail('too_many_messages');
++  return {
++    createdUnixMs: ms,
++    userAgent: ua,
++    messages: value.messages,
++    skipped: value.skipped,
++    stoppedAtCap: value.stopped_at_cap,
++  };
++}
++
++/**
++ * Parses recording text with the Rust parser's limits and rules. Throws a
++ * RecordingError with a line number (0: the whole file) and a code.
++ */
++export function parseRecording(text) {
++  if (typeof text !== 'string') throw new RecordingError(0, 'malformed');
++  if (text.length > MAX_FILE_BYTES || utf8(text) > MAX_FILE_BYTES)
++    throw new RecordingError(0, 'too_large');
++  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
++  if (!body) throw new RecordingError(0, 'empty');
++  const lines = body.split('\n');
++  let header;
++  const messages = [];
++  let previous = 0;
++  for (const [index, raw] of lines.entries()) {
++    const line = index + 1;
++    if (
++      raw.length > MAX_LINE_BYTES ||
++      (raw.length * 3 > MAX_LINE_BYTES && utf8(raw) > MAX_LINE_BYTES)
++    )
++      throw new RecordingError(line, 'line_too_long');
++    const textLine = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
++    if (!header) {
++      header = parseHeader(textLine);
++      continue;
++    }
++    if (messages.length >= header.messages) throw new RecordingError(line, 'count_mismatch');
++    const value = parseJson(textLine, line);
++    if (
++      !plain(value) ||
++      !sameKeys(value, ['data', 'rx_ms']) ||
++      typeof value.rx_ms !== 'number' ||
++      typeof value.data !== 'string'
++    )
++      throw new RecordingError(line, 'malformed');
++    if (!(value.rx_ms >= 0 && value.rx_ms <= MAX_RX_MS))
++      throw new RecordingError(line, 'invalid_rx_ms');
++    if (utf8(value.data) > MAX_DATA_BYTES) throw new RecordingError(line, 'data_too_large');
++    if (value.rx_ms < previous) throw new RecordingError(line, 'rx_decreasing');
++    previous = value.rx_ms;
++    messages.push({ rx_ms: value.rx_ms, data: value.data });
++  }
++  if (messages.length !== header.messages) throw new RecordingError(0, 'count_mismatch');
++  return { header, messages };
++}
++
++/**
++ * A stand-in for an open RTCDataChannel: consumers listen for 'message'
++ * and 'close' events. close() fires 'close' once.
++ */
++export function createReplayChannel() {
++  const channel = new EventTarget();
++  channel.label = 'verimap-sensors';
++  channel.readyState = 'open';
++  channel.send = (data) => channel.dispatchEvent(new MessageEvent('message', { data }));
++  channel.close = () => {
++    if (channel.readyState === 'closed') return;
++    channel.readyState = 'closed';
++    channel.dispatchEvent(new Event('close'));
++  };
++  return channel;
++}
++
++/**
++ * Dispatches recorded messages on `channel` at `speed` × the recorded pace.
++ * At most `maxPerTick` messages go out per tick, so the live map's
++ * 256-message buffer is never flooded; when that limits the pace,
++ * progress reports how far behind the recording it is.
++ */
++export function playRecording(
++  messages,
++  channel,
++  {
++    speed = 1,
++    tickMs = 50,
++    maxPerTick = 40,
++    now = () => performance.now(),
++    schedule = setTimeout,
++    cancel = clearTimeout,
++    onProgress = () => {},
++    onEnd = () => {},
++  } = {},
++) {
++  const first = messages[0]?.rx_ms ?? 0;
++  const duration = (messages.at(-1)?.rx_ms ?? 0) - first;
++  const start = now();
++  let next = 0;
++  let timer;
++  let stopped = false;
++  function tick() {
++    timer = undefined;
++    if (stopped) return;
++    const due = first + (now() - start) * speed;
++    for (let sent = 0; next < messages.length && messages[next].rx_ms <= due; sent += 1) {
++      if (sent === maxPerTick) break;
++      channel.send(messages[next].data);
++      next += 1;
++    }
++    const done = next >= messages.length;
++    onProgress({
++      sent: next,
++      total: messages.length,
++      positionMs: Math.min(due - first, duration),
++      durationMs: duration,
++      behindMs: done ? 0 : Math.max(0, (due - messages[next].rx_ms) / speed),
++    });
++    if (done) {
++      stopped = true;
++      onEnd();
++      return;
++    }
++    timer = schedule(tick, tickMs);
++  }
++  tick();
++  return {
++    stop() {
++      stopped = true;
++      if (timer !== undefined) cancel(timer);
++      timer = undefined;
++    },
++    get done() {
++      return stopped;
++    },
++  };
++}
++
++const megabytes = (bytes) => (bytes / (1024 * 1024)).toFixed(1) + ' MB';
++const seconds = (ms) => (ms / 1000).toFixed(1) + ' s';
++
++/**
++ * Wires the recording panel of live.html. attach(channel) records a live
++ * channel while "Record sensors" is on; detach() stops recording when the
++ * phone session ends. onReplay(channel) must attach the map (and sensor
++ * view) to a replay channel and return a cleanup function.
++ */
++export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) {
++  const get = (selector) => document.querySelector(selector);
++  const toggle = get('#record');
++  const download = get('#record-download');
++  const status = get('#record-status');
++  const file = get('#replay-file');
++  const speed = get('#replay-speed');
++  const stopReplayButton = get('#replay-stop');
++  const replayStatus = get('#replay-status');
++  let channel;
++  let replay;
++
++  function render(note) {
++    const s = recorder.state();
++    toggle.setAttribute('aria-pressed', String(s.recording));
++    toggle.textContent = s.recording ? 'Stop recording' : 'Record sensors';
++    download.disabled = s.messages === 0;
++    if (note) {
++      status.textContent = note;
++      return;
++    }
++    const size = `${s.messages} messages · ${megabytes(s.bytes)} of ${megabytes(s.maxBytes)}`;
++    const skipped = s.skipped ? ` · ${s.skipped} not recorded (not text or too large)` : '';
++    if (s.recording) status.textContent = `Recording: ${size}${skipped}`;
++    else if (s.stoppedAtCap)
++      status.textContent = `Stopped at the recording limit: ${size}${skipped}. Download it.`;
++    else if (s.messages)
++      status.textContent = `Recorded ${size}${skipped}${s.saved ? ' · downloaded' : ' · not downloaded'}`;
++    else status.textContent = 'Off. Nothing is recorded.';
++  }
++  const onMessage = (event) => {
++    if (recorder.record(event.data) || recorder.state().stoppedAtCap) render();
++  };
++  function attach(next) {
++    detach();
++    channel = next;
++    channel.addEventListener('message', onMessage);
++    render();
++  }
++  function detach() {
++    channel?.removeEventListener('message', onMessage);
++    channel = undefined;
++    if (recorder.state().recording) {
++      recorder.stop();
++      render();
++      status.textContent += ' · stopped: phone session ended';
++    }
++  }
++  toggle.onclick = () => {
++    const s = recorder.state();
++    if (s.recording) {
++      recorder.stop();
++      render();
++      return;
++    }
++    if (
++      s.messages &&
++      !s.saved &&
++      !confirm(`Discard the previous recording (${s.messages} messages, not downloaded)?`)
++    )
++      return;
++    recorder.start();
++    render(channel ? undefined : 'Recording: waiting for a phone to pair.');
++  };
++  download.onclick = () => {
++    const parts = recorder.parts({ createdUnixMs: Date.now(), userAgent: navigator.userAgent });
++    const url = URL.createObjectURL(new Blob(parts, { type: 'application/x-ndjson' }));
++    const link = document.createElement('a');
++    link.href = url;
++    link.download = `verimap-live-${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`;
++    link.click();
++    setTimeout(() => URL.revokeObjectURL(url), 10000);
++    recorder.markSaved();
++    render();
++  };
++
++  function stopReplay(message) {
++    if (!replay) return;
++    const { player, cleanup, channel: fake } = replay;
++    replay = undefined;
++    player.stop();
++    fake.close();
++    cleanup?.();
++    stopReplayButton.hidden = true;
++    if (message) replayStatus.textContent = message;
++  }
++  file.onchange = async () => {
++    const chosen = file.files?.[0];
++    file.value = '';
++    if (!chosen) return;
++    stopReplay();
++    if (chosen.size > MAX_FILE_BYTES) {
++      replayStatus.textContent = `Refused: ${megabytes(chosen.size)} is over the ${megabytes(MAX_FILE_BYTES)} limit.`;
++      return;
++    }
++    let parsed;
++    try {
++      parsed = parseRecording(await chosen.text());
++    } catch (error) {
++      replayStatus.textContent =
++        'Refused: not a valid recording (' + (error.message || 'unreadable') + ').';
++      return;
++    }
++    if (!parsed.messages.length) {
++      replayStatus.textContent = 'Refused: the recording has no messages.';
++      return;
++    }
++    const fake = createReplayChannel();
++    const cleanup = onReplay(fake);
++    const factor = Number(speed.value) || 1;
++    const name = chosen.name.slice(0, 80);
++    const { stoppedAtCap, skipped } = parsed.header;
++    const note =
++      stoppedAtCap || skipped
++        ? ' · the recorder ' +
++          [stoppedAtCap && 'stopped at its limit', skipped && `skipped ${skipped} messages`]
++            .filter(Boolean)
++            .join(' and ')
++        : '';
++    stopReplayButton.hidden = false;
++    replay = { cleanup, channel: fake };
++    replay.player = playRecording(parsed.messages, fake, {
++      speed: factor,
++      onProgress({ sent, total, positionMs, durationMs, behindMs }) {
++        replayStatus.textContent =
++          `Replaying ${name} at ${factor}×: ${sent}/${total} messages · ` +
++          `${seconds(positionMs)} of ${seconds(durationMs)}` +
++          (behindMs > 500 ? ` · ${seconds(behindMs)} behind (rate limited)` : '') +
++          note;
++      },
++      onEnd() {
++        replayStatus.textContent += ' · finished. The map keeps the final state.';
++      },
++    });
++  };
++  stopReplayButton.onclick = () => stopReplay('Replay stopped.');
++  render();
++  return { attach, detach, stopReplay };
++}
+diff --git a/web/public/live-viewer.mjs b/web/public/live-viewer.mjs
+index dfa0dae..3fb05a3 100644
+--- a/web/public/live-viewer.mjs
++++ b/web/public/live-viewer.mjs
+@@ -3,6 +3,7 @@ import { connectLive } from './live-peer.mjs';
+ import { createSensorView } from './live-sensors-view.mjs';
+ import { attachLiveMap } from './live-map.mjs';
+ import { attachLiveFrames } from './live-frames.mjs';
++import { attachRecordingPanel } from './live-record.mjs';
+ 
+ const get = (selector) => document.querySelector(selector);
+ const video = get('video');
+@@ -15,6 +16,18 @@ const play = get('#play');
+ const link = get('#url');
+ const copy = get('#copy');
+ const sensors = createSensorView(get('#sensors'));
++// Replay feeds a recorded walk to a fresh map session in place of a phone.
++const recording = attachRecordingPanel({
++  onReplay(channel) {
++    finish('Replaying a recording without a phone. Pair again for live data.');
++    sensors.attach(channel);
++    const detachMap = attachLiveMap(channel);
++    return () => {
++      detachMap();
++      sensors.detach();
++    };
++  },
++});
+ link.href = link.textContent = location.origin + '/camera.html';
+ copy.hidden = !navigator.clipboard;
+ copy.onclick = async () => {
+@@ -36,6 +49,7 @@ function finish(message) {
+   current = undefined;
+   session?.close?.();
+   session?.detachMap?.();
++  recording.detach();
+   sensors.detach();
+   video.srcObject = null;
+   video.hidden = play.hidden = stop.hidden = get('#instructions').hidden = true;
+@@ -47,6 +61,7 @@ function finish(message) {
+ }
+ 
+ async function pair() {
++  recording.stopReplay('Replay stopped for pairing.');
+   const session = {};
+   current = session;
+   retry.hidden = true;
+@@ -83,6 +98,7 @@ async function pair() {
+       },
+       onChannel(channel) {
+         if (current === session) {
++          recording.attach(channel);
+           sensors.attach(channel);
+           session.detachMap?.();
+           session.detachMap = attachLiveMap(channel);
+diff --git a/web/public/live.html b/web/public/live.html
+index 994019c..f7adb4b 100644
+--- a/web/public/live.html
++++ b/web/public/live.html
+@@ -218,6 +218,53 @@
+       details p {
+         font-size: 0.95rem;
+       }
++      #record-panel {
++        margin-top: 1rem;
++        padding: 1rem;
++        border: 1px solid #284351;
++        border-radius: 1rem;
++        background: #102533;
++      }
++      #record-panel .row {
++        display: flex;
++        flex-wrap: wrap;
++        align-items: center;
++        gap: 0.75rem;
++        margin: 0.65rem 0;
++      }
++      #record-panel label {
++        display: inline-flex;
++        align-items: center;
++        gap: 0.5rem;
++        min-height: 44px;
++      }
++      #record-panel select,
++      #record-panel input {
++        min-height: 44px;
++        background: #132a38;
++        border: 1px solid #35505e;
++        color: inherit;
++        padding: 0 0.5rem;
++        font: 600 0.95rem system-ui;
++        border-radius: 0.55rem;
++      }
++      #record[aria-pressed='true'] {
++        color: #08202a;
++        background: #f6c579;
++      }
++      button:disabled {
++        opacity: 0.5;
++        cursor: not-allowed;
++      }
++      #record-status,
++      #replay-status {
++        color: var(--muted);
++        font-variant-numeric: tabular-nums;
++        overflow-wrap: anywhere;
++      }
++      #record-panel p {
++        font-size: 0.9rem;
++      }
+     </style>
+     <script type="module" src="./live-viewer.mjs"></script>
+   </head>
+@@ -300,10 +347,39 @@
+       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+     </aside>
+     <aside id="sensors" hidden></aside>
++    <aside id="record-panel" aria-labelledby="record-title">
++      <strong id="record-title">Sensor recording</strong>
++      <div class="row">
++        <button id="record" aria-pressed="false">Record sensors</button>
++        <button id="record-download" disabled>Download recording</button>
++        <output id="record-status">Off. Nothing is recorded.</output>
++      </div>
++      <div class="row">
++        <label
++          >Replay recording
++          <input id="replay-file" type="file" accept=".jsonl,application/x-ndjson,text/plain"
++        /></label>
++        <label
++          >Speed
++          <select id="replay-speed">
++            <option value="1">1×</option>
++            <option value="2">2×</option>
++            <option value="4">4×</option>
++            <option value="8">8×</option>
++          </select></label
++        >
++        <button id="replay-stop" hidden>Stop replay</button>
++        <output id="replay-status"></output>
++      </div>
++      <p>
++        Records only the phone's sensor messages (no video), in memory, up to 48 MB or 200,000
++        messages. Recordings contain location and motion data: keep them private and off GitHub.
++      </p>
++    </aside>
+     <footer>
+       <output id="status">Starting pairing…</output>
+       <div id="frame-tap"></div>
+-      <span>Local video · No audio or recording</span>
++      <span>Local video · No audio · Sensors recorded only when asked</span>
+     </footer>
+   </body>
+ </html>
+diff --git a/web/scripts/make-live-recording-fixture.mjs b/web/scripts/make-live-recording-fixture.mjs
+new file mode 100644
+index 0000000..59edad3
+--- /dev/null
++++ b/web/scripts/make-live-recording-fixture.mjs
+@@ -0,0 +1,20 @@
++// Regenerates fixtures/live-recording-v1/walk.jsonl from the sensor fixture:
++// node web/scripts/make-live-recording-fixture.mjs
++import { readFileSync, writeFileSync } from 'node:fs';
++import { serializeRecording } from '../public/live-record.mjs';
++
++const root = new URL('../../fixtures/', import.meta.url);
++const lines = readFileSync(new URL('live-sensors-v1/valid.jsonl', root), 'utf8')
++  .split('\n')
++  .filter(Boolean);
++// Synthetic desktop receive times: 40 ms apart, with a burst of two.
++const messages = lines.map((data, i) => ({ rx_ms: i * 40 + (i === 5 ? -40 : 0) + 0.25, data }));
++writeFileSync(
++  new URL('live-recording-v1/walk.jsonl', root),
++  serializeRecording(messages, {
++    createdUnixMs: 1765800000000,
++    userAgent: 'VeriMap synthetic fixture',
++    skipped: 0,
++    stoppedAtCap: false,
++  }),
++);
+diff --git a/web/scripts/test-live-record-unit.mjs b/web/scripts/test-live-record-unit.mjs
+new file mode 100644
+index 0000000..c80c412
+--- /dev/null
++++ b/web/scripts/test-live-record-unit.mjs
+@@ -0,0 +1,252 @@
++// Deterministic tests for web/public/live-record.mjs (no browser needed):
++// node web/scripts/test-live-record-unit.mjs
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import {
++  MAX_DATA_BYTES,
++  MAX_LINE_BYTES,
++  MAX_MESSAGES,
++  MAX_UA_CHARS,
++  RecordingError,
++  createRecorder,
++  createReplayChannel,
++  headerLine,
++  messageLine,
++  parseRecording,
++  playRecording,
++  serializeRecording,
++} from '../public/live-record.mjs';
++
++const root = new URL('../../fixtures/', import.meta.url);
++const sensorLines = readFileSync(new URL('live-sensors-v1/valid.jsonl', root), 'utf8')
++  .split('\n')
++  .filter(Boolean);
++const walk = readFileSync(new URL('live-recording-v1/walk.jsonl', root), 'utf8');
++
++function code(text) {
++  try {
++    parseRecording(text);
++  } catch (error) {
++    assert.ok(error instanceof RecordingError);
++    return [error.line, error.code];
++  }
++  assert.fail('expected a RecordingError');
++}
++const meta = { createdUnixMs: 1765800000000, userAgent: 'ua', skipped: 0, stoppedAtCap: false };
++const header = (overrides = {}) =>
++  JSON.stringify({ ...JSON.parse(headerLine({ ...meta, messages: 1 })), ...overrides });
++const file = (head, ...lines) => [head, ...lines].join('\n') + '\n';
++const msg = (rx, data = 'x') => messageLine(rx, data);
++
++// The fixture parses to the sensor fixture's raw lines, verbatim.
++const parsed = parseRecording(walk);
++assert.deepEqual(
++  parsed.messages.map((m) => m.data),
++  sensorLines,
++);
++assert.equal(parsed.header.messages, sensorLines.length);
++assert.equal(parsed.header.createdUnixMs, '1765800000000');
++assert.equal(parsed.header.userAgent, 'VeriMap synthetic fixture');
++// The generator reproduces the committed fixture exactly.
++assert.equal(
++  serializeRecording(parsed.messages, {
++    createdUnixMs: 1765800000000,
++    userAgent: 'VeriMap synthetic fixture',
++    skipped: 0,
++    stoppedAtCap: false,
++  }),
++  walk,
++);
++
++// Header rules.
++assert.deepEqual(code(''), [0, 'empty']);
++assert.deepEqual(code('\n'), [0, 'empty']);
++assert.deepEqual(code('nope\n'), [1, 'malformed']);
++assert.deepEqual(code(file('[]')), [1, 'unsupported_format']);
++assert.deepEqual(code(file(header({ format: 'x' }))), [1, 'unsupported_format']);
++assert.deepEqual(code(file(header({ version: 2, extra: 1 }))), [1, 'unsupported_version']);
++assert.deepEqual(code(file(header({ extra: 1 }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ created_unix_ms: 5 }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ created_unix_ms: '018' }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ created_unix_ms: '18446744073709551616' }), msg(0))), [
++  1,
++  'malformed',
++]);
++assert.deepEqual(code(file(header({ messages: -1 }))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ messages: 1.5 }))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ skipped: '0' }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ stopped_at_cap: 0 }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ user_agent: 7 }), msg(0))), [1, 'malformed']);
++assert.deepEqual(code(file(header({ user_agent: 'a\u0007' }), msg(0))), [1, 'invalid_text']);
++assert.deepEqual(code(file(header({ user_agent: 'u'.repeat(MAX_UA_CHARS + 1) }), msg(0))), [
++  1,
++  'invalid_text',
++]);
++assert.deepEqual(code(file(header({ messages: MAX_MESSAGES + 1 }))), [1, 'too_many_messages']);
++assert.equal(parseRecording(file(header({ user_agent: null }), msg(0))).header.userAgent, null);
++
++// Message rules.
++assert.deepEqual(code(file(header(), msg(0), msg(1))), [3, 'count_mismatch']);
++assert.deepEqual(code(file(header({ messages: 2 }), msg(0))), [0, 'count_mismatch']);
++assert.deepEqual(code(file(header(), '{"rx_ms":1,"data":"a","x":1}')), [2, 'malformed']);
++assert.deepEqual(code(file(header(), '{"rx_ms":"1","data":"a"}')), [2, 'malformed']);
++assert.deepEqual(code(file(header(), '{"rx_ms":1,"data":7}')), [2, 'malformed']);
++assert.deepEqual(code(file(header(), 'null')), [2, 'malformed']);
++assert.deepEqual(code(file(header(), '')), [2, 'malformed']);
++assert.deepEqual(code(file(header(), msg(-1))), [2, 'invalid_rx_ms']);
++assert.deepEqual(code(file(header(), msg(2e10))), [2, 'invalid_rx_ms']);
++assert.deepEqual(code(file(header(), msg(1, 'é'.repeat(MAX_DATA_BYTES / 2 + 1)))), [
++  2,
++  'data_too_large',
++]);
++assert.deepEqual(code(file(header({ messages: 2 }), msg(5), msg(4))), [3, 'rx_decreasing']);
++assert.deepEqual(code(file(header(), 'x'.repeat(MAX_LINE_BYTES + 1))), [2, 'line_too_long']);
++assert.deepEqual(
++  code(file(header(), msg(1, '\u0001'.repeat(MAX_DATA_BYTES)) + ' '.repeat(30000))),
++  [2, 'line_too_long'],
++);
++assert.deepEqual(code(42), [0, 'malformed']);
++// CRLF and a missing final newline are tolerated.
++assert.equal(parseRecording(file(header(), msg(0)).replace(/\n/g, '\r\n')).messages.length, 1);
++assert.equal(parseRecording(header() + '\n' + msg(0)).messages.length, 1);
++assert.equal(new RecordingError(0, 'too_large').message, 'too_large');
++
++// Recorder: verbatim, monotone times, counted skips, visible stop at the cap.
++let clock = 1000;
++const recorder = createRecorder({ maxBytes: 1024 + 120, maxMessages: 3, now: () => clock });
++assert.equal(recorder.record('ignored while off'), false);
++assert.deepEqual(recorder.state(), {
++  recording: false,
++  messages: 0,
++  bytes: 0,
++  maxBytes: 1144,
++  skipped: 0,
++  stoppedAtCap: false,
++  saved: true,
++});
++recorder.start();
++clock = 1010.12345;
++assert.equal(recorder.record('{"a":1}'), true);
++assert.equal(recorder.record(new ArrayBuffer(4)), false);
++assert.equal(recorder.record('x'.repeat(MAX_DATA_BYTES + 1)), false);
++assert.equal(recorder.record('é'.repeat(MAX_DATA_BYTES / 2 + 1)), false);
++assert.equal(recorder.state().skipped, 3);
++clock = 1005; // never goes backwards in the file
++assert.equal(recorder.record('b"\n'), true);
++assert.equal(recorder.state().saved, false);
++assert.equal(recorder.record('y'.repeat(80)), false, 'byte cap');
++assert.equal(recorder.state().stoppedAtCap, true);
++assert.equal(recorder.state().recording, false);
++assert.equal(recorder.record('after cap'), false);
++const text = recorder.parts({ createdUnixMs: 42.9, userAgent: 'agent\u0000x' }).join('');
++const round = parseRecording(text);
++assert.deepEqual(round.messages, [
++  { rx_ms: 10.123, data: '{"a":1}' },
++  { rx_ms: 10.123, data: 'b"\n' },
++]);
++assert.deepEqual(round.header, {
++  createdUnixMs: '42',
++  userAgent: 'agentx',
++  messages: 2,
++  skipped: 3,
++  stoppedAtCap: true,
++});
++recorder.markSaved();
++assert.equal(recorder.state().saved, true);
++recorder.start();
++assert.equal(recorder.state().messages, 0);
++recorder.record('1');
++recorder.record('2');
++recorder.record('3');
++assert.equal(recorder.record('4'), false, 'message cap');
++assert.equal(recorder.state().messages, 3);
++assert.equal(recorder.state().stoppedAtCap, true);
++recorder.start();
++recorder.record('z');
++recorder.stop();
++assert.equal(recorder.state().recording, false);
++assert.equal(recorder.state().stoppedAtCap, false);
++assert.equal(
++  JSON.parse(headerLine({ ...meta, userAgent: undefined, messages: 0 })).user_agent,
++  null,
++);
++assert.equal(
++  JSON.parse(headerLine({ ...meta, createdUnixMs: -5, messages: 0 })).created_unix_ms,
++  '0',
++);
++
++// Replay channel.
++const channel = createReplayChannel();
++const seen = [];
++let closes = 0;
++channel.addEventListener('message', (event) => seen.push(event.data));
++channel.addEventListener('close', () => (closes += 1));
++assert.equal(channel.readyState, 'open');
++channel.send('hi');
++channel.close();
++channel.close();
++assert.deepEqual(seen, ['hi']);
++assert.equal(closes, 1);
++assert.equal(channel.readyState, 'closed');
++
++// Paced playback with a fake clock and scheduler.
++function harness(messages, options) {
++  let now = 0;
++  const queue = [];
++  const out = createReplayChannel();
++  const got = [];
++  const progress = [];
++  let ended = 0;
++  out.addEventListener('message', (event) => got.push(event.data));
++  const player = playRecording(messages, out, {
++    now: () => now,
++    schedule: (fn) => (queue.push(fn), queue.length),
++    cancel: (id) => (queue[id - 1] = null),
++    onProgress: (p) => progress.push(p),
++    onEnd: () => (ended += 1),
++    ...options,
++  });
++  const step = (ms) => {
++    now += ms;
++    const fn = queue.shift();
++    fn?.();
++  };
++  return { player, got, progress, step, ended: () => ended, queue };
++}
++const timed = [0, 0, 100, 250, 1000].map((rx, i) => ({ rx_ms: rx + 500, data: String(i) }));
++let h = harness(timed, { speed: 2 });
++assert.deepEqual(h.got, ['0', '1']);
++h.step(50); // due 100 ms into the recording
++assert.deepEqual(h.got, ['0', '1', '2']);
++h.step(75); // 250
++assert.deepEqual(h.got, ['0', '1', '2', '3']);
++assert.equal(h.player.done, false);
++h.step(400); // 1050
++assert.deepEqual(h.got, ['0', '1', '2', '3', '4']);
++assert.equal(h.ended(), 1);
++assert.equal(h.player.done, true);
++assert.deepEqual(h.progress.at(-1), {
++  sent: 5,
++  total: 5,
++  positionMs: 1000,
++  durationMs: 1000,
++  behindMs: 0,
++});
++// The per-tick cap limits the pace and reports lag.
++const burst = Array.from({ length: 10 }, (_, i) => ({ rx_ms: 0, data: String(i) }));
++h = harness(burst, { maxPerTick: 4 });
++assert.equal(h.got.length, 4);
++h.step(1000);
++assert.equal(h.got.length, 8);
++assert.equal(h.progress.at(-1).behindMs, 1000);
++h.player.stop();
++assert.equal(h.queue[0], null, 'stop cancels the pending tick');
++h.step(10);
++assert.equal(h.got.length, 8);
++h.player.stop();
++// An empty recording ends at once.
++h = harness([], {});
++assert.equal(h.ended(), 1);
++assert.deepEqual(h.progress[0], { sent: 0, total: 0, positionMs: 0, durationMs: 0, behindMs: 0 });
++
++console.log('live-record unit tests passed');
+diff --git a/web/scripts/test-live-replay.mjs b/web/scripts/test-live-replay.mjs
+new file mode 100644
+index 0000000..79e46cd
+--- /dev/null
++++ b/web/scripts/test-live-replay.mjs
+@@ -0,0 +1,78 @@
++/* global document */
++// Browser replay of the synthetic recording through live.html, no phone:
++// LIVE_URL=https://127.0.0.1:4431 node web/scripts/test-live-replay.mjs
++// Needs `just build` (Cesium and WASM assets) and a loopback live server.
++import assert from 'node:assert/strict';
++import { fileURLToPath } from 'node:url';
++import { chromium } from '@playwright/test';
++
++const fixture = fileURLToPath(
++  new URL('../../fixtures/live-recording-v1/walk.jsonl', import.meta.url),
++);
++const base = process.env.LIVE_URL ?? 'https://127.0.0.1:4431';
++const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
++try {
++  const page = await browser.newPage({ ignoreHTTPSErrors: true });
++  const failures = [];
++  page.on('pageerror', (error) => failures.push(error.message));
++  page.on('response', (r) => {
++    if (r.status() >= 400) failures.push(r.url() + ' ' + r.status());
++  });
++  await page.goto(base + '/live.html');
++  await page.waitForFunction(() => /^\d{6}$/.test(document.querySelector('#code').textContent));
++  assert.equal(await page.locator('#record').getAttribute('aria-pressed'), 'false');
++  assert.equal(await page.locator('#record-download').isDisabled(), true);
++  assert.match(await page.locator('#record-status').textContent(), /Nothing is recorded/);
++
++  // A malformed file is refused visibly and starts nothing.
++  await page.locator('#replay-file').setInputFiles({
++    name: 'bad.jsonl',
++    mimeType: 'application/x-ndjson',
++    buffer: Buffer.from('{"format":"other"}\n'),
++  });
++  await page.waitForFunction(() =>
++    document.querySelector('#replay-status').textContent.includes('Refused'),
++  );
++  assert.match(await page.locator('#replay-status').textContent(), /line 1: unsupported_format/);
++  assert.equal(await page.locator('#map-panel').isHidden(), true);
++
++  // Indoor (local) frame, the viewer's default, at 8× speed.
++  await page.selectOption('#replay-speed', '8');
++  await page.locator('#replay-file').setInputFiles(fixture);
++  await page.waitForFunction(
++    () => document.querySelector('#replay-status').textContent.includes('finished'),
++    null,
++    { timeout: 20000 },
++  );
++  assert.match(await page.locator('#replay-status').textContent(), /19\/19 messages/);
++  assert.match(await page.locator('h1').textContent(), /Session ended/);
++  await page.waitForFunction(
++    () => document.querySelector('#map-status').textContent.startsWith('Local frame'),
++    null,
++    { timeout: 20000 },
++  );
++  assert.equal(await page.locator('#map').isVisible(), true);
++  assert.match(await page.locator('#map-status').textContent(), /GPS reference ±6 m/);
++  await page.waitForFunction(
++    () => Number(document.querySelector('[data-sensor="link"]')?.dataset.accepted) > 0,
++  );
++
++  // A new file replaces the replay; the remembered Outdoor (GPS) frame
++  // applies from the start.
++  await page.evaluate(() => globalThis.localStorage.setItem('verimap.live.mapMode', 'gps'));
++  await page.locator('#replay-file').setInputFiles(fixture);
++  await page.waitForFunction(
++    () => document.querySelector('#map-status').textContent.includes('fixes'),
++    null,
++    { timeout: 20000 },
++  );
++
++  // Stop closes the replay and hides the map.
++  await page.locator('#replay-stop').click();
++  assert.match(await page.locator('#replay-status').textContent(), /Replay stopped/);
++  assert.equal(await page.locator('#map-panel').isHidden(), true);
++  assert.deepEqual(failures, []);
++  console.log('live replay browser test passed');
++} finally {
++  await browser.close();
++}
