@@ -18,7 +18,10 @@ Serve the production directory at the origin root. The build embeds a
 file list, sizes and SHA-256 digests in the service worker. The cache ID
 covers the worker script, UI build, generated protocol version and file
 digests. The UI, the core worker, the WASM core with the synthetic
-demo, icons and Cesium runtime files install together. Standalone capture
+demo, icons and Cesium runtime files install together. The map adapter
+and Cesium are a separate, lazily imported chunk under `assets/`, so the
+manifest lists and digest-checks them like the shell; the build fails if
+Cesium is imported statically by the shell again. Standalone capture
 and live pages, source maps and arbitrary external imagery are outside
 the offline demo.
 

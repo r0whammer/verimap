@@ -8,8 +8,7 @@ import type {
   SessionDto,
   U64String,
 } from '../generated/protocol.ts';
-import { CLASS_LABEL } from '../map/CesiumMap.ts';
-import { FRESHNESS_LABEL } from './labels.ts';
+import { CLASS_LABEL, FRESHNESS_LABEL } from './labels.ts';
 
 const position = (p: PointMmDto) =>
   `${metres1(p.x_mm)} E, ${metres1(p.y_mm)} N, ${metres1(p.z_mm)} up`;

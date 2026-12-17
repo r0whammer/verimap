@@ -7,10 +7,11 @@ import {
   type ProtocolVersion,
   type TimelineDto,
 } from '../generated/protocol.ts';
-import { CLASS_LABEL, type Pick, type ViewMode } from '../map/CesiumMap.ts';
+import type { Pick, ViewMode } from '../map/CesiumMap.ts';
 import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
+import { CLASS_LABEL } from './labels.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 const SITE_PAGES = [

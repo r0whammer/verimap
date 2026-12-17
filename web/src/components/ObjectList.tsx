@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import type { AnnotationDto, EntityDto } from '../generated/protocol.ts';
-import { CLASS_LABEL, type Pick } from '../map/CesiumMap.ts';
-import { FRESHNESS_LABEL } from './labels.ts';
+import type { Pick } from '../map/CesiumMap.ts';
+import { CLASS_LABEL, FRESHNESS_LABEL } from './labels.ts';
 
 export interface ObjectListProps {
   entities: ReadonlyMap<string, EntityDto>;

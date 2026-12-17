@@ -6,7 +6,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rolldown } from 'vite';
 import { PROTOCOL_VERSION } from './src/generated/protocol.ts';
 import { parseManifest } from './src/offline/bundle.ts';
 
@@ -169,6 +169,70 @@ function offlineBundle(): Plugin {
   };
 }
 
+// Cesium is most of the code. map/MapView.tsx imports the map adapter
+// dynamically, so the app shell renders before Cesium has been evaluated.
+// This plugin preloads that chunk from index.html, so the map still starts
+// downloading with the shell, and fails the build if Cesium reaches the
+// shell's static imports again (docs/benchmarks/README.md, issue #23).
+const MAP_MODULE = /[\\/]src[\\/]map[\\/]CesiumMap\.ts$/;
+const CESIUM_MODULE = /[\\/]node_modules[\\/](?:@cesium|cesium)[\\/]/;
+
+function lazyMap(): Plugin {
+  let base = '/';
+  return {
+    name: 'verimap-lazy-map',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(_, ctx) {
+        const { bundle, chunk: entry } = ctx;
+        if (!bundle || !entry) return;
+        const chunks = new Map<string, Rolldown.OutputChunk>();
+        for (const output of Object.values(bundle)) {
+          if (output.type === 'chunk') chunks.set(output.fileName, output);
+        }
+        // A chunk and every chunk it imports statically.
+        const closure = (start: Rolldown.OutputChunk) => {
+          const seen = new Set<string>();
+          const visit = (chunk: Rolldown.OutputChunk) => {
+            if (seen.has(chunk.fileName)) return;
+            seen.add(chunk.fileName);
+            for (const name of chunk.imports) {
+              const next = chunks.get(name);
+              if (next) visit(next);
+            }
+          };
+          visit(start);
+          return seen;
+        };
+        const shell = closure(entry);
+        for (const name of shell) {
+          if (chunks.get(name)?.moduleIds.some((id) => CESIUM_MODULE.test(id))) {
+            throw new Error(`lazy map: Cesium is in the app shell chunk ${name}`);
+          }
+        }
+        const map = [...chunks.values()].find(
+          (chunk) =>
+            chunk.isDynamicEntry &&
+            chunk.facadeModuleId !== null &&
+            MAP_MODULE.test(chunk.facadeModuleId),
+        );
+        if (!map) throw new Error('lazy map: no dynamically imported map adapter chunk');
+        return [...closure(map)]
+          .filter((name) => !shell.has(name))
+          .map((name) => ({
+            tag: 'link',
+            attrs: { rel: 'modulepreload', crossorigin: true, href: `${base}${name}` },
+            injectTo: 'head' as const,
+          }));
+      },
+    },
+  };
+}
+
 const lan = process.env['VERIMAP_LAN_PREVIEW'] === '1' ? lanPreview() : undefined;
 
 // Production pages may load only what they ship: no CDN, telemetry, map
@@ -204,7 +268,7 @@ function contentSecurityPolicyMeta(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), contentSecurityPolicyMeta(), offlineBundle(), lan?.guard],
+  plugins: [react(), contentSecurityPolicyMeta(), lazyMap(), offlineBundle(), lan?.guard],
   define: {
     __VERIMAP_UI_BUILD__: JSON.stringify(uiBuild),
     // offlineBundle() turns this on for production builds.
@@ -217,8 +281,27 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: true,
-    // Cesium is one large chunk by design; it is cached with the app shell.
+    // Cesium is one large chunk by design; the offline bundle caches it with
+    // the app shell.
     chunkSizeWarningLimit: 8000,
+    rolldownOptions: {
+      output: {
+        // Third-party code in chunks of its own, so an app-only change
+        // keeps their file names and an offline update can reuse them. Only
+        // the map adapter imports Cesium and its dependencies; lazyMap()
+        // checks that the shell does not.
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 2,
+            },
+            { name: 'cesium', test: /[\\/]node_modules[\\/]/, priority: 1 },
+          ],
+        },
+      },
+    },
   },
   test: {
     include: ['src/**/*.test.ts'],
