@@ -454,14 +454,28 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
  * #frame-tap, runs the tap while the video plays and offers the experimental
  * depth processor only on explicit selection.
  */
-export function attachLiveFrames(video, container = document.getElementById('frame-tap')) {
+export const DEPTH_LABEL = 'Depth (experimental, local model)';
+
+export function attachLiveFrames(
+  video,
+  container = document.getElementById('frame-tap'),
+  { onResult } = {},
+) {
   if (!container) return undefined;
   const mounted = mountFrameTap(container, video, {
+    onResult,
     extraProcessors: {
-      'Depth (experimental, local model)': async ({ signal }) =>
+      [DEPTH_LABEL]: async ({ signal }) =>
         (await import('./live-depth.mjs')).createDepthProcessor({ signal }),
     },
   });
+  // Select the depth processor, as if chosen in the Frame stats panel.
+  mounted.enableDepth = () => {
+    const select = mounted.panel.querySelector('select');
+    if (select.value === DEPTH_LABEL) return;
+    select.value = DEPTH_LABEL;
+    void select.onchange();
+  };
   video.addEventListener('playing', () => mounted.tap.start());
   for (const type of ['pause', 'ended', 'emptied']) {
     video.addEventListener(type, () => mounted.tap.stop());

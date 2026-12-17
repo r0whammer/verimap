@@ -144,6 +144,16 @@ Each step can be inspected in the browser.
 inference in a dedicated worker and supports manual calibration of the
 streamed field of view. The measurements below describe the original spike.
 
+**Implementation update (2026-12-16).** C1 is implemented for the live session
+([live depth → map](../live-depth-map.md)). The phone orientation quaternion
+supplies gravity, which is equivalent to the accelerometer approach above. The
+declared camera height defaults to 1.4 m. The fit runs in the Rust core rather
+than the browser, so the browser only pools and packages the relative map.
+Live frames feed the live session's own chunk path instead of the
+phone-replay sidecar. Accepted frames become `ObserveChunk` events with
+`phone-live-depth` provenance. Only synthetic depth has been verified, not
+real phone video.
+
 ## Verified vs assumed
 
 Verified in this spike:
