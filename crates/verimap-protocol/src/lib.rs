@@ -14,6 +14,7 @@ pub mod gateway;
 pub mod journal;
 pub mod live;
 pub mod live_depth;
+pub mod recording;
 pub mod scene;
 pub mod site;
 mod u64s;

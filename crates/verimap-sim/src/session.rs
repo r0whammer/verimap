@@ -7,6 +7,7 @@ mod depth;
 pub mod live;
 pub mod phone;
 mod queues;
+pub mod recording;
 
 pub use archive::{ARCHIVE_OBJECT_LIMIT, ArchiveError};
 pub use queues::QueueStats;

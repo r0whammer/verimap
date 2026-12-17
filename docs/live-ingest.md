@@ -242,6 +242,9 @@ heading and teardown.
 `LiveIngest.pushDepth(frameJson)` accepts desktop depth frames and returns a
 `depth` event. See [live depth → map](live-depth-map.md).
 
+To capture a walk once and replay it without a phone, see
+[live-recording.md](live-recording.md).
+
 ## Contract questions
 
 - Re-hello: a reconnect or page reload cannot continue a session, because

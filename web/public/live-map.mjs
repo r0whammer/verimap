@@ -536,5 +536,7 @@ export function attachLiveMap(channel) {
     worker.postMessage({ type: 'depth', frame: built.json });
     return true;
   };
+  // Messages waiting for the worker, so a replay can pace itself.
+  disconnect.pending = () => batch.length;
   return disconnect;
 }

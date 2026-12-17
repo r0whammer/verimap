@@ -450,6 +450,20 @@ Phone-path tracking: #63. Simulated LiDAR
   `test-live-map.mjs` covers the indoor default, the reference and a
   mid-stream switch to GPS. Positions are assumed, not measured: walking
   indoors needs visual odometry, which is not implemented.
+- [Live walk recording and replay](live-recording.md) (part of #30, #31):
+  `live.html` can record the raw sensor channel (off by default; in memory,
+  stops visibly at 48 MiB or 200,000 messages) and download it as a
+  versioned `.jsonl`, and can replay such a file into a fresh map session
+  without a phone at 1–8× pace, paced so the map's 256-message buffer never
+  overflows. `verimap_protocol::recording` parses the
+  format with bounded reads and typed errors; the
+  `verimap-sim` `live_recording` example replays it natively through
+  `LiveSession` twice and prints a JSON summary with a determinism check.
+  Tested with a synthetic fixture (Rust unit tests, `just live-recording`,
+  `web/scripts/test-live-replay.mjs` in headless Chromium). Not yet done
+  with a real phone walk, so #30's Pixel 7 capture record (hardware,
+  browser, duration, depth quality, scene hash) is still a manual step;
+  no video recording. Recordings contain location: keep them off GitHub.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the
