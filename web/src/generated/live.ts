@@ -26,6 +26,10 @@ export type LiveIngestEventDto =
        */
       events: number;
       /**
+       * The local-mode georeference, if it was recorded during this batch.
+       */
+      georeference?: LiveAnchorDto | null;
+      /**
        * Accepted but late samples (also counted in `accepted`).
        */
       late: number;
@@ -82,7 +86,7 @@ export type U64String = string;
  * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
  * via the `definition` "LiveAnchorOriginDto".
  */
-export type LiveAnchorOriginDto = 'configured' | 'first_fix';
+export type LiveAnchorOriginDto = 'configured' | 'first_fix' | 'local_nominal';
 /**
  * Stable reason for refusing one message or pose.
  *
@@ -109,6 +113,13 @@ export type LiveRejectCode =
   | 'pose_rejected'
   | 'journal_full'
   | 'scene_refused';
+/**
+ * Where a pose's position came from.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePoseSourceDto".
+ */
+export type LivePoseSourceDto = 'gps' | 'assumed_origin';
 /**
  * Lifecycle of a live ingest session.
  *
@@ -365,6 +376,7 @@ export interface LivePoseDto {
    * Horizontal 1σ, millimetres.
    */
   sigma_mm: number;
+  source: LivePoseSourceDto;
   t_us: U64String;
   tick: U64String;
   /**
@@ -426,6 +438,12 @@ export interface LiveStatusDto {
    */
   camera_transform_version: number;
   counts: LiveCountsDto;
+  /**
+   * Local mode only: the first GPS fix that met the georeference
+   * threshold (`origin: first_fix`). Recorded for reference; it never
+   * moves local poses.
+   */
+  georeference?: LiveAnchorDto | null;
   journal_events: U64String;
   /**
    * Motion rate over the retained samples, Hz, when two or more exist.

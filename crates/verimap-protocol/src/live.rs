@@ -707,6 +707,21 @@ pub enum LiveAnchorOriginDto {
     Configured,
     /// The first GPS fix that met the accuracy threshold.
     FirstFix,
+    /// Local (indoor) mode: a nominal placeholder at 0°, 0°, 0 m that only
+    /// gives the renderer a frame. Scene coordinates are metres from where
+    /// the phone started; they are not geographic positions.
+    LocalNominal,
+}
+
+/// Where a pose's position came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LivePoseSourceDto {
+    /// A GPS fix converted to ENU from the anchor.
+    Gps,
+    /// Local mode: assumed at the local origin with an assumed σ. No
+    /// position was measured (no visual tracking yet).
+    AssumedOrigin,
 }
 
 /// The immutable WGS84 anchor of the live scene frame.
@@ -761,6 +776,8 @@ pub struct LivePoseDto {
     pub t_us: U64String,
     /// Live scene tick of the fix.
     pub tick: U64String,
+    /// Where the position came from.
+    pub source: LivePoseSourceDto,
     /// Device position, scene millimetres (ENU from the anchor).
     pub position: PointMmDto,
     /// Horizontal 1σ, millimetres.
@@ -826,6 +843,10 @@ pub struct LiveStatusDto {
     pub source: Option<String>,
     /// The anchor, once chosen.
     pub anchor: Option<LiveAnchorDto>,
+    /// Local mode only: the first GPS fix that met the georeference
+    /// threshold (`origin: first_fix`). Recorded for reference; it never
+    /// moves local poses.
+    pub georeference: Option<LiveAnchorDto>,
     /// Device→camera transform version applied to orientations.
     pub camera_transform_version: u32,
     /// Live scene tick (100 ms from the hello's `t_us`).
@@ -859,6 +880,8 @@ pub struct LiveBatchDto {
     pub rejects: Vec<LiveRejectDto>,
     /// The anchor, if it was chosen during this batch.
     pub anchor: Option<LiveAnchorDto>,
+    /// The local-mode georeference, if it was recorded during this batch.
+    pub georeference: Option<LiveAnchorDto>,
     /// Poses admitted during this batch, in order.
     pub poses: Vec<LivePoseDto>,
     /// Valid fixes whose pose was refused.

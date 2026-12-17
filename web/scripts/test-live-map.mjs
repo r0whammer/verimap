@@ -7,6 +7,8 @@ import { bearing } from '../public/live-map.mjs';
 const orientation = { absolute: true, camera_xyzw: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] };
 assert.equal(bearing(orientation), 0);
 assert.equal(bearing({ ...orientation, absolute: false }), null);
+assert.equal(bearing({ ...orientation, absolute: false }, true), 0);
+assert.equal(bearing(null, true), null);
 assert.equal(bearing({ ...orientation, camera_xyzw: [0, 0, 0, 1] }), null);
 const fixture = readFileSync(
   new URL('../../fixtures/live-sensors-v1/valid.jsonl', import.meta.url),
@@ -61,9 +63,26 @@ try {
     { code, initial: fixture.slice(0, 4) },
   );
   const status = desktop.locator('#map-status');
+  // Indoor is the default: no GPS needed, the map starts at the phone.
+  assert.equal(await desktop.locator('#map-mode').inputValue(), 'local');
+  await desktop.waitForFunction(() =>
+    /Local frame|unavailable|stopped/.test(document.querySelector('#map-status').textContent),
+  );
+  assert.match(await status.textContent(), /Local frame/);
+  assert.match(await status.textContent(), /No GPS reference/);
+  assert.match(await desktop.locator('#map-title').textContent(), /Indoor/);
+  await desktop.locator('#map canvas').first().waitFor({ state: 'visible' });
+  // A good fix only records a reference.
+  await phone.evaluate((message) => globalThis.sensor.send(message), fixture[4]);
+  await desktop.waitForFunction(() =>
+    document.querySelector('#map-status').textContent.includes('GPS reference ±6 m'),
+  );
+  // Switching to GPS restarts the ingest with the remembered hello.
+  await desktop.selectOption('#map-mode', 'gps');
   await desktop.waitForFunction(() =>
     document.querySelector('#map-status').textContent.includes('Waiting for GPS'),
   );
+  assert.equal(await desktop.evaluate(() => localStorage.getItem('verimap.live.mapMode')), 'gps');
   assert.equal(await desktop.locator('#map').isVisible(), false);
   await phone.evaluate((message) => globalThis.sensor.send(message), fixture[4]);
   await desktop.waitForFunction(() =>
@@ -118,7 +137,10 @@ try {
   await desktop.click('#stop');
   assert.equal(await desktop.locator('#map canvas').count(), 0);
   assert.deepEqual(failures, []);
-  console.log('Live map: initial GPS quality gate, pose trail, bearing expiry and cleanup passed.');
+  assert.equal(await desktop.locator('#map-mode').isDisabled(), true);
+  console.log(
+    'Live map: indoor default, optional GPS reference, GPS mode switch, quality gate, pose trail, bearing expiry and cleanup passed.',
+  );
 } finally {
   await browser.close();
 }

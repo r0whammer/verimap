@@ -179,6 +179,20 @@
       #map-panel header {
         margin-bottom: 0.65rem;
       }
+      #map-panel label {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      #map-mode {
+        min-height: 44px;
+        background: #132a38;
+        border: 1px solid #35505e;
+        color: inherit;
+        padding: 0 0.75rem;
+        font: 600 0.95rem system-ui;
+        border-radius: 0.55rem;
+      }
       #map-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
@@ -263,11 +277,26 @@
             this site. On GrapheneOS, also allow the browser's per-app Sensors permission. The phone
             page lists each sensor's state.
           </p>
+          <p>
+            <strong>Indoors:</strong> choose <em>Indoor (local, no GPS)</em> under the map. The map
+            starts where the phone is and does not need GPS; a good GPS fix, if any, is only
+            recorded as a reference. Walking around is not tracked yet, so scan by turning in place.
+          </p>
         </details>
       </section>
     </main>
     <aside id="map-panel" hidden>
-      <header><strong>Phone trail · North up</strong><output id="map-status"></output></header>
+      <header>
+        <strong id="map-title">Phone trail · North up</strong>
+        <label
+          >Map frame
+          <select id="map-mode" disabled>
+            <option value="local">Indoor (local, no GPS)</option>
+            <option value="gps">Outdoor (GPS)</option>
+          </select>
+        </label>
+        <output id="map-status"></output>
+      </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
     </aside>
     <aside id="sensors" hidden></aside>

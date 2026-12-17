@@ -103,7 +103,18 @@ A live scene needs an immutable WGS84 anchor ([ADR 0003](adr/0003-live-anchor-an
 
 - **Configured** (`LiveIngest.withAnchor(lon, lat, ellipsoidal_h)`): the
   scene exists from the start.
-- **First fix** (default, `new LiveIngest()`): the first *newest* GPS fix
+- **Local** (indoor, `LiveIngest.local()`, the desktop viewer's default):
+  no GPS needed. The scene exists from the start with a nominal anchor at
+  0°, 0°, 0 m (`origin: local_nominal`), which is a placeholder for the
+  renderer and not a location. The origin is where the phone started. The
+  first in-order sample after the hello places one pose at (0, 0, 0) with
+  `source: assumed_origin` and an assumed 1σ of 0.5 m. Nothing is
+  dead-reckoned and walking is not tracked yet. Fixes are validated and
+  retained; the first newest fix with an ellipsoidal altitude, accuracy
+  ≤ 20 m and a valid anchor latitude is recorded once as `georeference`
+  (status and batch, `origin: first_fix`). It never moves poses, and fixes
+  never count as `unresolved` in this mode.
+- **First fix** (native default, `new LiveIngest()`): the first *newest* GPS fix
   with an ellipsoidal altitude, horizontal 95 % accuracy ≤ 20 m
   (`ANCHOR_MAX_H_ACC_M`) and |latitude| ≤ 85° becomes the anchor. Its
   sequence, `t_us` and accuracies are recorded in the status
@@ -116,7 +127,9 @@ height is the fix's `alt_ellipsoid_m`, never mean sea level.
 
 ## Poses
 
-Each newest fix after anchoring:
+Each pose reports `source`: `gps`, or `assumed_origin` for the local-mode
+origin pose (which skips steps 1, 2 and 4 below). Each newest fix after
+anchoring, outside local mode:
 
 1. needs `alt_ellipsoid_m` (otherwise `unresolved`; no height is invented);
 2. converts to ENU with `EnuFrame` (f64 WGS84; tested against
@@ -197,8 +210,14 @@ dropped silently.
 Run `just build` to prepare the local Cesium and WASM assets. Start
 `node scripts/live-server.mjs "$VERIMAP_LAN_IP" 4173 "$HOME/.config/verimap"`
 with the [LAN certificate](demo-lan.md). Open `/live.html` on the host and
-pair `/camera.html` on the phone. Allow location access. The map waits
-for an altitude and a horizontal accuracy of 20 m or better.
+pair `/camera.html` on the phone. The **Map frame** selector chooses
+**Indoor (local, no GPS)** (default) or **Outdoor (GPS)**, and the choice is
+remembered in `localStorage`. Indoors the map starts at the phone, shows
+an 8 m minimum view, and labels a relative (non-compass) camera bearing as
+such; a GPS reference, if any, appears in the status. Outdoors the map waits
+for an altitude and a horizontal accuracy of 20 m or better. Changing the
+mode starts a fresh ingest for the same channel, replaying the remembered
+hello and newest screen message; earlier samples are not replayed.
 
 Each sensor channel gets its own worker and volatile `LiveIngest` session.
 The viewer batches messages every 100 ms with at most one batch in flight

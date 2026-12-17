@@ -32,6 +32,22 @@ a defined camera frame.
   (`[cos(θ/2), −sin(θ/2), 0, 0]`); θ = 0 equals version 1. The newest
   in-order angle applies; θ defaults to 0 until one arrives, and the
   orientation output says whether it was reported.
+- **Local frame (amendment, 2026-12-16).** Indoors there is often no usable
+  GPS, so a third policy, `Local`, needs none. The scene frame's origin is
+  where the phone started; ENU axes keep their meaning only as far as the
+  orientation is absolute. `SiteFrame` still requires a WGS84 anchor, so
+  the session uses a nominal 0°, 0°, 0 m anchor labelled
+  `origin: local_nominal`; it gives the renderer a frame and must never be
+  read as a location. The first in-order sample after the hello places one
+  pose at the origin with `source: assumed_origin` and an assumed 1σ of
+  0.5 m (`ASSUMED_ORIGIN_SIGMA_M`). No position is measured or
+  dead-reckoned: motion is not integrated, and walking is not tracked until
+  a visual-odometry or external pose product supplies positions through
+  the normalizer. A GPS fix meeting the threshold is recorded once as the
+  session's `georeference` (`origin: first_fix`) and never moves poses;
+  fixes in local mode never count as unresolved. Local mode is the
+  desktop viewer's default; the first-fix policy is unchanged and remains
+  the native default so recorded fixtures keep their meaning.
 
 ## Consequences
 
@@ -42,5 +58,8 @@ a defined camera frame.
   are not modelled. Screen rotation is modelled from version 2, assuming
   the browser rotates WebRTC frames exactly with the screen angle; that is
   unverified on a real phone.
+- In local mode, positions are only an assumption until visual tracking
+  exists; a rotate-in-place scan is the supported indoor case. Linking the
+  local frame to the georeference (a yaw and offset) is future work.
 - Pose uncertainty uses the browser's 95 % accuracies as circular normal
   radii; this is an assumption about browser semantics, not a calibration.

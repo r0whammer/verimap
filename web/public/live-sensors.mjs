@@ -419,8 +419,8 @@ export function describeSensors({
     {
       waiting: 'GPS: waiting for a fix…',
       active: `GPS: fix ±${Math.round(gpsAccuracy ?? 0)} m`,
-      denied: 'GPS denied. Allow location for the browser and this site.',
-      timeout: 'GPS: no fix yet. Move near a window or outside.',
+      denied: 'GPS denied (optional: indoor maps work without it).',
+      timeout: 'GPS: no fix yet (optional indoors).',
       unavailable: 'GPS unavailable.',
     }[gps],
     {

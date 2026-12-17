@@ -4,6 +4,7 @@
     "anchor": null,
     "duplicates": 0,
     "events": 0,
+    "georeference": null,
     "late": 0,
     "orientation": null,
     "pose_rejects": [],
@@ -129,6 +130,7 @@
         "screen": "0",
         "unresolved": "1"
       },
+      "georeference": null,
       "journal_events": "0",
       "motion_rate_hz": null,
       "phase": "awaiting_anchor",
@@ -153,6 +155,7 @@
     },
     "duplicates": 1,
     "events": 7,
+    "georeference": null,
     "late": 3,
     "orientation": {
       "absolute": true,
@@ -184,6 +187,7 @@
         },
         "seq": "3",
         "sigma_mm": 2451,
+        "source": "gps",
         "t_us": "7200000",
         "tick": "22",
         "vertical_sigma_mm": 2041
@@ -209,6 +213,7 @@
         },
         "seq": "9",
         "sigma_mm": 1634,
+        "source": "gps",
         "t_us": "8200000",
         "tick": "32",
         "vertical_sigma_mm": 3061
@@ -222,6 +227,7 @@
         },
         "seq": "12",
         "sigma_mm": 2043,
+        "source": "gps",
         "t_us": "9200000",
         "tick": "42",
         "vertical_sigma_mm": null
@@ -256,6 +262,7 @@
         "screen": "1",
         "unresolved": "2"
       },
+      "georeference": null,
       "journal_events": "7",
       "motion_rate_hz": 59.880239520958085,
       "phase": "anchored",

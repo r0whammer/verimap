@@ -27,6 +27,13 @@ impl LiveIngest {
         from_policy(Ok(AnchorPolicy::default()))
     }
 
+    /// A local (indoor) stream: no GPS needed. Positions are metres from
+    /// where the phone started; an accurate GPS fix, if one arrives, is
+    /// recorded as an optional georeference (docs/live-ingest.md).
+    pub fn local() -> Result<LiveIngest, String> {
+        from_policy(Ok(AnchorPolicy::local()))
+    }
+
     /// A stream with a configured WGS84 anchor (ellipsoidal height).
     #[wasm_bindgen(js_name = withAnchor)]
     pub fn with_anchor(
@@ -83,5 +90,7 @@ mod tests {
         assert!(LiveIngest::with_anchor(-98.35, 38.75, 0.0).is_ok());
         let err = LiveIngest::with_anchor(-98.35, 89.0, 0.0).err().unwrap();
         assert!(err.contains("latitude"), "{err}");
+        let local: Value = serde_json::from_str(&LiveIngest::local().unwrap().status()).unwrap();
+        assert_eq!(local["anchor"]["origin"], "local_nominal");
     }
 }
