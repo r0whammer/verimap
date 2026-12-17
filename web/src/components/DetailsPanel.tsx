@@ -122,7 +122,12 @@ export function DetailsPanel({
       <header className="panel-header">
         <div>
           <h1>VeriMap</h1>
-          <p className="muted">Simulated sensors on a synthetic site — no live data</p>
+          <p className="muted">
+            {scene?.timeline.capture
+              ? 'Recorded phone data'
+              : 'Simulated sensors on a synthetic site'}{' '}
+            — no live data
+          </p>
         </div>
         <button
           type="button"
@@ -171,8 +176,8 @@ export function DetailsPanel({
             {toggle('surface', 'Reconstructed surface')}
             {toggle('tracks', 'Entity tracks')}
             {toggle('annotations', 'Operator annotations')}
-            {toggle('truth', 'Debug truth')}
-            {layers.truth && (
+            {!scene.timeline.capture && toggle('truth', 'Debug truth')}
+            {!scene.timeline.capture && layers.truth && (
               <p>
                 Magenta rings and paths show true motion. Orange outlines the building that blocks
                 detections.
@@ -207,48 +212,52 @@ export function DetailsPanel({
                 }}
               />
             </label>
-            <h3>Live sensor status</h3>
-            <dl>
-              <dt>Camera</dt>
-              <dd>{core.state === 'ready' ? scene.stats.detector_health : 'missing'}</dd>
-              <dt>Platform pose</dt>
-              <dd data-testid="pose-health">
-                {core.state === 'ready' ? scene.stats.pose_health : 'missing'}
-              </dd>
-            </dl>
-            <details>
-              <summary>Inject sensor faults</summary>
-              <p className="muted">
-                Applies on the next live tick. Export before testing. Once a fault affects a report,
-                this session can only replay locally.
-              </p>
-              {(['camera_fault', 'pose_fault'] as const).map((source) => (
-                <label key={source} className="field">
-                  {source === 'camera_fault' ? 'Camera fix fault' : 'Platform pose fault'}
-                  <select
-                    disabled={
-                      core.state !== 'ready' ||
-                      scene.timeline.mode !== 'live' ||
-                      session.transferring
-                    }
-                    value={session.faults[source]}
-                    onChange={(e) => {
-                      session.setFaults({ ...session.faults, [source]: e.target.value });
-                    }}
-                  >
-                    {Object.entries(FAULT_LABELS).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-              <p data-testid="fault-counts">
-                Affected since start: {scene.stats.camera_faults} camera fixes,{' '}
-                {scene.stats.pose_faults} poses
-              </p>
-            </details>
+            {!scene.timeline.capture && (
+              <>
+                <h3>Live sensor status</h3>
+                <dl>
+                  <dt>Camera</dt>
+                  <dd>{core.state === 'ready' ? scene.stats.detector_health : 'missing'}</dd>
+                  <dt>Platform pose</dt>
+                  <dd data-testid="pose-health">
+                    {core.state === 'ready' ? scene.stats.pose_health : 'missing'}
+                  </dd>
+                </dl>
+                <details>
+                  <summary>Inject sensor faults</summary>
+                  <p className="muted">
+                    Applies on the next live tick. Export before testing. Once a fault affects a
+                    report, this session can only replay locally.
+                  </p>
+                  {(['camera_fault', 'pose_fault'] as const).map((source) => (
+                    <label key={source} className="field">
+                      {source === 'camera_fault' ? 'Camera fix fault' : 'Platform pose fault'}
+                      <select
+                        disabled={
+                          core.state !== 'ready' ||
+                          scene.timeline.mode !== 'live' ||
+                          session.transferring
+                        }
+                        value={session.faults[source]}
+                        onChange={(e) => {
+                          session.setFaults({ ...session.faults, [source]: e.target.value });
+                        }}
+                      >
+                        {Object.entries(FAULT_LABELS).map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                  <p data-testid="fault-counts">
+                    Affected since start: {scene.stats.camera_faults} camera fixes,{' '}
+                    {scene.stats.pose_faults} poses
+                  </p>
+                </details>
+              </>
+            )}
           </section>
         )}
         {visible && (
@@ -266,35 +275,63 @@ export function DetailsPanel({
         {core.state === 'ready' && scene && (
           <section aria-labelledby={heading('session')}>
             <h2 id={heading('session')}>Session</h2>
-            <label>
-              Depth preview{' '}
-              <select
-                value={pointBudget}
-                onChange={(e) => {
-                  onPointBudget(Number(e.target.value));
-                }}
-              >
-                <option value={0}>Off</option>
-                <option value={64}>Sparse (64)</option>
-                <option value={maxPoints}>Dense ({maxPoints})</option>
-              </select>
-            </label>
-            {pointBudget > 0 && (
-              <p className="muted" data-testid="depth-count">
-                {scene.timeline.mode === 'live'
-                  ? `${pointCount} of ${scene.depthPreview.length} points shown · limit ${pointBudget}`
-                  : 'Depth preview is available live only'}
-              </p>
+            {scene.timeline.capture ? (
+              <p>Recorded phone capture ({scene.timeline.capture.frames} frames)</p>
+            ) : (
+              <>
+                <label className="field">
+                  Open phone capture
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file)
+                        void session.openCapture(file).then((ok) => {
+                          if (ok) onClearSelection();
+                        });
+                    }}
+                  />
+                </label>
+                <p className="muted">
+                  Local phone-v1 JSON up to 4 MiB. Opens read-only without replacing the demo.
+                </p>
+                <label>
+                  Depth preview{' '}
+                  <select
+                    value={pointBudget}
+                    onChange={(e) => {
+                      onPointBudget(Number(e.target.value));
+                    }}
+                  >
+                    <option value={0}>Off</option>
+                    <option value={64}>Sparse (64)</option>
+                    <option value={maxPoints}>Dense ({maxPoints})</option>
+                  </select>
+                </label>
+                {pointBudget > 0 && (
+                  <p className="muted" data-testid="depth-count">
+                    {scene.timeline.mode === 'live'
+                      ? `${pointCount} of ${scene.depthPreview.length} points shown · limit ${pointBudget}`
+                      : 'Depth preview is available live only'}
+                  </p>
+                )}
+              </>
             )}
             <dl>
-              <dt>Simulator</dt>
-              <dd>
-                seed {core.session.seed}, version {core.session.simulator_version}
-              </dd>
+              {!scene.timeline.capture && (
+                <>
+                  <dt>Simulator</dt>
+                  <dd>
+                    seed {core.session.seed}, version {core.session.simulator_version}
+                  </dd>
+                </>
+              )}
               <dt>Journal</dt>
               <dd data-testid="journal">
-                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events (saved in
-                this browser)
+                {scene.timeline.journal_events} of {scene.timeline.journal_limit} events{' '}
+                {scene.timeline.capture ? '(in memory only)' : '(saved in this browser)'}
               </dd>
               <dt>Detections</dt>
               <dd data-testid="ingest-stats">
@@ -303,25 +340,29 @@ export function DetailsPanel({
                 {scene.stats.duplicates} duplicate, {scene.stats.late} late, {scene.stats.rejected}{' '}
                 rejected
               </dd>
-              <dt>Live queue peaks</dt>
-              <dd
-                data-testid="queue-stats"
-                data-input-peak={scene.stats.queue_input_peak}
-                data-normalized-peak={scene.stats.queue_normalized_peak}
-                data-dropped={scene.stats.queue_dropped}
-                data-backpressure={scene.stats.queue_backpressure}
-              >
-                Input {scene.stats.queue_input_peak}/{scene.stats.queue_input_limit}, normalized{' '}
-                {scene.stats.queue_normalized_peak}/{scene.stats.queue_normalized_limit} ·{' '}
-                {scene.stats.queue_backpressure} backpressure events, {scene.stats.queue_dropped}{' '}
-                dropped before ingestion
-              </dd>
-              <dt>Freshest live track</dt>
-              <dd>
-                {scene.stats.freshness_ticks == null
-                  ? 'No track yet'
-                  : `${scene.stats.freshness_ticks} ticks old`}
-              </dd>
+              {!scene.timeline.capture && (
+                <>
+                  <dt>Live queue peaks</dt>
+                  <dd
+                    data-testid="queue-stats"
+                    data-input-peak={scene.stats.queue_input_peak}
+                    data-normalized-peak={scene.stats.queue_normalized_peak}
+                    data-dropped={scene.stats.queue_dropped}
+                    data-backpressure={scene.stats.queue_backpressure}
+                  >
+                    Input {scene.stats.queue_input_peak}/{scene.stats.queue_input_limit}, normalized{' '}
+                    {scene.stats.queue_normalized_peak}/{scene.stats.queue_normalized_limit} ·{' '}
+                    {scene.stats.queue_backpressure} backpressure events,{' '}
+                    {scene.stats.queue_dropped} dropped before ingestion
+                  </dd>
+                  <dt>Freshest live track</dt>
+                  <dd>
+                    {scene.stats.freshness_ticks == null
+                      ? 'No track yet'
+                      : `${scene.stats.freshness_ticks} ticks old`}
+                  </dd>
+                </>
+              )}
               <dt>State hash</dt>
               <dd>
                 {session.stateHash ? (
@@ -348,58 +389,64 @@ export function DetailsPanel({
               The hash covers the canonical scene state in this view; replaying the same journal
               gives the same hash.
             </p>
-            <h3>Session file</h3>
-            {faulted ? (
-              <p className="warning" role="status">
-                Injected reports are saved in this browser. Demo files cannot replay them, so export
-                is unavailable for this session.
-              </p>
-            ) : (
-              <ExportCapacityNote timeline={scene.timeline} />
+            {!scene.timeline.capture && (
+              <>
+                <h3>Session file</h3>
+                {faulted ? (
+                  <p className="warning" role="status">
+                    Injected reports are saved in this browser. Demo files cannot replay them, so
+                    export is unavailable for this session.
+                  </p>
+                ) : (
+                  <ExportCapacityNote timeline={scene.timeline} />
+                )}
+                <div className="actions">
+                  <button
+                    type="button"
+                    disabled={faulted}
+                    onClick={() => {
+                      void session.exportSession();
+                    }}
+                  >
+                    Export live session
+                  </button>
+                </div>
+                <p className="muted">
+                  Import replaces the entire live session.{' '}
+                  {faulted
+                    ? 'This will discard your local run.'
+                    : 'Export first to keep your work.'}{' '}
+                  Maximum 32 MiB.
+                </p>
+                <label className="field">
+                  Replay source
+                  <select
+                    value={observations ? 'observations' : 'events'}
+                    onChange={(e) => {
+                      setObservations(e.target.value === 'observations');
+                    }}
+                  >
+                    <option value="events">Committed events</option>
+                    <option value="observations">Original observations</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Import session
+                  <input
+                    type="file"
+                    accept=".verimap"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file)
+                        void session.importSession(file, observations).then((ok) => {
+                          if (ok) onClearSelection();
+                        });
+                    }}
+                  />
+                </label>
+              </>
             )}
-            <div className="actions">
-              <button
-                type="button"
-                disabled={faulted}
-                onClick={() => {
-                  void session.exportSession();
-                }}
-              >
-                Export live session
-              </button>
-            </div>
-            <p className="muted">
-              Import replaces the entire live session.{' '}
-              {faulted ? 'This will discard your local run.' : 'Export first to keep your work.'}{' '}
-              Maximum 32 MiB.
-            </p>
-            <label className="field">
-              Replay source
-              <select
-                value={observations ? 'observations' : 'events'}
-                onChange={(e) => {
-                  setObservations(e.target.value === 'observations');
-                }}
-              >
-                <option value="events">Committed events</option>
-                <option value="observations">Original observations</option>
-              </select>
-            </label>
-            <label className="field">
-              Import session
-              <input
-                type="file"
-                accept=".verimap"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (file)
-                    void session.importSession(file, observations).then((ok) => {
-                      if (ok) onClearSelection();
-                    });
-                }}
-              />
-            </label>
           </section>
         )}
 

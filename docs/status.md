@@ -2,7 +2,7 @@
 
 What exists and has been checked. CLAUDE.md is the specification; this file
 is the only place that claims progress. Remaining work is tracked as GitHub
-issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-16.
+issues in the VeriMap project, under milestones M2–M5. Updated 2026-12-17.
 
 **Product direction (ADR 0002):** phone camera + GPS/motion first; LiDAR
 deferred. M2 no longer requires a LiDAR-like source to exit.
@@ -56,17 +56,10 @@ console errors or warnings.
   Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
   for Android and iOS map, touch, rotation, safe-area, suspend and offline
   behavior has not been run (#24).
-- The [offline demo](offline.md) has a manifest, local icons, a verified
-  bundle cache and an operator-controlled reload. Desktop Chromium on WSL2
-  exercised cold startup, an interrupted update and recovery after an
-  accepted update (`e2e/offline.spec.ts`, Playwright with the server
-  stopped and the context offline). Firefox, WebKit, phone installation
-  and phone offline use remain unverified.
-  IndexedDB has no older schema migration yet. The CSP meta tag is added
-  only to production builds.
-- The offline shell compares the UI build and protocol with the active
-  cache. The UI/core handshake still uses the protocol version alone to
-  decide compatibility (docs/protocol.md).
+- No service worker, manifest, or offline cache yet (M3). The CSP meta tag
+  is added only to production builds.
+- Build IDs are exchanged and shown but not compared; the protocol version
+  alone decides compatibility (docs/protocol.md).
 - The main bundle is 4.1 MB (1.1 MB gzip), almost all of it Cesium, with no
   code splitting. This has not been measured or optimized.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
@@ -87,7 +80,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.8: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.9: scene deltas, edits, review, state hash, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -211,8 +204,8 @@ off the local server.
   checks track and marker picking and surface draw counts after restart,
   and recomputes the session hash. Recovery remains manual so the operator
   controls when to retry after a renderer failure.
-- The M0 limitations above still apply: no real devices and no
-  reference laptop or phone measurements.
+- The M0 limitations above still apply: no real devices, no offline cache,
+  and no reference laptop or phone measurements.
 
 ## Test and proof coverage
 
@@ -356,6 +349,16 @@ Phone-path tracking: #63. Simulated LiDAR
 
 ## Resilience and recorded replay
 
+- In the desktop Session panel, **Open phone capture** accepts a local
+  [phone-v1 file](phone-replay.md) up to 4 MiB (#76). The read-only scene
+  starts at the end. Play restarts from the beginning. The cyan dot
+  marks the last camera centre, without orientation or interpolation.
+  Empty tick gaps are skipped. The demo journal stays in IndexedDB and
+  the capture is discarded on close or reload. The synthetic fixture
+  expects three observed cells and hash `ce8301a71f179380`; `capture.spec.ts`
+  checks it in Chromium (desktop and Pixel 7 emulation), Firefox and WebKit,
+  and `test-wasm` checks it in the browser WASM build. No private Pixel 7
+  walk or surveyed/GPS alignment has been verified.
 - **One site with shared navigation.** The map app, live viewer, phone camera,
   WebXR depth scan and docs share one navigation bar, and the live LAN server
   (`just demo-lan <ip> live`) serves all of them from one origin, rendering the
@@ -440,17 +443,6 @@ Phone-path tracking: #63. Simulated LiDAR
   north-up Cesium trail, horizontal uncertainty and camera bearing. Verified
   with synthetic GPS over WebRTC (`web/scripts/test-live-map.mjs`). A physical
   walk and reconstructed surfaces are still pending.
-- Live depth → map ([live-depth-map.md](live-depth-map.md), ADR 0004 C1):
-  **Map with depth** on `live.html` sends pooled relative depth frames with
-  phone-clock time and grid intrinsics to `LiveIngest.pushDepth`. The Rust
-  core fits scale and shift against a level floor at the declared camera
-  height (default 1.4 m) with a deterministic trimmed fit, back-projects
-  from the newest pose, and commits changed 1 m chunks (`phone-live-depth`)
-  that the map draws as teal (floor) and orange (occupied) cells. Tested with
-  ray-cast synthetic rooms in Rust and through the real worker and Cesium in
-  headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
-  real phone video; the default field of view is a labelled guess, receive
-  latency is assumed, and walking is not tracked.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and
@@ -491,7 +483,17 @@ Phone-path tracking: #63. Simulated LiDAR
   depth quality, scale recovery, and any reconstruction quality.
 - [Phone replay](phone-replay.md) accepts derived poses and depth samples.
   Real walk validation (#30) and desktop map import (#76) remain open.
-- `just bench` records rendering and playback metrics.
+- `just bench` runs the §11 reference load (1,000 renderer entities, 50
+  entity updates/s, 5 dirty chunks/s) in headless Chromium for ten minutes
+  and writes JSON with FPS, p50/p95/max accepted-to-rendered latency, queue
+  peaks, page heap (CDP) and WASM capacity samples, and target verdicts.
+  `just bench-smoke` runs it for 15 s. The 2026-12-17 run on WSL2 with
+  SwiftShader on a shared, loaded host ([results](benchmarks/README.md))
+  met the load and showed no heap growth, but reached 0.97 FPS and 5,890 ms
+  p95, far from the 30 FPS and 200 ms targets. It cannot qualify GPU
+  hardware. Not run: a reference laptop with a GPU, and any physical phone.
+  The [phone procedure](benchmarks/phone.md) attaches the same script to a
+  phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
   events. Browser replicas, sensor input and durable checkpoints remain planned.

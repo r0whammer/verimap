@@ -74,6 +74,15 @@ pub enum ReplayError {
 /// The returned authority supports ordinary journal playback at any prefix.
 /// No simulation tick, demo trajectory or synthetic depth is generated.
 pub fn replay(json: &[u8]) -> Result<(Authority, IngestStats), ReplayError> {
+    replay_with_positions(json, |_, _| {})
+}
+
+/// As in [`replay`], also report each camera centre for presentation.
+/// Only publish these positions if the entire replay succeeds.
+pub fn replay_with_positions(
+    json: &[u8],
+    mut position: impl FnMut(u64, ScenePoint),
+) -> Result<(Authority, IngestStats), ReplayError> {
     if json.len() > MAX_BYTES {
         return Err(ReplayError::TooLarge);
     }
@@ -139,6 +148,11 @@ pub fn replay(json: &[u8]) -> Result<(Authority, IngestStats), ReplayError> {
         if session.stats.rejected > 0 {
             return Err(invalid);
         }
+        let [east, north, up] = frame.position_m;
+        position(
+            tick,
+            ScenePoint::from_metres(east, north, up).map_err(|_| ReplayError::Frame(tick))?,
+        );
         for (index, detection) in frame.detections.into_iter().enumerate() {
             let local = u32::try_from(index).ok().ok_or(ReplayError::Frame(tick))?;
             let class = EntityClass::ALL

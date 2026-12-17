@@ -16,9 +16,18 @@ default:
 gateway db="verimap.sqlite3":
     cargo run --locked -p verimap-gateway -- --db {{quote(db)}}
 
-# Run the instrumented browser workload in an isolated build.
-bench: web-install wasm
-    cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench && node scripts/bench.mjs
+# Run the ten-minute reference workload in an isolated build; writes
+# docs/benchmarks/<date>-<device>-reference.json (docs/benchmarks/README.md)
+bench: bench-build
+    cd web && node scripts/bench.mjs
+
+# Fifteen-second smoke run of the same workload into target/bench/
+bench-smoke: bench-build
+    cd web && BENCH_SECONDS=15 BENCH_OUT=../target/bench node scripts/bench.mjs
+
+# Build the instrumented bench bundle into web/node_modules/.bench
+bench-build: web-install wasm
+    cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench
 
 # Format Rust, Nix, and web sources in place
 fmt: web-install

@@ -296,10 +296,30 @@ pub enum ViewModeDto {
     Review,
 }
 
+/// A recorded phone capture shown instead of the demo session. Its scene
+/// frame is the capture's local origin mapped onto the demo site, with no
+/// surveyed or GPS alignment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureDto {
+    /// Last camera centre at or before this tick, absent before the first exposure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<PointMmDto>,
+    /// Accepted camera exposures (poses) in the whole capture.
+    pub frames: U64String,
+    /// Distinct observed one-metre cells in the current view, including
+    /// observed-empty cells.
+    pub known_cells: U64String,
+}
+
 /// Where the view is in the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TimelineDto {
+    /// Set while a recorded capture replaces the demo view. Its journal is
+    /// in memory only; `live_*` then mean the end of the capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureDto>,
     /// Live or review.
     pub mode: ViewModeDto,
     /// Scene tick shown.

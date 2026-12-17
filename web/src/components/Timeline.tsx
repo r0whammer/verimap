@@ -13,6 +13,7 @@ export interface TimelineProps {
   onSpeed: (speed: Speed) => void;
   onScrub: (tick: U64String) => void;
   onLive: () => void;
+  onCloseCapture: () => void;
   /** The core is not accepting commands (starting, recovering, or failed). */
   frozen?: boolean;
 }
@@ -36,10 +37,13 @@ export function Timeline({
   onSpeed,
   onScrub,
   onLive,
+  onCloseCapture,
   frozen = false,
 }: TimelineProps) {
   const disabled = timeline === null || frozen;
   const reviewing = timeline?.mode === 'review';
+  // A recorded capture is always a read-only journal prefix; its end stands in for live.
+  const capture = timeline?.capture != null;
   const atLive = timeline !== null && timeline.tick === timeline.live_tick;
   const value = timeline ? sliderValue(timeline.tick) : null;
   const max = timeline ? sliderValue(timeline.live_tick) : null;
@@ -49,7 +53,7 @@ export function Timeline({
       <div className="timeline-row">
         <button
           type="button"
-          disabled={disabled || (reviewing && atLive)}
+          disabled={disabled || (reviewing && atLive && !capture)}
           onClick={playing ? onPause : onPlay}
           title={playing ? 'Pause (Space)' : 'Play (Space)'}
         >
@@ -80,17 +84,20 @@ export function Timeline({
             ))}
           </select>
         </label>
-        <span className={`mode-badge mode-${timeline?.mode ?? 'live'}`} data-testid="timeline-mode">
-          {reviewing ? 'Reviewing history' : 'Live'}
+        <span
+          className={`mode-badge mode-${capture ? 'capture' : (timeline?.mode ?? 'live')}`}
+          data-testid="timeline-mode"
+        >
+          {capture ? 'Phone capture' : reviewing ? 'Reviewing history' : 'Live'}
         </span>
         {reviewing && (
           <button
             type="button"
             disabled={frozen}
             onClick={onLive}
-            title="Return to the live session (L)"
+            title={capture ? 'Show the end of the capture (L)' : 'Return to the live session (L)'}
           >
-            Return to live
+            {capture ? 'Capture end' : 'Return to live'}
           </button>
         )}
       </div>
@@ -116,10 +123,25 @@ export function Timeline({
           {reviewing && <span className="muted"> / {sceneTime(timeline.live_tick, tickMs)}</span>}
         </output>
       </div>
-      {reviewing && (
-        <p className="muted timeline-note">
-          Read-only replay of the journal. The live session is paused until you return to live.
-        </p>
+      {timeline?.capture ? (
+        <div className="capture-banner" data-testid="capture-banner">
+          <p role="status">
+            <strong>
+              {timeline.capture.known_cells} observed{' '}
+              {timeline.capture.known_cells === '1' ? 'cell' : 'cells'}
+            </strong>{' '}
+            at local origin, no surveyed or GPS alignment. Cyan dot marks camera.
+          </p>
+          <button type="button" disabled={frozen} onClick={onCloseCapture}>
+            Back to demo session
+          </button>
+        </div>
+      ) : (
+        reviewing && (
+          <p className="muted timeline-note">
+            Read-only replay of the journal. The live session is paused until you return to live.
+          </p>
+        )
       )}
     </div>
   );

@@ -1,17 +1,20 @@
 use verimap_domain::{
-    ApplyError, Changes, Command, CommandError, DomainError, EVENT_SCHEMA_VERSION,
+    ApplyError, Authority, Changes, Command, CommandError, DomainError, EVENT_SCHEMA_VERSION,
     EXPIRE_AFTER_TICKS, ObjectId, STALE_AFTER_TICKS, ScenePoint, SceneStore, Slot, TICK_MS,
 };
 use verimap_protocol::bridge::{
     CoreEvent, ErrorCode, PlacedPointDto, RequestError, UiRequest, parse_request,
 };
 use verimap_protocol::scene::{
-    AnnotationDto, ChunkDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto, ProblemDto,
-    SceneUpdateDto, SessionDto, TimelineDto, UnresolvedDto, ViewModeDto, chunk_key,
+    AnnotationDto, CaptureDto, ChunkDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto,
+    ProblemDto, SceneUpdateDto, SessionDto, SourceHealthDto, TimelineDto, UnresolvedDto,
+    ViewModeDto, chunk_key,
 };
 use verimap_protocol::site::SiteDto;
 use verimap_protocol::{PROTOCOL_VERSION, ProtocolVersion, U64String};
-use verimap_sim::{DEMO_SEED, LocalSession, SCENE_VERSION, SIMULATOR_VERSION};
+use verimap_sim::{
+    DEMO_SEED, IngestStats, LocalSession, SCENE_VERSION, SIMULATOR_VERSION, Unresolved,
+};
 
 /// Build identifier baked in at compile time from `VERIMAP_BUILD_ID`
 /// (set by the justfile from git), or `dev`.
@@ -30,14 +33,27 @@ struct Review {
     store: SceneStore,
 }
 
+/// A recorded phone capture replayed into its own authority. It is never
+/// written to the demo's durable journal, and closing it discards it.
+#[derive(Debug)]
+struct Capture {
+    positions: std::collections::BTreeMap<u64, ScenePoint>,
+    authority: Authority,
+    stats: IngestStats,
+    /// Always a journal prefix: a capture has no editable live view.
+    view: Review,
+}
+
 /// Core state for one worker: the negotiated protocol, the live local
-/// session, and an optional review of its history. Platform independent, so
-/// native tests cover exactly what the WASM build runs.
+/// session, an optional review of its history, and an optional recorded
+/// capture shown instead of both. Platform independent, so native tests
+/// cover exactly what the WASM build runs.
 #[derive(Debug, Default)]
 pub struct CoreSession {
     negotiated: Option<ProtocolVersion>,
     live: Option<LocalSession>,
     review: Option<Review>,
+    capture: Option<Capture>,
 }
 
 impl CoreSession {
@@ -69,10 +85,28 @@ impl CoreSession {
         let (Some(_), Some(live)) = (self.negotiated, self.live.as_mut()) else {
             return error(ErrorCode::HandshakeRequired, "send hello first");
         };
-        match handle_negotiated(live, &mut self.review, request) {
-            Ok(event) => event,
-            Err(e) => e.into(),
-        }
+        let result = match request {
+            UiRequest::OpenCapture { capture } => open_capture(&capture).map(|capture| {
+                let update = capture_update(&capture, None);
+                self.capture = Some(capture);
+                CoreEvent::Scene { update }
+            }),
+            UiRequest::CloseCapture {} => match self.capture.take() {
+                // The demo view comes back exactly as it was left.
+                Some(_) => Ok(CoreEvent::Scene {
+                    update: full_update(live, self.review.as_ref()),
+                }),
+                None => Err(RequestError::new(
+                    ErrorCode::WrongMode,
+                    "no capture is open",
+                )),
+            },
+            request => match self.capture.as_mut() {
+                Some(capture) => handle_capture(capture, request),
+                None => handle_negotiated(live, &mut self.review, request),
+            },
+        };
+        result.unwrap_or_else(Into::into)
     }
 
     fn hello(&mut self, ui_protocol: ProtocolVersion) -> CoreEvent {
@@ -100,6 +134,7 @@ impl CoreSession {
         self.negotiated = Some(ui_protocol);
         // A repeated hello returns to the live view.
         self.review = None;
+        self.capture = None;
         let store = live.authority().store();
         CoreEvent::Ready {
             protocol: PROTOCOL_VERSION,
@@ -149,7 +184,9 @@ fn handle_negotiated(
     let scene = |update| CoreEvent::Scene { update };
     match request {
         // Handled before negotiation.
-        UiRequest::Hello { .. } => Err(RequestError::new(ErrorCode::Internal, "unexpected hello")),
+        UiRequest::Hello { .. } | UiRequest::OpenCapture { .. } | UiRequest::CloseCapture {} => {
+            Err(RequestError::new(ErrorCode::Internal, "unexpected request"))
+        }
         UiRequest::Advance {
             ticks,
             camera_fault,
@@ -270,65 +307,20 @@ fn handle_negotiated(
                 .map_err(command_error)?;
             Ok(scene(delta_update(live, None, &changes)))
         }
-        UiRequest::InspectEntity { id } => {
-            let id = object_id(&id)?;
-            let store = view_store(live, review.as_ref());
-            let Some((revision, entity)) = store.entity(&id) else {
-                let code = match store.entity_slot(&id) {
-                    Slot::Deleted { .. } => ErrorCode::Deleted,
-                    _ => ErrorCode::NotFound,
-                };
-                return Err(RequestError::new(code, format!("{id} is not in this view")));
-            };
-            Ok(CoreEvent::EntityDetail {
-                detail: EntityDetailDto {
-                    entity: EntityDto::new(entity, revision, store.tick()),
-                    history: entity.history().map(FixDto::from).collect(),
-                    unresolved: live
-                        .unresolved()
-                        .iter()
-                        .rev()
-                        .filter(|o| {
-                            o.received_tick <= store.tick() && o.entity.as_ref() == Some(&id)
-                        })
-                        .take(16)
-                        .map(|o| UnresolvedDto {
-                            acquired_tick: o.acquired_tick.into(),
-                            received_tick: o.received_tick.into(),
-                            source_id: o.image.track.source.clone(),
-                            source_session: o.image.track.session,
-                            local_track: o.image.track.local,
-                            confidence_bp: o.image.confidence_bp,
-                        })
-                        .collect(),
-                },
-            })
-        }
+        UiRequest::InspectEntity { id } => entity_detail(
+            view_store(live, review.as_ref()),
+            &object_id(&id)?,
+            live.unresolved(),
+        ),
         UiRequest::Review { tick } => {
-            let authority = live.authority();
-            let tick = tick.0.min(authority.store().tick());
-            // The journal is in tick order: include every event at or
-            // before `tick`.
-            let n = authority.journal().partition_point(|e| e.tick <= tick);
-            let sequence = u64::try_from(n).unwrap_or(u64::MAX);
-            let store = authority.replay_to(sequence).map_err(replay_error)?;
-            let r = review.insert(Review { store });
+            let r = review.insert(review_at(live.authority(), tick.0)?);
             Ok(scene(full_update(live, Some(r))))
         }
         UiRequest::ReviewStep { ticks } => {
             let Some(r) = review.as_mut() else {
                 return Err(RequestError::new(ErrorCode::WrongMode, "not reviewing"));
             };
-            let journal = live.authority().journal();
-            let target = r.store.tick().saturating_add(u64::from(ticks));
-            let from = usize::try_from(r.store.last_sequence()).unwrap_or(usize::MAX);
-            let mut changes = Changes::default();
-            for event in journal.get(from..).unwrap_or(&[]) {
-                if event.tick > target {
-                    break;
-                }
-                changes.merge(r.store.apply(event).map_err(replay_error)?);
-            }
+            let changes = review_step(live.authority(), r, ticks)?;
             Ok(scene(delta_update(live, Some(r), &changes)))
         }
         UiRequest::GoLive {} => {
@@ -351,14 +343,152 @@ fn handle_negotiated(
             *review = None;
             Ok(scene(update))
         }
-        UiRequest::StateHash {} => {
-            let store = view_store(live, review.as_ref());
-            Ok(CoreEvent::StateHash {
-                tick: store.tick().into(),
-                sequence: store.last_sequence().into(),
-                hash: format!("{:016x}", store.state_hash()),
-            })
+        UiRequest::StateHash {} => Ok(hash_event(view_store(live, review.as_ref()))),
+    }
+}
+
+/// Requests while a capture is open. Only views of its journal are allowed:
+/// the capture has no simulator, no operator layer and nothing to save.
+fn handle_capture(capture: &mut Capture, request: UiRequest) -> Result<CoreEvent, RequestError> {
+    let scene = |update| CoreEvent::Scene { update };
+    match request {
+        UiRequest::Review { tick } => {
+            capture.view = review_at(&capture.authority, tick.0)?;
+            Ok(scene(capture_update(capture, None)))
         }
+        UiRequest::ReviewStep { ticks } => {
+            let changes = review_step(&capture.authority, &mut capture.view, ticks)?;
+            Ok(scene(capture_update(capture, Some(&changes))))
+        }
+        // The end of the recording stands in for "live".
+        UiRequest::GoLive {} => {
+            capture.view = Review {
+                store: capture.authority.store().clone(),
+            };
+            Ok(scene(capture_update(capture, None)))
+        }
+        // The replay keeps no image-only history to attach.
+        UiRequest::InspectEntity { id } => {
+            entity_detail(&capture.view.store, &object_id(&id)?, &[])
+        }
+        UiRequest::StateHash {} => Ok(hash_event(&capture.view.store)),
+        _ => Err(RequestError::new(
+            ErrorCode::WrongMode,
+            "a recorded phone capture is open and read-only; return to the demo session first",
+        )),
+    }
+}
+
+/// Validates and replays a phone-v1 sidecar in Rust; the UI only moves
+/// the text. Any failure leaves the demo session and open capture as they were.
+fn open_capture(json: &str) -> Result<Capture, RequestError> {
+    use verimap_sim::phone::{self, ReplayError};
+    let mut positions = std::collections::BTreeMap::new();
+    let (authority, stats) = phone::replay_with_positions(json.as_bytes(), |tick, point| {
+        positions.insert(tick, point);
+    })
+    .map_err(|e| match e {
+        ReplayError::TooLarge => RequestError::new(
+            ErrorCode::RequestTooLarge,
+            format!(
+                "phone capture exceeds the {} MiB input budget",
+                phone::MAX_BYTES / (1024 * 1024)
+            ),
+        ),
+        ReplayError::Header => RequestError::new(
+            ErrorCode::Rejected,
+            "not a phone-v1 capture of this site: malformed JSON, an unknown field, \
+             or an invalid format, site, calibration or frame list",
+        ),
+        ReplayError::Frame(tick) => RequestError::new(
+            ErrorCode::Rejected,
+            format!("phone capture frame at tick {tick} has an invalid tick, pose or detection"),
+        ),
+        ReplayError::Command(e) => {
+            RequestError::new(command_code(&e), format!("phone capture rejected: {e}"))
+        }
+    })?;
+    let view = Review {
+        store: authority.store().clone(),
+    };
+    Ok(Capture {
+        positions,
+        authority,
+        stats,
+        view,
+    })
+}
+
+/// The state after every journal event at or before `tick`, clamped to the
+/// authority's current tick.
+fn review_at(authority: &Authority, tick: u64) -> Result<Review, RequestError> {
+    let tick = tick.min(authority.store().tick());
+    // The journal is in tick order: include every event at or before `tick`.
+    let n = authority.journal().partition_point(|e| e.tick <= tick);
+    let sequence = u64::try_from(n).unwrap_or(u64::MAX);
+    let store = authority.replay_to(sequence).map_err(replay_error)?;
+    Ok(Review { store })
+}
+
+/// Applies the journal events within the next `ticks` to the review.
+fn review_step(authority: &Authority, r: &mut Review, ticks: u32) -> Result<Changes, RequestError> {
+    let mut target = r.store.tick().saturating_add(u64::from(ticks));
+    let from = usize::try_from(r.store.last_sequence()).unwrap_or(usize::MAX);
+    let mut changes = Changes::default();
+    let events = authority.journal().get(from..).unwrap_or(&[]);
+    // Phone exposures can be separated by gaps. A positive step must
+    // reach at least the next recorded tick or playback would stall.
+    if let Some(next) = events.first() {
+        target = target.max(next.tick);
+    }
+    for event in events {
+        if event.tick > target {
+            break;
+        }
+        changes.merge(r.store.apply(event).map_err(replay_error)?);
+    }
+    Ok(changes)
+}
+
+fn entity_detail(
+    store: &SceneStore,
+    id: &ObjectId,
+    unresolved: &[Unresolved],
+) -> Result<CoreEvent, RequestError> {
+    let Some((revision, entity)) = store.entity(id) else {
+        let code = match store.entity_slot(id) {
+            Slot::Deleted { .. } => ErrorCode::Deleted,
+            _ => ErrorCode::NotFound,
+        };
+        return Err(RequestError::new(code, format!("{id} is not in this view")));
+    };
+    Ok(CoreEvent::EntityDetail {
+        detail: EntityDetailDto {
+            entity: EntityDto::new(entity, revision, store.tick()),
+            history: entity.history().map(FixDto::from).collect(),
+            unresolved: unresolved
+                .iter()
+                .rev()
+                .filter(|o| o.received_tick <= store.tick() && o.entity.as_ref() == Some(id))
+                .take(16)
+                .map(|o| UnresolvedDto {
+                    acquired_tick: o.acquired_tick.into(),
+                    received_tick: o.received_tick.into(),
+                    source_id: o.image.track.source.clone(),
+                    source_session: o.image.track.session,
+                    local_track: o.image.track.local,
+                    confidence_bp: o.image.confidence_bp,
+                })
+                .collect(),
+        },
+    })
+}
+
+fn hash_event(store: &SceneStore) -> CoreEvent {
+    CoreEvent::StateHash {
+        tick: store.tick().into(),
+        sequence: store.last_sequence().into(),
+        hash: format!("{:016x}", store.state_hash()),
     }
 }
 
@@ -424,12 +554,71 @@ fn view_store<'a>(live: &'a LocalSession, review: Option<&'a Review>) -> &'a Sce
     review.map_or_else(|| live.authority().store(), |r| &r.store)
 }
 
-fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
-    let authority = live.authority();
-    let view = view_store(live, review);
+/// What a scene update describes: the demo session or an open capture.
+struct Source<'a> {
+    authority: &'a Authority,
+    stats: IngestStatsDto,
+    archive_objects: usize,
+    /// Exposures in the capture, when this is one.
+    capture: Option<&'a Capture>,
+}
+
+impl<'a> Source<'a> {
+    fn demo(live: &'a LocalSession) -> Self {
+        Self {
+            authority: live.authority(),
+            stats: stats(live),
+            archive_objects: live.archive_objects(),
+            capture: None,
+        }
+    }
+
+    fn capture(capture: &'a Capture) -> Self {
+        let s = capture.stats;
+        Self {
+            authority: &capture.authority,
+            // A recording has no live adapters, queues or injected faults.
+            stats: IngestStatsDto {
+                queue_input_peak: 0,
+                queue_input_limit: 0,
+                queue_normalized_peak: 0,
+                queue_normalized_limit: 0,
+                queue_dropped: 0,
+                queue_backpressure: 0,
+                freshness_ticks: freshness(capture.authority.store()),
+                camera_faults: 0.into(),
+                pose_faults: 0.into(),
+                pose_health: SourceHealthDto::Missing,
+                detector_health: SourceHealthDto::Missing,
+                received: s.received.into(),
+                unresolved: s.unresolved.into(),
+                accepted: s.accepted.into(),
+                rejected: s.rejected.into(),
+                duplicates: s.duplicates.into(),
+                late: s.late.into(),
+                poses: s.poses.into(),
+            },
+            // Captures cannot be exported as demo session files.
+            archive_objects: 0,
+            capture: Some(capture),
+        }
+    }
+}
+
+fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto {
+    let authority = source.authority;
     let n = |v: usize| U64String(u64::try_from(v).unwrap_or(u64::MAX));
     TimelineDto {
-        mode: if review.is_some() {
+        capture: source.capture.map(|capture| CaptureDto {
+            camera: capture
+                .positions
+                .range(..=view.tick())
+                .next_back()
+                .map(|(_, point)| point.into()),
+            frames: capture.stats.poses.into(),
+            known_cells: n(known_cells(view)),
+        }),
+        mode: if reviewing {
             ViewModeDto::Review
         } else {
             ViewModeDto::Live
@@ -440,15 +629,32 @@ fn timeline(live: &LocalSession, review: Option<&Review>) -> TimelineDto {
         live_sequence: authority.store().last_sequence().into(),
         journal_events: n(authority.journal().len()),
         journal_limit: n(authority.journal_limit()),
-        archive_objects: n(live.archive_objects()),
+        archive_objects: n(source.archive_objects),
         archive_object_limit: n(verimap_sim::ARCHIVE_OBJECT_LIMIT),
     }
+}
+
+/// Distinct observed square metres, observed-empty cells included.
+fn known_cells(store: &SceneStore) -> usize {
+    store
+        .chunks()
+        .flat_map(|(_, chunk)| chunk.cells())
+        .filter(|cell| cell.is_known())
+        .count()
+}
+
+/// Age of the freshest retained track, if any.
+fn freshness(store: &SceneStore) -> Option<u32> {
+    store
+        .entities()
+        .map(|(_, entity)| entity.latest().acquired_tick)
+        .max()
+        .map(|tick| u32::try_from(store.tick().saturating_sub(tick)).unwrap_or(u32::MAX))
 }
 
 fn stats(live: &LocalSession) -> IngestStatsDto {
     let s = live.stats();
     let queues = live.queue_stats();
-    let store = live.authority().store();
     IngestStatsDto {
         queue_input_peak: queues.input_peak,
         queue_input_limit: LocalSession::INPUT_LIMIT,
@@ -456,11 +662,7 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
         queue_normalized_limit: LocalSession::NORMALIZED_LIMIT,
         queue_dropped: queues.dropped,
         queue_backpressure: queues.backpressure,
-        freshness_ticks: store
-            .entities()
-            .map(|(_, entity)| entity.latest().acquired_tick)
-            .max()
-            .map(|tick| u32::try_from(store.tick().saturating_sub(tick)).unwrap_or(u32::MAX)),
+        freshness_ticks: freshness(live.authority().store()),
         camera_faults: live.fault_counts().0.into(),
         pose_faults: live.fault_counts().1.into(),
         pose_health: live.pose_health().into(),
@@ -475,40 +677,47 @@ fn stats(live: &LocalSession) -> IngestStatsDto {
     }
 }
 
-/// The complete view.
+/// The complete view of the demo session.
 fn full_update(live: &LocalSession, review: Option<&Review>) -> SceneUpdateDto {
-    let store = view_store(live, review);
-    SceneUpdateDto {
-        replace: true,
-        depth_preview: review
-            .is_none()
-            .then(|| live.depth_preview().1.iter().map(Into::into).collect()),
-        timeline: timeline(live, review),
-        stats: stats(live),
-        entities: store
-            .entities()
-            .map(|(r, e)| EntityDto::new(e, r, store.tick()))
-            .collect(),
-        removed_entities: Vec::new(),
-        annotations: store
-            .annotations()
-            .map(|(r, a)| AnnotationDto::new(a, r))
-            .collect(),
-        removed_annotations: Vec::new(),
-        chunks: store.chunks().map(|(r, c)| ChunkDto::new(c, r)).collect(),
-        removed_chunks: Vec::new(),
-        problem: None,
-    }
+    let mut update = scene_update(
+        Source::demo(live),
+        view_store(live, review),
+        review.is_some(),
+        None,
+    );
+    update.depth_preview = review
+        .is_none()
+        .then(|| live.depth_preview().1.iter().map(Into::into).collect());
+    update
 }
 
-/// The objects in `changes`, as they are now in the view.
+/// The demo objects in `changes`, as they are now in the view.
 fn delta_update(live: &LocalSession, review: Option<&Review>, changes: &Changes) -> SceneUpdateDto {
-    let store = view_store(live, review);
+    scene_update(
+        Source::demo(live),
+        view_store(live, review),
+        review.is_some(),
+        Some(changes),
+    )
+}
+
+/// The capture's view: complete, or only the objects in `changes`.
+fn capture_update(capture: &Capture, changes: Option<&Changes>) -> SceneUpdateDto {
+    scene_update(Source::capture(capture), &capture.view.store, true, changes)
+}
+
+/// The complete `store` without `changes`, otherwise the changed objects.
+fn scene_update(
+    source: Source,
+    store: &SceneStore,
+    reviewing: bool,
+    changes: Option<&Changes>,
+) -> SceneUpdateDto {
     let mut update = SceneUpdateDto {
-        replace: false,
+        replace: changes.is_none(),
         depth_preview: None,
-        timeline: timeline(live, review),
-        stats: stats(live),
+        timeline: timeline(&source, store, reviewing),
+        stats: source.stats,
         entities: Vec::new(),
         removed_entities: Vec::new(),
         annotations: Vec::new(),
@@ -516,6 +725,18 @@ fn delta_update(live: &LocalSession, review: Option<&Review>, changes: &Changes)
         chunks: Vec::new(),
         removed_chunks: Vec::new(),
         problem: None,
+    };
+    let Some(changes) = changes else {
+        update.entities = store
+            .entities()
+            .map(|(r, e)| EntityDto::new(e, r, store.tick()))
+            .collect();
+        update.annotations = store
+            .annotations()
+            .map(|(r, a)| AnnotationDto::new(a, r))
+            .collect();
+        update.chunks = store.chunks().map(|(r, c)| ChunkDto::new(c, r)).collect();
+        return update;
     };
     for id in &changes.chunks {
         match store.chunk(id) {
@@ -1241,5 +1462,176 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(unexpected.code, ErrorCode::Internal);
+    }
+
+    const PHONE: &str = include_str!("../../../fixtures/replay/phone-v1.json");
+
+    fn open(s: &mut CoreSession, capture: &str) -> CoreEvent {
+        s.handle(UiRequest::OpenCapture {
+            capture: capture.to_owned(),
+        })
+    }
+
+    fn phone_edited(pointer: &str, value: serde_json::Value) -> String {
+        let mut json: serde_json::Value = serde_json::from_str(PHONE).unwrap();
+        *json.pointer_mut(pointer).unwrap() = value;
+        json.to_string()
+    }
+
+    fn capture(cells: u64, east: i64) -> Option<CaptureDto> {
+        Some(CaptureDto {
+            camera: Some((&ScenePoint::new(east, 1500, 4000).unwrap()).into()),
+            frames: 3.into(),
+            known_cells: cells.into(),
+        })
+    }
+
+    #[test]
+    fn a_phone_capture_replays_in_isolation_and_returns_to_the_demo() {
+        let mut s = ready();
+        update(send(&mut s, r#"{"type":"advance","ticks":5}"#));
+        let demo_events = s.journal_since(0).to_vec();
+        let demo_hash = state_hash(&mut s);
+
+        let opened = update(open(&mut s, PHONE));
+        assert!(opened.replace);
+        assert_eq!(opened.timeline.mode, ViewModeDto::Review);
+        assert_eq!(opened.timeline.capture, capture(3, 1500));
+        assert_eq!(opened.timeline.tick.0, 4);
+        assert_eq!(opened.timeline.live_tick.0, 4);
+        assert_eq!(opened.timeline.journal_events.0, 8);
+        assert_eq!(opened.timeline.archive_objects.0, 0);
+        assert_eq!((opened.entities.len(), opened.chunks.len()), (2, 2));
+        assert_eq!(opened.depth_preview, None);
+        assert_eq!(opened.stats.poses.0, 3);
+        assert_eq!(opened.stats.unresolved.0, 1);
+        assert_eq!(opened.stats.pose_health, SourceHealthDto::Missing);
+        assert_eq!(opened.stats.freshness_ticks, Some(2));
+        assert_eq!(state_hash(&mut s), "ce8301a71f179380");
+        // The demo journal, and therefore its durable prefix, is untouched.
+        assert_eq!(s.journal_since(0), demo_events.as_slice());
+
+        for refused in [
+            r#"{"type":"advance","ticks":1}"#,
+            r#"{"type":"add_marker","label":"M","at":{"position":{"x_m":0,"y_m":0,"z_m":0},"placement":"ground_plane"}}"#,
+            r#"{"type":"export_session"}"#,
+            r#"{"type":"import_session","archive":"","observations":false}"#,
+        ] {
+            assert_eq!(error_code(send(&mut s, refused)), ErrorCode::WrongMode);
+        }
+
+        // Scrub to the first exposure: the journal prefix through sequence 3.
+        let first = update(send(&mut s, r#"{"type":"review","tick":"1"}"#));
+        assert!(first.replace);
+        assert_eq!(first.timeline.sequence.0, 3);
+        assert_eq!(first.timeline.capture, capture(1, -500));
+        assert_eq!((first.entities.len(), first.chunks.len()), (1, 1));
+        let car = first.entities[0].id.clone();
+
+        let stepped = update(send(&mut s, r#"{"type":"review_step","ticks":100}"#));
+        assert!(!stepped.replace);
+        assert_eq!(stepped.timeline.tick.0, 4);
+        assert_eq!(stepped.timeline.capture, capture(3, 1500));
+        assert_eq!(stepped.entities.len(), 2);
+        assert_eq!(stepped.chunks.len(), 1);
+
+        let inspect = format!(r#"{{"type":"inspect_entity","id":"{car}"}}"#);
+        match send(&mut s, &inspect) {
+            CoreEvent::EntityDetail { detail } => {
+                assert_eq!(detail.history.len(), 2);
+                assert!(detail.unresolved.is_empty());
+            }
+            other => panic!("expected detail, got {other:?}"),
+        }
+        let missing = r#"{"type":"inspect_entity","id":"trk:99"}"#;
+        assert_eq!(error_code(send(&mut s, missing)), ErrorCode::NotFound);
+
+        update(send(&mut s, r#"{"type":"review","tick":"0"}"#));
+        let end = update(send(&mut s, r#"{"type":"go_live"}"#));
+        assert_eq!(end.timeline.mode, ViewModeDto::Review);
+        assert_eq!(end.timeline.capture, capture(3, 1500));
+        assert_eq!(state_hash(&mut s), "ce8301a71f179380");
+
+        let gap = update(send(&mut s, r#"{"type":"review","tick":"3"}"#));
+        assert_eq!(gap.timeline.tick.0, 2);
+        assert_eq!(gap.timeline.capture, capture(3, 500));
+        let next = update(send(&mut s, r#"{"type":"review_step","ticks":1}"#));
+        assert_eq!(next.timeline.tick.0, 4);
+        let at_end = update(send(&mut s, r#"{"type":"review_step","ticks":1}"#));
+        assert_eq!(at_end.timeline, next.timeline);
+        let back = update(send(&mut s, r#"{"type":"close_capture"}"#));
+        assert!(back.replace);
+        assert_eq!(back.timeline.capture, None);
+        assert_eq!(back.timeline.mode, ViewModeDto::Live);
+        assert_eq!(state_hash(&mut s), demo_hash);
+        let again = send(&mut s, r#"{"type":"close_capture"}"#);
+        assert_eq!(error_code(again), ErrorCode::WrongMode);
+    }
+
+    #[test]
+    fn closing_a_capture_restores_the_demo_review_and_hello_discards_it() {
+        let mut s = ready();
+        update(send(&mut s, r#"{"type":"advance","ticks":3}"#));
+        update(send(&mut s, r#"{"type":"review","tick":"1"}"#));
+        update(open(&mut s, PHONE));
+        let back = update(send(&mut s, r#"{"type":"close_capture"}"#));
+        assert_eq!(back.timeline.mode, ViewModeDto::Review);
+        assert_eq!(back.timeline.tick.0, 1);
+
+        update(open(&mut s, PHONE));
+        let hello = hello(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor);
+        assert!(matches!(send(&mut s, &hello), CoreEvent::Ready { .. }));
+        let u = update(send(&mut s, r#"{"type":"go_live"}"#));
+        assert_eq!(u.timeline.capture, None);
+    }
+
+    #[test]
+    fn malformed_and_oversized_captures_are_refused_without_changing_the_view() {
+        let mut s = CoreSession::new();
+        let refused = open(&mut s, PHONE);
+        assert_eq!(error_code(refused), ErrorCode::HandshakeRequired);
+        let mut s = ready();
+        let demo = state_hash(&mut s);
+        let too_large = " ".repeat(verimap_sim::phone::MAX_BYTES + 1);
+        for (input, code) in [
+            (too_large, ErrorCode::RequestTooLarge),
+            ("{".to_owned(), ErrorCode::Rejected),
+            (
+                phone_edited("/site", "elsewhere".into()),
+                ErrorCode::Rejected,
+            ),
+            (
+                phone_edited("/frames/1/tick", 1.into()),
+                ErrorCode::Rejected,
+            ),
+            (
+                phone_edited("/frames/1/surface/0/occupancy_bp", 10001.into()),
+                ErrorCode::InvalidField,
+            ),
+        ] {
+            match open(&mut s, &input) {
+                CoreEvent::Error { code: got, message } => {
+                    assert_eq!(got, code);
+                    assert!(
+                        message.contains("phone") || message.contains("MiB"),
+                        "{message}"
+                    );
+                }
+                other => panic!("expected an error, got {other:?}"),
+            }
+            assert_eq!(state_hash(&mut s), demo);
+        }
+        // Over the small-request path the same validation applies.
+        let small = r#"{"type":"open_capture","capture":"{}"}"#;
+        assert_eq!(error_code(send(&mut s, small)), ErrorCode::Rejected);
+
+        // A failed replacement keeps the capture already open.
+        update(open(&mut s, PHONE));
+        assert_eq!(error_code(open(&mut s, "[]")), ErrorCode::Rejected);
+        assert_eq!(state_hash(&mut s), "ce8301a71f179380");
+
+        let live = s.live.as_mut().unwrap();
+        let unexpected = handle_negotiated(live, &mut None, UiRequest::CloseCapture {});
+        assert_eq!(unexpected.unwrap_err().code, ErrorCode::Internal);
     }
 }
