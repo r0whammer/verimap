@@ -37,6 +37,7 @@ be `null`; the desktop rejects missing and extra fields.
 {"v":1,"kind":"orientation","seq":"…","t_us":"…","absolute":bool,"quat_xyzw":[x,y,z,w]}
 {"v":1,"kind":"motion","seq":"…","t_us":"…","accel_mps2":[x,y,z]|null,"accel_incl_gravity_mps2":[x,y,z]|null,"gyro_rps":[x,y,z]|null,"interval_ms":n}
 {"v":1,"kind":"screen","seq":"…","t_us":"…","angle_deg":0|90|180|270}
+{"v":1,"kind":"visibility","seq":"…","t_us":"…","state":"paused"|"resumed"}
 ```
 
 `screen` was added to v1 on 2026-12-15 as an additive kind; a receiver
@@ -52,6 +53,39 @@ records the phone-perf origin against the phone's wall clock (no claim that
 the phone wall clock is synchronised with anything). `ua` is
 `navigator.userAgent` truncated to 200 Unicode code points (not UTF-16 code
 units, so a truncated string never contains a lone surrogate).
+
+### Hiding and resuming a paired phone
+
+`visibility` is an additive v1 kind. Update both pages and the WASM together.
+The phone disables its video track, stops sensor collection and sends
+`paused` when hidden. On return it sends `resumed` before enabling video
+and restarting the sensors, including a new screen reading when available.
+Both transitions use the existing source, sequence and phone clock. They
+bypass motion and orientation throttling. A failed transition send ends
+the session. Hiding during local recording still stops recording, and
+leaving the page still ends the call.
+
+The viewer shows **Phone paused** only on an explicit message. On resume
+it reports the gap between the two phone timestamps in milliseconds,
+separately from lost sequences, stalled video and connection loss. This
+measures elapsed phone performance time, which may exclude device sleep.
+Some browsers can suspend the page before it sends anything or terminate
+the connection while locked. Pair again if the call ends.
+
+Rust requires alternating transitions starting with `paused`, advancing
+sequence numbers and nondecreasing transition times. Samples while paused,
+or stamped at or before resume, are refused (`visibility_conflict`). A GPS fix whose
+`fix_unix_ms` is at or before the newest fix accepted before the pause is
+also refused, so a cached position delivered after resume with a fresh
+`t_us` cannot move the pose. Both values come from the phone wall clock;
+a wall-clock step backwards during the pause would refuse fresh fixes
+until the clock passes the old fix time. The phone also discards callbacks
+from stopped GPS watches and fixes dated before restart.
+The scene, anchor and trail survive. Motion timing, orientation and screen
+history restart. Depth needs fresh orientation and, outdoors, a fresh GPS
+pose. Both waiting and delayed depth frames are refused while paused or
+when their capture time minus clock uncertainty is at or before resume.
+This relies on the reported capture estimate and uncertainty.
 
 ### Sequencing
 
@@ -137,7 +171,7 @@ statistics.
 | GPS                   | as delivered by `watchPosition`, never throttled                          |
 | Drop motion when      | `bufferedAmount` > 64 KiB                                                 |
 | Drop orientation when | `bufferedAmount` > 256 KiB                                                |
-| GPS and hello         | never dropped for back-pressure                                           |
+| GPS, hello, visibility | never dropped for back-pressure                                           |
 | Message size          | > 2048 bytes is not sent (counted)                                        |
 | Sensor detection      | no usable event after 4 s → "No motion sensors" / "No orientation sensor" |
 
@@ -162,7 +196,7 @@ honest.
 | --------------------- | ------------------------------------------------- |
 | message               | text, ≤ 2048 UTF-8 bytes, JSON object             |
 | `v`                   | exactly `1`                                       |
-| `kind`                | `hello`, `gps`, `orientation`, `motion`, `screen` |
+| `kind`                | `hello`, `gps`, `orientation`, `motion`, `screen`, `visibility` |
 | fields                | exactly the set for the kind                      |
 | u64 strings           | as above                                          |
 | `source`              | 32 lowercase hex digits                           |

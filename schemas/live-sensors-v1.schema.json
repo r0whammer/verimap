@@ -259,6 +259,10 @@
         "unresolved": {
           "description": "Newest fixes that could not be placed: before the anchor or without\nan ellipsoidal altitude.",
           "$ref": "#/$defs/U64String"
+        },
+        "visibility": {
+          "description": "Accepted phone visibility changes.",
+          "$ref": "#/$defs/U64String"
         }
       },
       "additionalProperties": false,
@@ -272,6 +276,7 @@
         "orientation",
         "motion",
         "screen",
+        "visibility",
         "poses",
         "unresolved",
         "pose_rejected",
@@ -462,6 +467,11 @@
           "description": "`t_us` earlier than the hello's.",
           "type": "string",
           "const": "before_hello"
+        },
+        {
+          "description": "Paused, or capture could precede the latest resume.",
+          "type": "string",
+          "const": "visibility_conflict"
         },
         {
           "description": "No admitted pose (GPS mode before a good fix), or the newest GPS\npose is more than 2 s from the frame.",
@@ -1159,6 +1169,43 @@
           ]
         },
         {
+          "description": "Phone page visibility change on the ordered sensor channel.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "visibility"
+            },
+            "seq": {
+              "description": "Per-source message sequence.",
+              "$ref": "#/$defs/U64String"
+            },
+            "state": {
+              "description": "Whether collection stopped or restarted.",
+              "$ref": "#/$defs/PhoneState"
+            },
+            "t_us": {
+              "description": "`phone-perf` microseconds of the change.",
+              "$ref": "#/$defs/U64String"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "seq",
+            "t_us",
+            "state"
+          ]
+        },
+        {
           "description": "Screen orientation: the W3C `screen.orientation.angle`. Sent after\nthe hello and on every change. Browsers rotate camera frames with\nthe screen, so this fixes the image axes relative to the device.",
           "type": "object",
           "properties": {
@@ -1454,6 +1501,11 @@
           "const": "before_hello"
         },
         {
+          "description": "Out-of-order visibility change, paused input or a sample from before resume.",
+          "type": "string",
+          "const": "visibility_conflict"
+        },
+        {
           "description": "The pose failed scene normalization (outside the live site, or an\nuncertainty beyond the scene limit).",
           "type": "string",
           "const": "pose_rejected"
@@ -1576,6 +1628,21 @@
         "tick",
         "journal_events",
         "counts"
+      ]
+    },
+    "PhoneState": {
+      "description": "Explicit phone page transitions, independent of transport health.",
+      "oneOf": [
+        {
+          "description": "The page was hidden.",
+          "type": "string",
+          "const": "paused"
+        },
+        {
+          "description": "The page became visible again.",
+          "type": "string",
+          "const": "resumed"
+        }
       ]
     },
     "PointMmDto": {

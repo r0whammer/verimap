@@ -4,7 +4,7 @@
 // in crates/verimap-protocol/src/recording.rs; message contents are not
 // interpreted here: replay feeds them to the same Rust validation path.
 
-import { validateSensorMessage } from './live-sensors-view.mjs';
+import { createSensorSetup } from './live-sensors-view.mjs';
 
 export const RECORDING_FORMAT = 'verimap-live-recording';
 export const RECORDING_VERSION = 1;
@@ -358,8 +358,7 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
   let replay;
   let createdUnixMs;
   let loadId = 0;
-  let hello;
-  let screen;
+  let setup = createSensorSetup();
 
   function render(note) {
     const s = recorder.state();
@@ -388,11 +387,7 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
     }
     // The phone sends hello only once. Keep just the channel setup for
     // recordings begun after pairing, as the map does on a mode change.
-    if (typeof data !== 'string' || data.length > 2048) return;
-    if (!data.includes('"hello"') && !data.includes('"screen"')) return;
-    const kind = validateSensorMessage(data).message?.kind;
-    if (kind === 'hello') hello ??= data;
-    if (kind === 'screen') screen = data;
+    setup.receive(data);
   };
   function attach(next) {
     if (channel) detach();
@@ -403,7 +398,7 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
   function detach() {
     channel?.removeEventListener('message', onMessage);
     channel = undefined;
-    hello = screen = undefined;
+    setup = createSensorSetup();
     if (recorder.state().recording) {
       recorder.stop();
       render();
@@ -424,7 +419,7 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
     )
       return;
     createdUnixMs = Date.now();
-    recorder.start([hello, screen].filter(Boolean));
+    recorder.start(setup.messages());
     render(channel ? undefined : 'Recording: waiting for a phone to pair.');
   };
   download.onclick = () => {
