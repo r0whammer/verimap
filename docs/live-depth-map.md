@@ -46,13 +46,15 @@ before pairing. Sensor-only recordings omit the depth grids.
    - **Back-projection:** every pixel whose fitted depth `Z = s / (d − t)` is in [0.3, 8] m becomes the point `camera + Z·r`. Points outside the site are skipped.
    - **Free space:** each accepted point's ray is marched from the camera
      across the 1 m grid, in integer millimetres, up to but not including the
-     cell that holds the point. Crossings are compared as exact fractions; an
-     exact corner steps diagonally. A traversed cell gets one free vote when
-     the ray's lowest height inside it is below the cell's fused top (cells
-     currently occupied) or less than 0.25 m above the floor (all other
-     cells, including unknown ones). Cells beyond an endpoint are never
-     touched. At most 1024 rays per frame are marched; a larger frame is
-     strided evenly in pixel order. A segment longer than 16 m on an axis is
+     cell that holds the point. Crossings are compared as exact fractions.
+     An exact corner steps diagonally. If the camera starts on a grid line
+     and the ray immediately leaves its cell, that cell gets no vote.
+     An occupied cell gets one free vote if the ray passes below its fused
+     top. Unknown and observed-empty cells get a vote only if the ray passes
+     less than 0.25 m above the floor, even if an old top is still recorded.
+     Cells beyond an endpoint are never touched. At most 1024 rays per frame
+     are marched, striding evenly in pixel order for larger frames.
+     A segment longer than 16 m on an axis is
      skipped, so each ray visits at most about 33 cells. Votes are judged
      against the fused evidence from before the frame.
    - **Cells:** a frame contributes to a 1 m cell when its points plus its
