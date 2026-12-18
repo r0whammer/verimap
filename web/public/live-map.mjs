@@ -283,6 +283,31 @@ export function ingestSummary(inbox, { transit = 0, dropped = 0, depthStalled = 
   return parts.join(' · ');
 }
 
+/**
+ * Indoor position line: assumed at the start until a relative pose producer
+ * (visual odometry) reports, then its tracking state. Lost tracking is its
+ * own state: the trail holds still and nothing is extrapolated.
+ */
+export function trackingSummary(relative, lastPose) {
+  if (!relative) return 'Position assumed at start (no visual tracking yet)';
+  const segment = relative.segment > 1 ? ' · segment ' + relative.segment : '';
+  if (relative.tracking === 'lost')
+    return 'Tracking lost (' + relative.source + ') · position held, not moving' + segment;
+  const p = lastPose?.position;
+  const metres = p ? Math.hypot(p.x_mm, p.y_mm) / 1000 : 0;
+  const poses = Number(relative.poses);
+  return (
+    [
+      (relative.tracking === 'limited' ? 'Tracking limited' : 'Visual tracking') +
+        ' (' +
+        relative.source +
+        ')',
+      poses + (poses === 1 ? ' pose' : ' poses'),
+      metres.toFixed(1) + ' m from start',
+    ].join(' · ') + segment
+  );
+}
+
 const MODE_KEY = 'verimap.live.mapMode';
 const HEIGHT_KEY = 'verimap.live.cameraHeightM';
 export const DEFAULT_CAMERA_HEIGHT_M = 1.4;
@@ -292,6 +317,7 @@ const DEPTH_REASONS = {
   before_hello: 'frame from before the sensors started',
   no_pose: 'no position yet',
   no_orientation: 'no orientation near the frame time',
+  tracking_lost: 'visual tracking lost at the frame time',
   relative_orientation: 'outdoor mode needs a compass orientation',
   few_ground_rays: 'tilt the phone down so the floor is visible',
   fit_failed: 'could not fit the floor; aim at open floor',
@@ -490,6 +516,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     relative,
     anchor,
     georeference,
+    tracking,
     spacing,
     depthPosted = 0,
     depthAcked = 0,
@@ -521,7 +548,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     ingestLine.textContent = '';
     path.length = 0;
     lastFix = lastOrientation = -Infinity;
-    heading = anchor = georeference = spacing = undefined;
+    heading = anchor = georeference = tracking = spacing = undefined;
     relative = false;
     chunks.clear();
     depthPosted = depthAcked = depthStalled = 0;
@@ -613,13 +640,18 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     return 'Camera ' + (Math.round(angle) % 360) + '°' + (relative ? ' (relative)' : '');
   }
   function refresh() {
-    if (!site) return;
+    if (!site) {
+      // Tracking can be lost before the first position draws the site.
+      if (mode === 'local' && tracking?.tracking === 'lost')
+        status.textContent = 'Tracking lost (' + tracking.source + ') · waiting for first position';
+      return;
+    }
     const now = performance.now();
     const angle = now - lastOrientation > 2000 ? null : heading;
     if (mode === 'local') {
       status.textContent = [
         'Local frame',
-        'Position assumed at start (no visual tracking yet)',
+        trackingSummary(tracking, path.at(-1)),
         camera(angle),
         georeference
           ? 'GPS reference ±' + georeference.h_acc_m.toFixed(0) + ' m'
@@ -762,6 +794,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       return;
     }
     if (data.georeference) georeference = data.georeference;
+    if (data.status?.relative) tracking = data.status.relative;
     if (data.orientation) {
       lastOrientation = performance.now();
       relative = mode === 'local' && !data.orientation.absolute;
@@ -797,6 +830,9 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   function postDepth() {
     if (!worker || depthHeld === undefined || depthPosted - depthAcked >= DEPTH_TRANSIT_LIMIT)
       return;
+    // Sensor messages received before the frame, including relative poses
+    // waiting for the periodic flush, reach the worker first.
+    flush();
     depthPosted += 1;
     worker.postMessage({ type: 'depth', frame: depthHeld });
     depthHeld = undefined;
@@ -819,6 +855,20 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     if (depthHeld !== undefined) depthStalled += 1;
     depthHeld = built.json;
     postDepth();
+    return true;
+  };
+  // External relative pose messages (docs/live-ingest.md#relative-pose)
+  // produced on this desktop, for example by an estimator on the frame tap,
+  // join the sensor stream here and reach the core's bounded inbox in order.
+  // Returns false when the map is closed or the transport is full.
+  disconnect.relativePose = (text) => {
+    if (closed || !worker || typeof text !== 'string' || text.length > 2048) return false;
+    if (posted - acked + batch.length >= TRANSIT_LIMIT) {
+      dropped += 1;
+      return false;
+    }
+    batch.push(text);
+    if (batch.length >= POST_BATCH) flush();
     return true;
   };
   // Messages waiting for the worker, so a replay can pace itself.

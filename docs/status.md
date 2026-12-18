@@ -467,6 +467,18 @@ Phone-path tracking: #63. Simulated LiDAR
   headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
   real phone video; the default field of view is a labelled guess, receive
   latency is assumed, and walking is not tracked.
+- Live depth free space (#101, [live-depth-map.md](live-depth-map.md#pipeline)):
+  each accepted depth ray (at most 1024 per frame, strided) is marched in
+  integer millimetres across the 1 m grid up to the cell before its
+  endpoint. A cell gets a free vote when the ray passes below its fused top,
+  or within 0.25 m of the floor for other cells; at most 16 votes per cell
+  and frame count, none where the same frame sees an elevated point, and
+  they fold in as non-elevated points. A moved obstacle therefore fades to
+  observed empty over a few frames, and unknown cells skimmed near the floor
+  become observed empty. Unit-tested with integer march cases (chunk
+  boundaries, negative coordinates, corners), the ray budget, a never-hit
+  traversed cell and a moved wall in a ray-cast room. Votes are 2D and trust
+  monocular depth along the whole ray; not checked on real phone video.
 - [Bounded live ingestion](live-ingest.md#bounded-inbox) (#19, live phone
   path): the map worker offers every sensor message to a 1024-message Rust
   inbox in `LiveSession` and drains one 256-message batch per task. When
@@ -502,8 +514,22 @@ Phone-path tracking: #63. Simulated LiDAR
   default on `live.html` (Map frame selector; Outdoor keeps first-fix GPS).
   Rust tests cover the origin pose, georeference rules and a full journal;
   `test-live-map.mjs` covers the indoor default, the reference and a
-  mid-stream switch to GPS. Positions are assumed, not measured: walking
-  indoors needs visual odometry, which is not implemented.
+  mid-stream switch to GPS. Positions are assumed, not measured, unless a
+  relative pose producer reports (next item).
+- External relative pose (VIO) samples (#100): live contract v1 kind
+  `relative_pose` (namespaced producer, own sequence, `phone-perf` capture
+  time, local-frame position, quaternion, σ, `tracking`/`limited`/`lost`,
+  reset) with typed refusals; in local mode `LiveSession` places them
+  through the shared normalizer as `relative_pose` poses, segment by
+  segment, and shows tracking loss as its own state; depth frames during a
+  loss are refused. The desktop page can inject them
+  (`injectRelativePose`). Rust tests and `test-live-map.mjs` (a synthetic
+  walk moving the indoor trail) cover it. Limits: no estimator exists yet
+  (#106), so only the synthetic fixture produces them; the producer's yaw
+  is assumed to match the scene axes; a reset assumes no motion since the
+  last pose; the quaternion is reported but depth still uses the phone
+  orientation; outdoors they are not placed; not tested with any real VIO
+  output or device.
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):
   A separate [map input capture](live-recording.md#verify-a-depth-map-offline)
   preserves the order of sensor batches, depth frames and inbox drains.

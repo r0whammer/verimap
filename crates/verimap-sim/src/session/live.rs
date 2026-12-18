@@ -26,8 +26,9 @@ use verimap_protocol::U64String;
 use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
     LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
-    LivePoseRejectDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto, LiveSample, LiveStatusDto,
-    OrientationSample, parse_live_message,
+    LivePoseRejectDto, LivePoseRelativeDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto,
+    LiveRelativeStatusDto, LiveSample, LiveStatusDto, OrientationSample, RelativePoseSample,
+    parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -63,6 +64,9 @@ pub const LIVE_Z_BOUNDS_MM: (i64, i64) = (-200_000, 300_000);
 pub const LIVE_SITE_ID: &str = "live-phone";
 /// Source identifier of live platform poses in the normalizer.
 pub const LIVE_POSE_SOURCE: &str = "phone-live-pose";
+/// Normalizer source of relative (VIO) poses, which have their own
+/// sequence space.
+pub const LIVE_RELATIVE_POSE_SOURCE: &str = "phone-live-relative-pose";
 /// Retained samples per kind, including late ones.
 pub const HISTORY_LIMIT: usize = 512;
 /// Retained admitted poses.
@@ -180,6 +184,93 @@ struct Counts {
 /// Why processing stopped inside a batch.
 struct Stop(LiveRejectCode);
 
+/// The bound relative pose producer (docs/live-ingest.md#relative-pose).
+#[derive(Debug, Clone)]
+struct Relative {
+    /// Newest accepted sample, for duplicate detection and ordering.
+    last: RelativePoseSample,
+    segment: u32,
+    /// Scene position minus producer position for the current segment;
+    /// `None` until the segment's first pose places it.
+    offset_m: Option<[f64; 3]>,
+    samples: u64,
+    lost: u64,
+    resets: u64,
+    poses: u64,
+    unplaced: u64,
+    /// Tracking intervals, oldest first, bounded: each starts at hello or
+    /// at a sample that changed between lost and tracking.
+    history: VecDeque<Interval>,
+}
+
+/// A stretch of time in which the producer was continuously tracking
+/// (`tracking` or `limited`) or continuously lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Interval {
+    start_us: u64,
+    lost: bool,
+}
+
+/// Where a capture time falls in the relative tracking history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrackingSpan {
+    /// Tracking from `start_us` up to, excluding, `end_us` (open if `None`).
+    Tracking { start_us: u64, end_us: Option<u64> },
+    /// The producer reported tracking lost at that time.
+    Lost,
+    /// The time is older than every retained interval.
+    Expired,
+}
+
+impl Relative {
+    fn dto(&self) -> LiveRelativeStatusDto {
+        LiveRelativeStatusDto {
+            source: self.last.source.clone(),
+            tracking: self.last.tracking,
+            seq: self.last.seq.into(),
+            t_us: self.last.t_us.into(),
+            segment: self.segment,
+            samples: self.samples.into(),
+            lost: self.lost.into(),
+            resets: self.resets.into(),
+            poses: self.poses.into(),
+            unplaced: self.unplaced.into(),
+        }
+    }
+
+    /// The tracking interval containing `t_us`.
+    pub(crate) fn span_at(&self, t_us: u64) -> TrackingSpan {
+        let Some(i) = self.history.iter().rposition(|i| i.start_us <= t_us) else {
+            return TrackingSpan::Expired;
+        };
+        match self.history.get(i) {
+            Some(Interval {
+                lost: false,
+                start_us,
+            }) => TrackingSpan::Tracking {
+                start_us: *start_us,
+                end_us: self.history.get(i + 1).map(|next| next.start_us),
+            },
+            _ => TrackingSpan::Lost,
+        }
+    }
+
+    /// Records the sample at `t_us`; only a change between lost and
+    /// tracking starts a new interval, so repeated reports keep its start.
+    fn record(&mut self, t_us: u64, lost: bool) {
+        if self.history.back().is_some_and(|i| i.lost == lost) {
+            return;
+        }
+        if self.history.len() == HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+        self.history.push_back(Interval {
+            start_us: t_us,
+            lost,
+        });
+    }
+}
+
 /// One live phone stream feeding its own single-writer scene.
 #[derive(Debug, Clone)]
 pub struct LiveSession {
@@ -202,6 +293,8 @@ pub struct LiveSession {
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
     poses: VecDeque<LivePoseDto>,
+    /// The relative pose producer, once one has been accepted.
+    relative: Option<Relative>,
     /// Depth evidence per 1 m cell, fused across frames.
     depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
@@ -281,6 +374,7 @@ impl LiveSession {
             motion: VecDeque::new(),
             screen: VecDeque::new(),
             poses: VecDeque::new(),
+            relative: None,
             depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
@@ -397,6 +491,7 @@ impl LiveSession {
             Ok(LiveMessage::Sample { seq, t_us, sample }) => {
                 return self.sample(index, seq, t_us, sample, batch);
             }
+            Ok(LiveMessage::RelativePose(r)) => return self.relative_pose(index, r, batch),
         }
         Ok(())
     }
@@ -493,6 +588,115 @@ impl LiveSession {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// One relative pose sample: ordered per producer, then placed in the
+    /// scene frame through the normalizer (local mode only).
+    fn relative_pose(
+        &mut self,
+        index: u32,
+        r: RelativePoseSample,
+        batch: &mut LiveBatchDto,
+    ) -> Result<(), Stop> {
+        let Some(hello_us) = self.hello.as_ref().map(|h| h.t_us) else {
+            self.reject(batch, index, LiveRejectCode::NoHello, None);
+            return Ok(());
+        };
+        match self.relative.as_ref().map(|s| relative_order(&s.last, &r)) {
+            Some(Err(None)) => {
+                self.duplicate(batch);
+                return Ok(());
+            }
+            Some(Err(Some((code, field)))) => {
+                self.reject(batch, index, code, Some(field));
+                return Ok(());
+            }
+            None | Some(Ok(())) => {}
+        }
+        let Some(since_hello) = r.t_us.checked_sub(hello_us) else {
+            self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
+            return Ok(());
+        };
+        let tick = since_hello / TICK_US;
+        // Stage the producer's next state; nothing changes until the pose,
+        // if any, has passed the normalizer.
+        let previous = self.relative.as_ref();
+        let reset = previous.is_some() && r.reset;
+        let segment = previous.map_or(1, |s| s.segment.saturating_add(u32::from(reset)));
+        let offset_m = previous.and_then(|s| s.offset_m).filter(|_| !reset);
+        let placed = match (r.pose, self.policy, self.anchored.as_mut()) {
+            (Some(pose), AnchorPolicy::Local { .. }, Some(anchored)) => {
+                // A segment starts at the last admitted position: no motion
+                // is assumed between that pose and the producer's new origin.
+                let [px, py, pz] = pose.position_m;
+                let offset = offset_m.unwrap_or_else(|| {
+                    let [lx, ly, lz] = self.poses.back().map_or([0.0; 3], |p| metres(&p.position));
+                    [lx - px, ly - py, lz - pz]
+                });
+                let [ox, oy, oz] = offset;
+                let position_m = [ox + px, oy + py, oz + pz];
+                let source = LIVE_RELATIVE_POSE_SOURCE;
+                match normalize_pose(anchored, source, r.seq, tick, position_m, pose.sigma_m) {
+                    Ok(normalized) => Some((pose, offset, normalized)),
+                    Err(field) => {
+                        self.reject(batch, index, LiveRejectCode::PoseRejected, field);
+                        self.pose_refused(r.seq, field, Some(r.source), batch);
+                        return Ok(());
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(anchored) = &mut self.anchored {
+            Self::advance_clock(anchored, tick)?;
+        }
+        self.accept(batch);
+        let state = self.relative.get_or_insert_with(|| Relative {
+            last: r.clone(),
+            segment: 1,
+            offset_m: None,
+            samples: 0,
+            lost: 0,
+            resets: 0,
+            poses: 0,
+            unplaced: 0,
+            history: VecDeque::from([Interval {
+                start_us: hello_us,
+                lost: false,
+            }]),
+        });
+        state.last = r.clone();
+        state.samples += 1;
+        state.resets += u64::from(reset);
+        state.segment = segment;
+        state.offset_m = offset_m;
+        state.record(r.t_us, r.pose.is_none());
+        let Some((pose, offset, normalized)) = placed else {
+            if r.pose.is_none() {
+                state.lost += 1;
+            } else {
+                state.unplaced += 1;
+            }
+            return Ok(());
+        };
+        let rebased = state.offset_m.is_none();
+        state.offset_m = Some(offset);
+        state.poses += 1;
+        // The assumed origin would move the trail back to the start.
+        self.origin_placed = true;
+        let relative = LivePoseRelativeDto {
+            segment,
+            tracking: r.tracking,
+            rebased,
+            quat_xyzw: pose.quat_xyzw,
+        };
+        self.admit(
+            (r.seq, r.t_us, tick),
+            PoseKind::Relative(relative, r.source),
+            Ok(normalized),
+            batch,
+        );
         Ok(())
     }
 
@@ -618,14 +822,15 @@ impl LiveSession {
         };
         self.origin_placed = true;
         Self::advance_clock(anchored, tick)?;
-        let normalized = normalize_pose(anchored, seq, tick, [0.0; 3], ASSUMED_ORIGIN_SIGMA_M);
-        self.admit(
-            (seq, t_us, tick),
-            LivePoseSourceDto::AssumedOrigin,
-            None,
-            normalized,
-            batch,
+        let normalized = normalize_pose(
+            anchored,
+            LIVE_POSE_SOURCE,
+            seq,
+            tick,
+            [0.0; 3],
+            ASSUMED_ORIGIN_SIGMA_M,
         );
+        self.admit((seq, t_us, tick), PoseKind::Origin, normalized, batch);
         Ok(())
     }
 
@@ -644,19 +849,25 @@ impl LiveSession {
         let enu = Wgs84Position::new(g.lon_deg, g.lat_deg, height)
             .and_then(|p| anchored.enu.enu_from_geodetic(p));
         let Ok(position_m) = enu else {
-            self.pose_refused(seq, Some("position"), batch);
+            self.pose_refused(seq, Some("position"), None, batch);
             return Ok(());
         };
         Self::advance_clock(anchored, tick)?;
-        let normalized = normalize_pose(anchored, seq, tick, position_m, g.h_acc_m / H95_PER_SIGMA);
+        let normalized = normalize_pose(
+            anchored,
+            LIVE_POSE_SOURCE,
+            seq,
+            tick,
+            position_m,
+            g.h_acc_m / H95_PER_SIGMA,
+        );
         let vertical_sigma_mm = g
             .v_acc_m
             .and_then(|v| metres_to_mm("v_acc_m", v / V95_PER_SIGMA).ok())
             .and_then(|mm| u32::try_from(mm).ok());
         self.admit(
             (seq, t_us, tick),
-            LivePoseSourceDto::Gps,
-            vertical_sigma_mm,
+            PoseKind::Gps(vertical_sigma_mm),
             normalized,
             batch,
         );
@@ -667,15 +878,21 @@ impl LiveSession {
     fn admit(
         &mut self,
         (seq, t_us, tick): (u64, u64, u64),
-        source: LivePoseSourceDto,
-        vertical_sigma_mm: Option<u32>,
+        kind: PoseKind,
         normalized: Result<(PointMmDto, u32), Option<&'static str>>,
         batch: &mut LiveBatchDto,
     ) {
+        let (source, vertical_sigma_mm, relative) = match kind {
+            PoseKind::Origin => (LivePoseSourceDto::AssumedOrigin, None, None),
+            PoseKind::Gps(vertical) => (LivePoseSourceDto::Gps, vertical, None),
+            PoseKind::Relative(dto, producer) => {
+                (LivePoseSourceDto::RelativePose, None, Some((dto, producer)))
+            }
+        };
         let (position, sigma_mm) = match normalized {
             Ok(pose) => pose,
             Err(field) => {
-                self.pose_refused(seq, field, batch);
+                self.pose_refused(seq, field, relative.map(|(_, p)| p), batch);
                 return;
             }
         };
@@ -692,6 +909,7 @@ impl LiveSession {
             sigma_mm,
             vertical_sigma_mm,
             orientation,
+            relative: relative.map(|(dto, _)| dto),
         };
         self.counts.poses += 1;
         if self.poses.len() == POSE_LOG_LIMIT {
@@ -701,12 +919,19 @@ impl LiveSession {
         batch.poses.push(dto);
     }
 
-    fn pose_refused(&mut self, seq: u64, field: Option<&str>, batch: &mut LiveBatchDto) {
+    fn pose_refused(
+        &mut self,
+        seq: u64,
+        field: Option<&str>,
+        relative_source: Option<String>,
+        batch: &mut LiveBatchDto,
+    ) {
         self.counts.pose_rejected += 1;
         batch.pose_rejects.push(LivePoseRejectDto {
             seq: seq.into(),
             code: LiveRejectCode::PoseRejected,
             field: field.map(str::to_owned),
+            relative_source,
         });
     }
 
@@ -747,6 +972,7 @@ impl LiveSession {
                 depth_accepted: n(c.depth_accepted),
                 depth_rejected: n(c.depth_rejected),
             },
+            relative: self.relative.as_ref().map(Relative::dto),
         }
     }
 
@@ -760,6 +986,43 @@ impl LiveSession {
         let span_s = span_us as f64 / 1e6;
         Some(f64::from(count - 1) / span_s)
     }
+}
+
+/// Orders a relative pose after the producer's newest accepted one: `Ok`
+/// when it is new, `Err(None)` for an exact repeat, otherwise the refusal.
+fn relative_order(
+    last: &RelativePoseSample,
+    r: &RelativePoseSample,
+) -> Result<(), Option<(LiveRejectCode, &'static str)>> {
+    if last.source != r.source {
+        Err(Some((LiveRejectCode::UnknownSource, "source")))
+    } else if r == last {
+        Err(None)
+    } else if r.seq == last.seq {
+        Err(Some((LiveRejectCode::ConflictingDuplicate, "seq")))
+    } else if r.seq < last.seq {
+        Err(Some((LiveRejectCode::OutOfOrder, "seq")))
+    } else if r.t_us <= last.t_us {
+        Err(Some((LiveRejectCode::OutOfOrder, "t_us")))
+    } else {
+        Ok(())
+    }
+}
+
+/// What kind of pose [`LiveSession::admit`] logs.
+enum PoseKind {
+    /// The local-mode assumed origin.
+    Origin,
+    /// A GPS fix, with its vertical 1σ if reported.
+    Gps(Option<u32>),
+    /// A relative pose and its producer.
+    Relative(LivePoseRelativeDto, String),
+}
+
+/// A scene point in metres.
+#[allow(clippy::cast_precision_loss)]
+fn metres(p: &PointMmDto) -> [f64; 3] {
+    [p.x_mm, p.y_mm, p.z_mm].map(|mm| mm as f64 / 1000.0)
 }
 
 /// Records `t_us` as the newest of its kind unless it is not newer; returns
@@ -797,23 +1060,25 @@ fn orientation_dto(
     })
 }
 
-/// Passes a scene position through the live normalizer. The scene clock
-/// must already be at `tick`. Returns the admitted position and horizontal
+/// Passes a scene position through the live normalizer, received at the
+/// later of the scene clock and `tick`; the clock itself is unchanged.
+/// Returns the admitted position and horizontal
 /// 1σ, or the refused field.
 fn normalize_pose(
     anchored: &mut Anchored,
+    source: &str,
     seq: u64,
     tick: u64,
     position_m: [f64; 3],
     sigma_m: f64,
 ) -> Result<(PointMmDto, u32), Option<&'static str>> {
     let envelope = ObservationEnvelope {
-        source_id: LIVE_POSE_SOURCE.into(),
+        source_id: source.into(),
         source_session: 1,
         sequence: seq,
         acquired_tick: tick,
         clock_domain: SCENE_CLOCK_DOMAIN.into(),
-        received_tick: anchored.authority.store().tick(),
+        received_tick: anchored.authority.store().tick().max(tick),
         frame_id: SCENE_FRAME_ID.into(),
         transform_version: 1,
         payload: ObservationPayload::Pose {
@@ -849,13 +1114,15 @@ fn anchor_scene(dto: LiveAnchorDto, journal_limit: usize) -> Result<Anchored, Do
     let id = SiteId::new(LIVE_SITE_ID)?;
     let site = SiteFrame::new(id, "Live phone session", anchor, bounds)?;
     let mut normalizer = Normalizer::new(bounds);
-    normalizer.register(SourceRegistration {
-        id: SourceId::new("source_id", LIVE_POSE_SOURCE)?,
-        session: 1,
-        clock_domain: SCENE_CLOCK_DOMAIN.into(),
-        frame_id: SCENE_FRAME_ID.into(),
-        transform_version: 1,
-    });
+    for source in [LIVE_POSE_SOURCE, LIVE_RELATIVE_POSE_SOURCE] {
+        normalizer.register(SourceRegistration {
+            id: SourceId::new("source_id", source)?,
+            session: 1,
+            clock_domain: SCENE_CLOCK_DOMAIN.into(),
+            frame_id: SCENE_FRAME_ID.into(),
+            transform_version: 1,
+        });
+    }
     Ok(Anchored {
         dto,
         enu: EnuFrame::at(origin),
@@ -869,6 +1136,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+    use verimap_protocol::live::LiveTrackingDto;
 
     const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const T0: u64 = 5_000_000;
@@ -925,9 +1193,10 @@ mod tests {
     fn balanced(status: &LiveStatusDto) {
         let c = &status.counts;
         assert_eq!(c.received.0, c.accepted.0 + c.duplicates.0 + c.rejected.0);
+        let relative = status.relative.as_ref().map_or(0, |r| r.samples.0);
         assert_eq!(
             c.accepted.0,
-            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0
+            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0 + relative
         );
     }
 
@@ -1604,5 +1873,386 @@ mod tests {
         assert!(session.place(4, T0, 2, &fix, &mut output).is_ok());
         assert_eq!(session.counts.pose_rejected, 2);
         assert_eq!(session.poses().len(), 1);
+    }
+
+    const VIO: &str = "desktop-vio:test";
+
+    /// A relative pose; `pose` is `(position_m, sigma_m)`, `None` for lost.
+    fn rel(
+        seq: u64,
+        t_us: u64,
+        tracking: &str,
+        reset: bool,
+        pose: Option<([f64; 3], f64)>,
+    ) -> String {
+        let (position, quat, sigma) = match pose {
+            Some((p, s)) => (json!(p), json!([0.0, 0.0, 0.0, 1.0]), json!(s)),
+            None => (Value::Null, Value::Null, Value::Null),
+        };
+        json!({"v":1,"kind":"relative_pose","source":VIO,"seq":seq.to_string(),
+           "t_us":t_us.to_string(),"tracking":tracking,"reset":reset,
+           "position_m":position,"quat_xyzw":quat,"sigma_m":sigma})
+        .to_string()
+    }
+
+    fn track(seq: u64, t_us: u64, p: [f64; 3]) -> String {
+        rel(seq, t_us, "tracking", false, Some((p, 0.05)))
+    }
+
+    fn mm(p: &LivePoseDto) -> (i64, i64, i64) {
+        (p.position.x_mm, p.position.y_mm, p.position.z_mm)
+    }
+
+    #[test]
+    fn relative_poses_move_the_local_trail_through_loss_and_reset() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let q = [0.0, 0.0, 0.0, 1.0];
+        let b = batch(&mut s, &[hello(), orientation(0, T0 + 50_000, false, q)]);
+        assert_eq!(b.poses[0].source, LivePoseSourceDto::AssumedOrigin);
+        assert_eq!(b.status.relative, None);
+        let b = batch(
+            &mut s,
+            &[
+                // The producer's own origin is elsewhere: the first pose is
+                // placed at the last admitted position (the start).
+                track(0, T0 + 100_000, [5.0, 5.0, 0.0]),
+                track(1, T0 + 200_000, [6.0, 5.0, 0.0]),
+                rel(
+                    2,
+                    T0 + 300_000,
+                    "limited",
+                    false,
+                    Some(([7.0, 5.5, 0.2], 0.3)),
+                ),
+            ],
+        );
+        assert!(b.rejects.is_empty(), "{:?}", b.rejects);
+        let got: Vec<_> = b.poses.iter().map(mm).collect();
+        assert_eq!(got, [(0, 0, 0), (1000, 0, 0), (2000, 500, 200)]);
+        let first = &b.poses[0];
+        assert_eq!(first.source, LivePoseSourceDto::RelativePose);
+        assert_eq!((first.seq.0, first.tick.0, first.sigma_mm), (0, 1, 50));
+        let r = first.relative.as_ref().unwrap();
+        assert_eq!(
+            (r.segment, r.rebased, r.tracking),
+            (1, true, LiveTrackingDto::Tracking)
+        );
+        assert_eq!(r.quat_xyzw, q);
+        assert!(!b.poses[1].relative.as_ref().unwrap().rebased);
+        // The pairing with the phone's own orientation still applies.
+        assert_eq!(first.orientation.as_ref().unwrap().seq, U64String(0));
+        assert_eq!(
+            b.poses[2].relative.as_ref().unwrap().tracking,
+            LiveTrackingDto::Limited
+        );
+        assert_eq!(b.poses[2].sigma_mm, 300);
+        assert_eq!(b.status.tick, U64String(3));
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!(status.source, VIO);
+        assert_eq!(
+            (status.segment, status.tracking),
+            (1, LiveTrackingDto::Limited)
+        );
+        assert_eq!((status.samples.0, status.poses.0, status.lost.0), (3, 3, 0));
+
+        // Tracking lost: a distinct state, no pose, nothing moves.
+        let b = batch(&mut s, &[rel(3, T0 + 400_000, "lost", false, None)]);
+        assert!(b.poses.is_empty());
+        assert_eq!(b.accepted, 1);
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!(status.tracking, LiveTrackingDto::Lost);
+        assert_eq!(
+            (status.lost.0, status.seq.0, status.t_us.0),
+            (1, 3, T0 + 400_000)
+        );
+        assert_eq!(
+            b.status.tick,
+            U64String(4),
+            "the loss still advances the clock"
+        );
+        assert_eq!(s.poses().len(), 4);
+
+        // A reset starts segment 2 at the last admitted position.
+        let b = batch(
+            &mut s,
+            &[
+                rel(
+                    4,
+                    T0 + 900_000,
+                    "tracking",
+                    true,
+                    Some(([-3.0, 1.0, 0.0], 0.05)),
+                ),
+                track(5, T0 + 1_000_000, [-2.0, 1.0, 0.0]),
+            ],
+        );
+        let got: Vec<_> = b.poses.iter().map(mm).collect();
+        assert_eq!(got, [(2000, 500, 200), (3000, 500, 200)]);
+        let r = b.poses[0].relative.as_ref().unwrap();
+        assert_eq!((r.segment, r.rebased), (2, true));
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!((status.segment, status.resets.0, status.poses.0), (2, 1, 5));
+        assert_eq!(status.tracking, LiveTrackingDto::Tracking);
+        // Phone samples never add the assumed origin again.
+        let b = batch(&mut s, &[motion(1, T0 + 1_100_000)]);
+        assert!(b.poses.is_empty());
+        assert_eq!(b.status.counts.poses, U64String(6));
+        balanced(&b.status);
+        // A journal replay reproduces the live state.
+        let authority = s.authority().unwrap();
+        let rebuilt = authority
+            .replay_to(authority.store().last_sequence())
+            .unwrap();
+        assert_eq!(rebuilt.state_hash(), authority.store().state_hash());
+    }
+
+    #[test]
+    fn relative_poses_before_any_phone_sample_replace_the_assumed_origin() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                track(0, T0 + 100_000, [1.0, 2.0, 0.0]),
+                orientation(0, T0 + 150_000, false, [0.0, 0.0, 0.0, 1.0]),
+                track(1, T0 + 200_000, [1.0, 3.0, 0.0]),
+            ],
+        );
+        let sources: Vec<_> = b.poses.iter().map(|p| p.source).collect();
+        assert_eq!(sources, [LivePoseSourceDto::RelativePose; 2]);
+        assert_eq!(mm(&b.poses[1]), (0, 1000, 0));
+        // The first pose had no orientation yet; the second pairs with it.
+        assert!(b.poses[0].orientation.is_none() && b.poses[1].orientation.is_some());
+    }
+
+    #[test]
+    fn relative_pose_refusals_have_no_effect() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let b = batch(&mut s, &[track(0, T0 + 100_000, [0.0; 3])]);
+        assert_eq!(codes(&b), [(0, "no_hello")]);
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                track(0, T0 - 1, [0.0; 3]),
+                track(0, T0 + 100_000, [0.0; 3]),
+            ],
+        );
+        assert_eq!(codes(&b), [(1, "before_hello")]);
+        assert_eq!(b.rejects[0].field.as_deref(), Some("t_us"));
+        let before = s.status();
+        let other = track(1, T0 + 200_000, [1.0, 0.0, 0.0]).replace(VIO, "phone-vio:other");
+        let b = batch(
+            &mut s,
+            &[
+                other,
+                // An exact repeat of the newest sample is a duplicate.
+                track(0, T0 + 100_000, [0.0; 3]),
+                track(0, T0 + 100_000, [9.0, 0.0, 0.0]),
+                track(1, T0 + 100_000, [1.0, 0.0, 0.0]),
+                track(1, T0 + 50_000, [1.0, 0.0, 0.0]),
+                rel(1, T0 + 200_000, "lost", true, None),
+                rel(1, T0 + 200_000, "tracking", false, None),
+                track(1, T0 + 200_000, [2_000.5, 0.0, 0.0]),
+                track(1, T0 + 200_000, [1.0, 0.0, 0.0]).replace("[0.0,0.0,0.0,1.0]", "[0,0,0,2]"),
+            ],
+        );
+        assert_eq!(
+            codes(&b),
+            [
+                (0, "unknown_source"),
+                (2, "conflicting_duplicate"),
+                (3, "out_of_order"),
+                (4, "out_of_order"),
+                (5, "tracking_mismatch"),
+                (6, "tracking_mismatch"),
+                (7, "out_of_range"),
+                (8, "rotation_not_unit"),
+            ]
+        );
+        let fields: Vec<_> = b.rejects.iter().map(|r| r.field.as_deref()).collect();
+        assert_eq!(
+            fields,
+            [
+                Some("source"),
+                Some("seq"),
+                Some("t_us"),
+                Some("t_us"),
+                Some("reset"),
+                Some("tracking"),
+                Some("position_m"),
+                Some("quat_xyzw"),
+            ]
+        );
+        assert_eq!(b.duplicates, 1);
+        let after = s.status();
+        assert_eq!(after.relative, before.relative);
+        assert_eq!(after.journal_events, before.journal_events);
+        assert_eq!(s.poses().len(), 1);
+        // A lower sequence than the newest is out of order even when its
+        // time is newer.
+        batch(&mut s, &[track(5, T0 + 300_000, [0.0; 3])]);
+        let b = batch(&mut s, &[track(4, T0 + 400_000, [0.0; 3])]);
+        assert_eq!(codes(&b), [(0, "out_of_order")]);
+        assert_eq!(b.rejects[0].field.as_deref(), Some("seq"));
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn rejected_reset_does_not_rebase_or_advance_time() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let before = batch(&mut s, &[hello(), track(0, T0, [0.0; 3])]);
+        let reset = rel(
+            1,
+            T0 + 300_000,
+            "tracking",
+            true,
+            Some(([99.0, 0.0, 0.0], 0.0001)),
+        );
+        let refused = batch(&mut s, &[reset]);
+        assert_eq!(refused.pose_rejects[0].code, LiveRejectCode::PoseRejected);
+        let next = batch(&mut s, &[track(2, T0 + 400_000, [1.0, 0.0, 0.0])]);
+        assert_eq!(mm(&next.poses[0]), (1000, 0, 0));
+        assert_eq!(refused.events, 0);
+        assert_eq!(refused.status.tick, before.status.tick);
+        assert_eq!(refused.status.relative, before.status.relative);
+        balanced(&refused.status);
+    }
+
+    #[test]
+    fn relative_poses_outside_the_site_are_refused_with_their_producer() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                track(0, T0 + 100_000, [0.0; 3]),
+                track(1, T0 + 200_000, [1_500.0, 0.0, 0.0]),
+            ],
+        );
+        assert_eq!(b.poses.len(), 1);
+        let reject = &b.pose_rejects[0];
+        assert_eq!(
+            (reject.seq.0, reject.code),
+            (1, LiveRejectCode::PoseRejected)
+        );
+        assert_eq!(reject.relative_source.as_deref(), Some(VIO));
+        assert_eq!(reject.field.as_deref(), Some("position"));
+        // The whole sample is refused: the producer state stays as it was.
+        assert_eq!(codes(&b), [(2, "pose_rejected")]);
+        assert_eq!(b.rejects[0].field.as_deref(), Some("position"));
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!((status.samples.0, status.poses.0, status.seq.0), (1, 1, 0));
+        assert_eq!(b.status.counts.pose_rejected, U64String(1));
+        assert_eq!(b.status.tick, U64String(1));
+        balanced(&b.status);
+        // The refusal does not reset the segment's offset.
+        let b = batch(&mut s, &[track(2, T0 + 300_000, [2.0, 0.0, 0.0])]);
+        assert_eq!(mm(&b.poses[0]), (2000, 0, 0));
+        assert!(!b.poses[0].relative.as_ref().unwrap().rebased);
+    }
+
+    #[test]
+    fn outdoors_relative_poses_are_retained_but_never_placed() {
+        let mut s = first_fix();
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                track(0, T0 + 100_000, [1.0, 0.0, 0.0]),
+                rel(1, T0 + 200_000, "lost", false, None),
+                site_fix(0, T0 + 300_000),
+                track(2, T0 + 400_000, [2.0, 0.0, 0.0]),
+            ],
+        );
+        let sources: Vec<_> = b.poses.iter().map(|p| p.source).collect();
+        assert_eq!(sources, [LivePoseSourceDto::Gps]);
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!(
+            (status.samples.0, status.unplaced.0, status.lost.0),
+            (3, 2, 1)
+        );
+        assert_eq!(status.poses, U64String(0));
+        // Anchored: relative samples still advance the scene clock.
+        assert_eq!(b.status.tick, U64String(4));
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn relative_history_is_bounded() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        batch(&mut s, &[hello()]);
+        let all: Vec<String> = (0..HISTORY_LIMIT as u64 + 10)
+            .map(|i| track(i, T0 + 1_000 * (i + 1), [0.0; 3]))
+            .collect();
+        for chunk in all.chunks(MAX_BATCH) {
+            let b = batch(&mut s, chunk);
+            assert!(b.rejects.is_empty());
+        }
+        // One uninterrupted interval since hello, however many samples.
+        let relative = s.relative.as_ref().unwrap();
+        assert_eq!(relative.history.len(), 1);
+        let open = TrackingSpan::Tracking {
+            start_us: T0,
+            end_us: None,
+        };
+        assert_eq!(relative.span_at(T0), open);
+        assert_eq!(s.poses().len(), POSE_LOG_LIMIT);
+        // Alternating loss and recovery keeps only the newest intervals.
+        let mut seq = HISTORY_LIMIT as u64 + 10;
+        let mut t = T0 + 1_000_000;
+        for _ in 0..HISTORY_LIMIT {
+            batch(
+                &mut s,
+                &[
+                    rel(seq, t, "lost", false, None),
+                    track(seq + 1, t + 10, [0.0; 3]),
+                ],
+            );
+            seq += 2;
+            t += 20;
+        }
+        let relative = s.relative.as_ref().unwrap();
+        assert_eq!(relative.history.len(), HISTORY_LIMIT);
+        assert_eq!(relative.span_at(T0), TrackingSpan::Expired);
+        assert_eq!(relative.span_at(t - 15), TrackingSpan::Lost);
+        let newest = TrackingSpan::Tracking {
+            start_us: t - 10,
+            end_us: None,
+        };
+        assert_eq!(relative.span_at(t), newest);
+        let closed = TrackingSpan::Tracking {
+            start_us: t - 30,
+            end_us: Some(t - 20),
+        };
+        assert_eq!(relative.span_at(t - 25), closed);
+    }
+
+    #[test]
+    fn the_synthetic_vio_walk_moves_the_local_trail() {
+        let walk = include_str!("../../../../fixtures/live-relative-pose-v1/walk.jsonl");
+        let mut messages: Vec<String> = fixture("valid.jsonl").into_iter().take(5).collect();
+        messages.extend(walk.lines().map(str::to_owned));
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let b = batch(&mut s, &messages);
+        assert!(b.rejects.is_empty(), "{:?}", b.rejects);
+        assert_eq!(b.poses[0].source, LivePoseSourceDto::AssumedOrigin);
+        let trail: Vec<_> = b.poses[1..].iter().map(mm).collect();
+        assert_eq!(trail.len(), 19);
+        assert!(trail[..11].windows(2).all(|w| w[1].0 > w[0].0), "east");
+        assert_eq!(trail[10], (2000, 0, 0));
+        assert_eq!(
+            trail[11],
+            (2000, 0, 0),
+            "the reset is placed where tracking was lost"
+        );
+        assert_eq!(trail[18], (2000, 1400, 0));
+        let r = b.status.relative.unwrap();
+        assert_eq!(
+            (r.samples.0, r.poses.0, r.lost.0, r.resets.0),
+            (21, 19, 2, 1)
+        );
+        assert_eq!((r.segment, r.tracking), (2, LiveTrackingDto::Tracking));
+        assert_eq!(b.status.tick, U64String(46));
     }
 }
