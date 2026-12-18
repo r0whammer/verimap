@@ -62,6 +62,15 @@ const recording = attachRecordingPanel({
   },
 });
 const qr = get('#qr');
+/**
+ * Injects one external relative pose message (contract v1 `relative_pose`,
+ * docs/live-ingest.md#relative-pose) produced on this desktop into the
+ * current map session. Returns false when no map is attached or its
+ * transport is full.
+ */
+export function injectRelativePose(text) {
+  return current?.detachMap?.relativePose?.(text) ?? false;
+}
 function showCode(value) {
   const url = value ? pairingUrl(location.origin, value) : location.origin + '/camera.html';
   link.href = link.textContent = url;

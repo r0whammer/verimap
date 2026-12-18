@@ -65,6 +65,7 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
 | `before_hello` | The frame is older than the hello |
 | `no_pose` | No usable pose |
 | `no_orientation` | No orientation near the frame time |
+| `tracking_lost` | The relative pose producer reported tracking lost at the frame time |
 | `relative_orientation` | GPS mode needs an absolute orientation |
 | `few_ground_rays` | Too few rays hit the floor |
 | `fit_failed` | The scale fit failed its checks |

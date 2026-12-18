@@ -88,6 +88,7 @@ fn classify(text: &str) -> (Class, Option<u64>) {
             (class, Some(t_us))
         }
         Ok(LiveMessage::Hello(_)) => (Class::Kept, None),
+        Ok(LiveMessage::RelativePose(r)) => (Class::Kept, Some(r.t_us)),
         Err(_) => (Class::Invalid, None),
     }
 }
@@ -411,5 +412,23 @@ mod tests {
                 balanced(&live.inbox());
             }
         }
+    }
+
+    #[test]
+    fn relative_poses_queue_as_kept_messages_with_their_capture_time() {
+        let mut live = session();
+        assert!(live.offer(&hello()));
+        let pose = json!({"v":1,"kind":"relative_pose","source":"desktop-vio:test","seq":"0",
+            "t_us":(T0 + 400_000).to_string(),"tracking":"tracking","reset":false,
+            "position_m":[0.0,0.0,0.0],"quat_xyzw":[0.0,0.0,0.0,1.0],"sigma_m":0.1})
+        .to_string();
+        assert!(live.offer(&motion(0)));
+        assert!(live.offer(&pose));
+        assert_eq!(live.inbox().backlog_us.0, 400_000);
+        let LiveIngestEventDto::Batch(b) = live.drain() else {
+            panic!("batch expected");
+        };
+        assert_eq!((b.accepted, b.rejected), (3, 0));
+        balanced(&b.inbox.unwrap());
     }
 }

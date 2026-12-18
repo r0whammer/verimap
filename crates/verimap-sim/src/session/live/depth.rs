@@ -29,7 +29,9 @@ use verimap_domain::{
 };
 use verimap_geometry::{GeometryError, Quaternion};
 use verimap_protocol::U64String;
-use verimap_protocol::live::{LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample};
+use verimap_protocol::live::{
+    LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample, LiveTrackingDto,
+};
 use verimap_protocol::live_depth::{
     LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthParseError,
     LiveDepthRejectCode, LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
@@ -386,6 +388,14 @@ impl LiveSession {
             return reject(C::BeforeHello, Some("t_us"));
         };
         let tick = since_hello / TICK_US;
+        // A pose from before a tracking loss does not hold during it.
+        let at_frame = self
+            .relative
+            .as_ref()
+            .and_then(|r| r.tracking_at(frame.t_us));
+        if at_frame == Some(LiveTrackingDto::Lost) {
+            return reject(C::TrackingLost, None);
+        }
         let local = matches!(self.policy, AnchorPolicy::Local { .. });
         let journal_limit = self.journal_limit;
         // Inference can finish after a screen rotation or several GPS fixes.
@@ -1111,5 +1121,40 @@ mod tests {
         let flat = trimmed_fit(&[(1.0, 2.0), (2.0, 2.0), (3.0, 2.0)]).unwrap();
         assert!(flat.relative_rms.is_infinite());
         assert_eq!(saturate(usize::MAX), u32::MAX);
+    }
+
+    fn relative(seq: u64, t_us: u64, tracking: &str, reset: bool, x: Option<f64>) -> String {
+        let (p, q, s) = match x {
+            Some(x) => (
+                json!([x, 0.0, 0.0]),
+                json!([0.0, 0.0, 0.0, 1.0]),
+                json!(0.05),
+            ),
+            None => (json!(null), json!(null), json!(null)),
+        };
+        json!({"v":1,"kind":"relative_pose","source":"desktop-vio:test","seq":seq.to_string(),
+           "t_us":t_us.to_string(),"tracking":tracking,"reset":reset,
+           "position_m":p,"quat_xyzw":q,"sigma_m":s})
+        .to_string()
+    }
+
+    #[test]
+    fn depth_frames_during_tracking_loss_are_refused() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let values = scene(0.0, pitch, 4.5);
+        s.push_batch(&[relative(0, T0 + 120_000, "tracking", false, Some(0.0))]);
+        let r = depth(&mut s, &frame_json(1, T0 + 130_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        s.push_batch(&[relative(1, T0 + 140_000, "lost", false, None)]);
+        let r = depth(&mut s, &frame_json(2, T0 + 150_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+        // A frame captured before the loss still uses its capture-time pose.
+        let r = depth(&mut s, &frame_json(3, T0 + 135_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        s.push_batch(&[relative(2, T0 + 160_000, "tracking", true, Some(7.0))]);
+        let r = depth(&mut s, &frame_json(4, T0 + 170_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        assert_eq!(s.status().counts.depth_rejected, U64String(1));
     }
 }
