@@ -289,6 +289,11 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
     longFov: () => calibration(),
     onError(error) {
       if (benchmark) endBenchmark('Benchmark failed. Check the error below.');
+      if (select.value === DEPTH_LABEL) {
+        tap.setProcessor(undefined);
+        run.hidden = true;
+        options.onDepthState?.('error', error.message);
+      }
       options.onError?.(error);
     },
     processor: createMotionProcessor(),
@@ -390,8 +395,10 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
     const label = select.value;
     if (label === labels[0]) {
       tap.setProcessor(createMotionProcessor());
+      options.onDepthState?.('off');
       return;
     }
+    if (label === DEPTH_LABEL) options.onDepthState?.('loading');
     loading = `Loading ${label}…`;
     tap.setProcessor(undefined);
     try {
@@ -400,9 +407,11 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
       tap.setProcessor(next);
       run.hidden = !next.provider;
       loading = '';
+      if (label === DEPTH_LABEL) options.onDepthState?.('ready');
     } catch (error) {
       if (signal.aborted) return;
       loading = `${label} unavailable: ${error?.message ?? error}`;
+      if (label === DEPTH_LABEL) options.onDepthState?.('error', loading);
     }
   };
   video.addEventListener('emptied', () => {
@@ -459,21 +468,22 @@ export const DEPTH_LABEL = 'Depth (experimental, local model)';
 export function attachLiveFrames(
   video,
   container = document.getElementById('frame-tap'),
-  { onResult } = {},
+  { onResult, onDepthState } = {},
 ) {
   if (!container) return undefined;
   const mounted = mountFrameTap(container, video, {
     onResult,
+    onDepthState,
     extraProcessors: {
       [DEPTH_LABEL]: async ({ signal }) =>
         (await import('./live-depth.mjs')).createDepthProcessor({ signal }),
     },
   });
   // Select the depth processor, as if chosen in the Frame stats panel.
-  mounted.enableDepth = () => {
+  mounted.enableDepth = (enabled = true) => {
     const select = mounted.panel.querySelector('select');
-    if (select.value === DEPTH_LABEL) return;
-    select.value = DEPTH_LABEL;
+    if (enabled) select.value = DEPTH_LABEL;
+    else select.selectedIndex = 0;
     void select.onchange();
   };
   video.addEventListener('playing', () => mounted.tap.start());

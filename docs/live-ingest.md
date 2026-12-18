@@ -232,7 +232,8 @@ is counted in `depth_superseded`; it committed nothing.
 
 `drain` processes the waiting frame only when no sensor message is queued,
 so depth never delays a sensor batch, and the frame is fitted against the
-newest admitted pose and orientation. Processing is the same as
+nearest retained pose and orientation at frame time, using the screen
+rotation in effect then. Processing is the same as
 `push_depth`; the `depth` answer carries the same `inbox` object. The
 counters satisfy `depth_offered` = `depth_drained` + `depth_superseded` +
 (1 if `depth_pending`). Committed depth chunks stay in the journal and reach

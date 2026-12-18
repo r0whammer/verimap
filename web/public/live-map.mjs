@@ -331,7 +331,78 @@ function kind(text) {
   }
 }
 
-export function attachLiveMap(channel) {
+// One trace per map. Hold only completed worker steps so downloads made in
+// the middle of a scan always end at a reproducible scene state.
+function beginTrace(mode, worker) {
+  const arm = document.querySelector('#trace-arm');
+  if (!arm?.checked) return undefined;
+  arm.checked = false;
+  arm.disabled = true;
+  const save = document.querySelector('#trace-save');
+  const stop = document.querySelector('#trace-stop');
+  const clear = document.querySelector('#trace-clear');
+  const status = document.querySelector('#trace-status');
+  const lines = [];
+  let bytes = 256; // Reserve room for the header, including the drain count.
+  const encoder = new TextEncoder();
+  let frames = 0;
+  let ended = false;
+  const summary = () => `${frames} depth frames · ${(bytes / 1048576).toFixed(2)} MiB`;
+  status.textContent = 'Recording map inputs…';
+  stop.hidden = false;
+  stop.onclick = () => {
+    worker.postMessage({ type: 'stop-trace' });
+    end('Stopped');
+  };
+  clear.disabled = true;
+  clear.onclick = () => {
+    lines.length = 0;
+    save.disabled = clear.disabled = true;
+    arm.disabled = false;
+    save.onclick = clear.onclick = null;
+    status.removeAttribute('title');
+    status.textContent = 'Discarded';
+  };
+  save.disabled = true;
+  save.onclick = () => {
+    const link = document.createElement('a');
+    link.download = 'verimap-map-inputs-' + Date.now() + '.jsonl';
+    const header = { format: 'verimap-map-inputs', version: 1, mode, drains: lines.length };
+    const parts = [JSON.stringify(header) + '\n', ...lines];
+    link.href = URL.createObjectURL(new Blob(parts, { type: 'application/x-ndjson' }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  };
+  function end(reason = 'Map ended') {
+    if (ended) return;
+    ended = true;
+    stop.hidden = true;
+    stop.onclick = null;
+    clear.disabled = false;
+    status.title = 'Discard the previous map inputs to arm another recording.';
+    status.textContent = reason + ' · ' + summary();
+  }
+  return {
+    end,
+    add(step) {
+      if (ended) return;
+      const line = JSON.stringify(step) + '\n';
+      const size = encoder.encode(line).length;
+      if (bytes + size > 32 * 1048576 || lines.length >= 100000) {
+        worker.postMessage({ type: 'stop-trace' });
+        end('Recording limit reached');
+        return;
+      }
+      bytes += size;
+      frames += step.offers.filter((offer) => typeof offer === 'string').length;
+      lines.push(line);
+      save.disabled = false;
+      status.textContent = 'Recording · ' + summary();
+    },
+  };
+}
+
+export function attachLiveMap(channel, { replay = false } = {}) {
   const panel = document.querySelector('#map-panel');
   const status = document.querySelector('#map-status');
   const element = document.querySelector('#map');
@@ -379,7 +450,10 @@ export function attachLiveMap(channel) {
     generation = 0;
   const path = [];
   const chunks = new Map();
+  let trace;
   function stopWorker() {
+    trace?.end();
+    trace = undefined;
     worker?.terminate();
     worker = undefined;
     site?.destroy();
@@ -406,11 +480,12 @@ export function attachLiveMap(channel) {
     title.textContent = mode === 'gps' ? 'Phone trail · North up' : 'Indoor map · Start = origin';
     status.textContent = mode === 'gps' ? 'Starting live GPS…' : 'Starting indoor map…';
     worker = new Worker('./live-map-worker.mjs', { type: 'module' });
+    if (!replay) trace = beginTrace(mode, worker);
     worker.onerror = fail;
     worker.onmessage = ({ data }) => {
       if (current === generation) handle(data);
     };
-    worker.postMessage({ type: 'init', mode });
+    worker.postMessage({ type: 'init', mode, trace: !!trace });
     flush();
   }
   function flush() {
@@ -426,6 +501,7 @@ export function attachLiveMap(channel) {
     stopWorker();
     select.disabled = true;
     select.removeEventListener('change', change);
+    heightInput?.removeEventListener('change', saveHeight);
     channel.removeEventListener('message', receive);
     channel.removeEventListener('close', disconnect);
     panel.hidden = !error;
@@ -555,6 +631,7 @@ export function attachLiveMap(channel) {
     if (site && data.chunks.length) site.chunks(data.chunks, floorMm());
   }
   function handle(data) {
+    if (data.trace) trace?.add(data.trace);
     if (data.type === 'error') {
       detach('Map stopped: ' + data.code);
       return;
@@ -593,13 +670,14 @@ export function attachLiveMap(channel) {
       void render();
     }
   }
-  heightInput?.addEventListener('change', () => {
+  function saveHeight() {
     try {
       globalThis.localStorage?.setItem(HEIGHT_KEY, String(cameraHeight(heightInput)));
     } catch {
       // Storage unavailable: the value lasts this page.
     }
-  });
+  }
+  heightInput?.addEventListener('change', saveHeight);
   select.addEventListener('change', change);
   channel.addEventListener('message', receive);
   channel.addEventListener('close', disconnect);

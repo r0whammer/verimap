@@ -3,6 +3,9 @@
 // a fake sensor channel feeds the real map worker and WASM core, and a
 // ray-cast synthetic room stands in for the depth model's pooled grid.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { depthFrame } from '../public/live-map.mjs';
 import { poolGrid } from '../public/live-depth.mjs';
@@ -97,6 +100,8 @@ try {
     };
   });
   await page.goto(base + '/live.html');
+  await page.getByText('Record map inputs for verification').click();
+  await page.locator('#trace-arm').check();
   const messages = [
     JSON.stringify({
       v: 1,
@@ -219,6 +224,34 @@ try {
     );
   });
   console.log(await page.locator('#map-ingest').textContent());
+  await page.locator('#trace-stop').click();
+  const saved = page.waitForEvent('download');
+  await page.locator('#trace-save').click();
+  const download = await saved;
+  const path = await download.path();
+  const verify = () =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./replay-map-inputs.mjs', import.meta.url)), path],
+      { encoding: 'utf8' },
+    );
+  const replay = verify();
+  assert.equal(replay.status, 0, replay.stderr);
+  const report = JSON.parse(replay.stdout);
+  assert.ok(report.matched && report.knownCells > 0 && report.rejected > 0);
+  assert.ok(report.depthOffered > report.accepted);
+  const rows = (await readFile(path, 'utf8')).trimEnd().split('\n');
+  await writeFile(path, rows.slice(0, -1).join('\n'));
+  assert.equal(verify().status, 1, 'reject truncated recordings');
+  const last = JSON.parse(rows.at(-1));
+  rows[rows.length - 1] = JSON.stringify({ ...last, hash: 'incorrect' });
+  await writeFile(path, rows.join('\n'));
+  const mismatch = verify();
+  assert.equal(mismatch.status, 2);
+  assert.equal(JSON.parse(mismatch.stderr).error, 'scene_hash_mismatch');
+  await page.locator('#trace-clear').click();
+  assert.ok(await page.locator('#trace-save').isDisabled());
+  console.log('Map replay verified and mismatched checkpoint rejected.', report);
   assert.deepEqual(failures, []);
   console.log('Live depth map: grid pooling, frame packaging, floor fit, chunk rendering passed.');
 } finally {

@@ -42,7 +42,47 @@ are counted, never hidden. Recording stops when the phone session ends.
 Starting a new recording asks before discarding one that was not
 downloaded. Reloading the page loses an undownloaded recording.
 
-## File format, version 1
+## Verify a depth map offline
+
+The sensor recording above cannot reproduce surfaces. To verify the actual
+map, open **Record map inputs for verification** on the desktop and check
+**Record next map** before pairing. Choose your map mode before collecting
+depth. Switching mode starts a new scene and ends the old recording. If you
+need to change mode, arm the recorder just before the change.
+
+Start **Map with depth**, wait for mapped cells, then press **Stop map
+recording** and **Download map inputs**. A download taken while recording
+contains the completed processing steps so far. Disconnecting preserves
+the recording in this tab. Download it before reloading or pressing
+**Discard map inputs**. The latter lets you arm the next session.
+
+Treat the file as private. It contains the sensor messages delivered to
+the map worker (including location if available), pooled depth grids,
+camera calibration and scene hashes. It contains no video. No recording
+starts automatically, and nothing is uploaded.
+
+After `just wasm`, use the same build that produced the capture:
+
+```sh
+node web/scripts/replay-map-inputs.mjs /path/to/verimap-map-inputs-WALK.jsonl
+```
+
+The command replays the worker's offer and drain order using the Rust
+inbox, including frames replaced under load. It checks the scene hash
+after every drain and prints aggregate counts. Exit 0 means at least one
+cell was reproduced, 1 indicates an invalid or unreadable capture, 2 a
+scene mismatch, and 3 matching steps with no mapped cells. If `pending`
+is true, the last recorded step still had work queued. The checker stops
+at that same point. Matching hashes check reproducibility, not physical
+accuracy or file authenticity.
+
+The separate `verimap-map-inputs` version 1 JSONL format begins with the
+mode and drain count. Each row contains ordered offers (arrays of sensor
+strings or a depth-frame string) and the resulting scene hash, which can
+be null before anchoring. Recording stops at 32 MiB or 100,000 drains.
+The browser's **Replay recording** picker accepts the sensor format only.
+
+## Sensor file format, version 1
 
 UTF-8 JSON lines separated by `\n` (`\r\n` is accepted). Line 1 is the
 header; every later line is one message:
@@ -71,6 +111,44 @@ each one exactly as it validates a live channel.
 
 The Rust parser (`verimap_protocol::recording`) is the reference; the
 browser parser in `live-record.mjs` applies the same rules and codes.
+
+## Check a private walk locally
+
+Use the desktop **Download recording** JSONL file. From the repository root
+in the Nix shell, run `just wasm` once to build the viewer's Rust bindings.
+Choose the same mode you used for the walk.
+
+```sh
+node web/scripts/check-live-recording.mjs ~/Downloads/walk.jsonl --local
+node web/scripts/check-live-recording.mjs ~/Downloads/walk.jsonl --gps
+```
+
+The checker reads the file locally, without a server. Its JSON report
+omits coordinates, absolute timestamps, browser and source identifiers,
+hashes, file paths and raw samples. The native command below includes
+private details, so keep that output private.
+
+- `deterministic` compares all batch answers and final status from two
+  independent Rust/WASM replays. `batch_invariant` checks that switching
+  from 256 to 40 messages per batch leaves the same final status and hash.
+- `complete` means the engine processed the file through its last message.
+  Check `skipped` and `stopped_at_cap` separately for missing data during
+  recording. `counts` includes accepted, late, duplicate and rejected
+  messages, unresolved fixes, poses and refused poses.
+- `receipt_gaps` measures intervals between well-formed messages of each
+  kind on the desktop clock. It includes repeats. Fewer than two readings
+  give a null maximum. Gaps over 2 seconds for motion or orientation and
+  10 seconds for GPS count as stale. A gap alone cannot identify its cause.
+- Exit 0 means consistent, complete replay without rejected messages and
+  at least one motion or orientation sample in local mode (the default)
+  or an admitted pose in GPS mode. Review `issues` even on success.
+  Exit 1 indicates an input or runtime error, 2 a replay mismatch and 3
+  an incomplete, rejected or insufficient stream. Outdoor anchoring needs
+  altitude and horizontal accuracy of 20 m or better.
+
+These checks cover the sensor stream only. The file does not contain
+camera frames or desktop depth estimates, so it cannot reproduce a
+reconstructed surface or establish map accuracy.
 
 ## Native replay
 
@@ -111,6 +189,10 @@ either limit slows the pace. **Stop replay** or **Pair again** closes the replay
 is never recorded.
 
 ## Checks
+
+- `node web/scripts/test-live-recording-check.mjs` after `just wasm`:
+  synthetic walks, replay consistency across batch sizes, receipt gaps,
+  private-field omission, malformed data and truncated files.
 
 - `cargo test -p verimap-protocol --lib recording`: header, limits,
   each error code, CRLF, worst-case escaping, arbitrary bytes, round trip.

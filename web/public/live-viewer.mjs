@@ -8,20 +8,33 @@ import { encodeQr, pairingUrl, qrPath } from './live-qr.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
+const depthButton = get('#map-depth');
+const depthNotice = get('#depth-notice');
+let depthActive = false;
 // Depth results go to the current session's map, which decides whether to
 // send them to the core.
 const frames = attachLiveFrames(video, undefined, {
+  onDepthState(state, reason) {
+    depthActive = state === 'ready' || state === 'loading';
+    depthButton.textContent = {
+      off: 'Map with depth',
+      loading: 'Cancel depth loading',
+      ready: 'Stop depth mapping',
+      error: 'Retry depth mapping',
+    }[state];
+    depthNotice.textContent =
+      state === 'error'
+        ? 'Depth stopped. Check the local model files and retry. ' + reason
+        : state === 'loading'
+          ? 'Loading depth model…'
+          : '';
+  },
   onResult(result, frame) {
     if (result?.grid) current?.detachMap?.depth?.(result, frame);
   },
 });
-const depthButton = get('#map-depth');
 if (depthButton && frames) {
-  depthButton.onclick = () => {
-    frames.enableDepth();
-    depthButton.disabled = true;
-    depthButton.textContent = 'Depth mapping on';
-  };
+  depthButton.onclick = () => frames.enableDepth(!depthActive);
 }
 const status = get('#status');
 const code = get('#code');
@@ -35,8 +48,9 @@ const sensors = createSensorView(get('#sensors'));
 const recording = attachRecordingPanel({
   onReplay(channel) {
     finish('Replaying a recording without a phone. Pair again for live data.');
+    depthButton.hidden = true;
     sensors.attach(channel);
-    const detachMap = attachLiveMap(channel);
+    const detachMap = attachLiveMap(channel, { replay: true });
     return {
       cleanup() {
         detachMap();
@@ -79,6 +93,7 @@ copy.onclick = async () => {
 // Ignore callbacks from a previous attempt, including a late pairing response.
 let current;
 function finish(message) {
+  frames?.enableDepth(false);
   const session = current;
   current = undefined;
   session?.close?.();
@@ -132,6 +147,7 @@ async function pair() {
       },
       onChannel(channel) {
         if (current === session) {
+          depthButton.hidden = false;
           recording.attach(channel);
           sensors.attach(channel);
           session.detachMap?.();

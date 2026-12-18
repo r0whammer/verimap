@@ -8,7 +8,7 @@
 //! least-squares fit of `d` against `1 / Z_g` over those rays recovers `s`
 //! and `t`; rays that see furniture instead of floor are trimmed as
 //! outliers. Frames that fail the checks are refused, never guessed.
-//! Accepted pixels are back-projected from the newest pose and binned into
+//! Accepted pixels are back-projected from the nearest pose and binned into
 //! 1 m cells. Each cell's point counts are fused across frames (bounded by
 //! halving past [`EVIDENCE_CAP`] points, so old frames fade): mostly-elevated
 //! cells become occupied at their newest elevated top, the rest observed
@@ -388,7 +388,12 @@ impl LiveSession {
         let tick = since_hello / TICK_US;
         let local = matches!(self.policy, AnchorPolicy::Local { .. });
         let journal_limit = self.journal_limit;
-        let screen = self.newest_screen;
+        // Inference can finish after a screen rotation or several GPS fixes.
+        // Rotation is a step change, so never apply a later angle retroactively.
+        let screen = self.screen.iter().rev().find_map(|r| match r.sample {
+            LiveSample::Screen(s) if !r.late && r.t_us <= frame.t_us => Some((r.t_us, s.angle_deg)),
+            _ => None,
+        });
         // Disjoint borrows: the scene is written while poses and history
         // are read.
         let Self {
@@ -401,10 +406,14 @@ impl LiveSession {
         // Poses exist only once the scene does.
         let (Some(anchored), Some(pose)) = (
             anchored.as_mut(),
-            poses.back().filter(|p| {
-                p.source == LivePoseSourceDto::AssumedOrigin
-                    || p.t_us.0.abs_diff(frame.t_us) <= DEPTH_POSE_MAX_AGE_US
-            }),
+            // Retained poses are ordered. On an equal gap prefer the earlier fix.
+            poses
+                .iter()
+                .min_by_key(|p| p.t_us.0.abs_diff(frame.t_us))
+                .filter(|p| {
+                    p.source == LivePoseSourceDto::AssumedOrigin
+                        || p.t_us.0.abs_diff(frame.t_us) <= DEPTH_POSE_MAX_AGE_US
+                }),
         ) else {
             return reject(C::NoPose, None);
         };
@@ -907,6 +916,40 @@ mod tests {
         assert_eq!(status.counts.depth_rejected, U64String(8));
         assert_eq!(status.counts.depth_accepted, U64String(0));
         assert_eq!(s.authority().unwrap().store().chunks().count(), 0);
+    }
+
+    #[test]
+    fn delayed_depth_uses_the_frame_rotation_and_closest_fix() {
+        let pitch = 30f64.to_radians();
+        let frame = frame_json(1, T0 + 150_000, &scene(0.0, pitch, 4.5));
+        let scan = |later: &[String]| {
+            let mut s = LiveSession::new(AnchorPolicy::default()).unwrap();
+            s.push_batch(&[
+                hello(),
+                gps(0, T0 + 100_000),
+                json!({"v":1,"kind":"screen","seq":"1","t_us":(T0+110_000).to_string(),"angle_deg":0}).to_string(),
+                orientation(2, T0 + 150_000, true, device(0.0, pitch)),
+            ]);
+            if !later.is_empty() {
+                s.push_batch(later);
+                assert_eq!(s.poses().len(), 2);
+                assert_eq!(s.newest_screen.unwrap().1, 90);
+            }
+            let result = depth(&mut s, &frame);
+            assert_eq!(code(&result), None);
+            assert!(result.cells > 0);
+            serde_json::to_value(result.chunks).unwrap()
+        };
+        let reference = scan(&[]);
+        for gap in [200_000, 1_000_000, 3_000_000] {
+            let moved = gps(4, T0 + gap).replace("-98.35", "-98.3499");
+            assert_eq!(reference, scan(&[
+                json!({"v":1,"kind":"screen","seq":"3","t_us":(T0+175_000).to_string(),"angle_deg":90}).to_string(),
+                moved,
+                // A late screen packet must not override the in-order history.
+                json!({"v":1,"kind":"screen","seq":"5","t_us":(T0+120_000).to_string(),"angle_deg":180}).to_string(),
+            ]));
+        }
     }
 
     #[test]

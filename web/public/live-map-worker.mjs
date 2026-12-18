@@ -18,6 +18,9 @@ let acked = 0;
 let depthAcked = 0;
 let scheduled = false;
 let queue = Promise.resolve();
+// Preserve offer/drain ordering, including shedding and depth replacement.
+// The viewer only retains complete drains from an explicitly armed session.
+let trace;
 
 function fail() {
   globalThis.postMessage({ type: 'error', code: 'map core unavailable' });
@@ -27,6 +30,10 @@ function drain() {
   scheduled = false;
   try {
     const answer = JSON.parse(ingest.drain());
+    if (trace) {
+      answer.trace = { offers: trace, hash: JSON.parse(ingest.status()).state_hash };
+      trace = [];
+    }
     answer.acked = acked;
     answer.depthAcked = depthAcked;
     globalThis.postMessage(answer);
@@ -49,14 +56,21 @@ globalThis.onmessage = ({ data }) => {
       if (!ingest) {
         const mode = data?.mode === 'gps' ? 'gps' : 'local';
         ingest = mode === 'gps' ? new LiveIngest() : LiveIngest.local();
+        if (data?.trace === true) trace = [];
         globalThis.postMessage({ type: 'ready', mode });
         return;
       }
+      if (data?.type === 'stop-trace') {
+        trace = undefined;
+        return;
+      }
       if (data?.type === 'depth') {
+        trace?.push(String(data.frame));
         ingest.offerDepth(String(data.frame));
         depthAcked += 1;
       } else {
         const messages = Array.isArray(data?.messages) ? data.messages : [];
+        trace?.push(messages);
         ingest.offer(messages);
         acked += messages.length;
       }
