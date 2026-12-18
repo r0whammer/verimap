@@ -589,8 +589,23 @@ Phone-path tracking: #63. Simulated LiDAR
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
   leaves for a local session. **No physical phone was used.** Firefox and
-  WebKit were not tested for connected mode. TLS for a LAN phone still needs
-  a same-origin reverse proxy; this was not tried.
+  WebKit were not tested for connected mode.
+- Gateway over LAN HTTPS (#104): `scripts/live-server.mjs --gateway
+  http://127.0.0.1:PORT` (`VERIMAP_GATEWAY_URL=… just demo-lan <ip> live`)
+  proxies the gateway's documented `/v1` routes and stream on the page's
+  own origin ([demo-lan.md](demo-lan.md#connected-mode-on-a-phone-gateway-proxy)).
+  It forwards only to that loopback target and only to exact paths. It uses
+  allow-listed headers, a 64 KiB command body, 4 KiB browser and 16 MiB
+  gateway WebSocket frames, and at most 32 streams. The gateway's Origin and
+  token checks still apply. `web/scripts/test-gateway-proxy-unit.mjs` covers
+  the route, origin, header and frame rules. A second test in
+  `e2e/gateway.spec.ts` serves the built app through the live server over TLS
+  on loopback with a throwaway self-signed certificate. It is skipped without
+  OpenSSL. A Pixel 7-emulated Chromium context connects with the token, adds a
+  marker by touch, sees Disconnected while the gateway is stopped, and
+  reconnects after a restart. **No physical phone and no real LAN address were
+  used.** Wi-Fi, certificate trust on a device, suspension and mobile
+  browsers other than emulated Chromium are untested.
 
 ### Debug truth (#9)
 
