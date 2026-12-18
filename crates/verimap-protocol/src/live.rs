@@ -148,6 +148,20 @@ pub enum LiveMessageDto {
         /// Sampling interval, milliseconds, in (0, 1000].
         interval_ms: f64,
     },
+    /// Phone page visibility change on the ordered sensor channel.
+    Visibility {
+        /// Contract major version; must be 1.
+        #[schemars(range(min = 1, max = 1))]
+        v: u64,
+        /// Per-source message sequence.
+        #[schemars(with = "U64String")]
+        seq: String,
+        /// `phone-perf` microseconds of the change.
+        #[schemars(with = "U64String")]
+        t_us: String,
+        /// Whether collection stopped or restarted.
+        state: PhoneState,
+    },
     /// Screen orientation: the W3C `screen.orientation.angle`. Sent after
     /// the hello and on every change. Browsers rotate camera frames with
     /// the screen, so this fixes the image axes relative to the device.
@@ -230,6 +244,16 @@ pub struct ScreenSample {
     pub angle_deg: u16,
 }
 
+/// Explicit phone page transitions, independent of transport health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneState {
+    /// The page was hidden.
+    Paused,
+    /// The page became visible again.
+    Resumed,
+}
+
 /// A validated non-hello payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveSample {
@@ -241,6 +265,8 @@ pub enum LiveSample {
     Motion(MotionSample),
     /// Screen orientation.
     Screen(ScreenSample),
+    /// Phone page visibility change.
+    Visibility(PhoneState),
 }
 
 impl LiveSample {
@@ -251,6 +277,7 @@ impl LiveSample {
             Self::Orientation(_) => "orientation",
             Self::Motion(_) => "motion",
             Self::Screen(_) => "screen",
+            Self::Visibility(_) => "visibility",
         }
     }
 }
@@ -376,7 +403,7 @@ pub fn parse_live_message(text: &str) -> Result<LiveMessage, LiveParseError> {
         _ => return Err(LiveParseError::Malformed),
     }
     match object.get("kind").and_then(Value::as_str) {
-        Some("hello" | "gps" | "orientation" | "motion" | "screen") => {}
+        Some("hello" | "gps" | "orientation" | "motion" | "screen" | "visibility") => {}
         Some(_) => return Err(LiveParseError::UnknownKind),
         None => return Err(LiveParseError::Malformed),
     }
@@ -512,6 +539,13 @@ fn validate(dto: LiveMessageDto) -> Result<LiveMessage, LiveParseError> {
                 }),
             })
         }
+        LiveMessageDto::Visibility {
+            seq, t_us, state, ..
+        } => Ok(LiveMessage::Sample {
+            seq: u64_field("seq", &seq)?,
+            t_us: u64_field("t_us", &t_us)?,
+            sample: LiveSample::Visibility(state),
+        }),
         LiveMessageDto::Screen {
             v: _,
             seq,
@@ -638,6 +672,8 @@ pub enum LiveRejectCode {
     OutsideWindow,
     /// `t_us` earlier than the hello's `t_us`.
     BeforeHello,
+    /// Out-of-order visibility change, paused input or a sample from before resume.
+    VisibilityConflict,
     /// The pose failed scene normalization (outside the live site, or an
     /// uncertainty beyond the scene limit).
     PoseRejected,
@@ -668,6 +704,7 @@ impl LiveRejectCode {
             Self::ConflictingDuplicate => "conflicting_duplicate",
             Self::OutsideWindow => "outside_window",
             Self::BeforeHello => "before_hello",
+            Self::VisibilityConflict => "visibility_conflict",
             Self::PoseRejected => "pose_rejected",
             Self::JournalFull => "journal_full",
             Self::SceneRefused => "scene_refused",
@@ -824,6 +861,8 @@ pub struct LiveCountsDto {
     pub motion: U64String,
     /// Accepted screen-orientation samples.
     pub screen: U64String,
+    /// Accepted phone visibility changes.
+    pub visibility: U64String,
     /// Poses admitted to the scene.
     pub poses: U64String,
     /// Newest fixes that could not be placed: before the anchor or without
@@ -993,6 +1032,38 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::json;
+
+    #[test]
+    fn visibility_requires_a_versioned_sequenced_transition() {
+        let mut v = json!({"v":1,"kind":"visibility","seq":"7","t_us":"42","state":"paused"});
+        for (state, expected) in [
+            ("paused", PhoneState::Paused),
+            ("resumed", PhoneState::Resumed),
+        ] {
+            v["state"] = json!(state);
+            let sample = LiveSample::Visibility(expected);
+            assert_eq!(sample.kind(), "visibility");
+            assert_eq!(
+                parse(&v),
+                Ok(LiveMessage::Sample {
+                    seq: 7,
+                    t_us: 42,
+                    sample
+                })
+            );
+        }
+        for (field, value) in [
+            ("state", json!("live")),
+            ("extra", json!(true)),
+            ("seq", json!("01")),
+            ("t_us", json!("18446744073709551616")),
+            ("v", json!(2)),
+        ] {
+            let mut bad = v.clone();
+            bad[field] = value;
+            assert!(parse(&bad).is_err());
+        }
+    }
 
     const SOURCE: &str = "0123456789abcdef0123456789ABCDEF";
 
@@ -1326,6 +1397,7 @@ mod tests {
             LiveRejectCode::ConflictingDuplicate,
             LiveRejectCode::OutsideWindow,
             LiveRejectCode::BeforeHello,
+            LiveRejectCode::VisibilityConflict,
             LiveRejectCode::PoseRejected,
             LiveRejectCode::JournalFull,
             LiveRejectCode::SceneRefused,

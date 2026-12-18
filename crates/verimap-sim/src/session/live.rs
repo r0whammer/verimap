@@ -27,7 +27,7 @@ use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
     LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
     LivePoseRejectDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto, LiveSample, LiveStatusDto,
-    OrientationSample, parse_live_message,
+    OrientationSample, PhoneState, parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -169,6 +169,7 @@ struct Counts {
     orientation: u64,
     motion: u64,
     screen: u64,
+    visibility: u64,
     poses: u64,
     unresolved: u64,
     pose_rejected: u64,
@@ -201,6 +202,8 @@ pub struct LiveSession {
     orientation: VecDeque<Retained>,
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
+    /// Most recent visibility boundary in source sequence and phone time.
+    visibility: Option<(u64, u64, PhoneState)>,
     poses: VecDeque<LivePoseDto>,
     /// Depth evidence per 1 m cell, fused across frames.
     depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
@@ -280,6 +283,7 @@ impl LiveSession {
             orientation: VecDeque::new(),
             motion: VecDeque::new(),
             screen: VecDeque::new(),
+            visibility: None,
             poses: VecDeque::new(),
             depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
@@ -445,13 +449,45 @@ impl LiveSession {
             self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
             return Ok(());
         };
+        // A visibility boundary must follow every accepted sequence. A late
+        // sample must belong to the current visible interval on both axes.
+        let paused = matches!(self.visibility, Some((_, _, PhoneState::Paused)));
+        let invalid = match sample {
+            LiveSample::Visibility(state) => {
+                (state == PhoneState::Paused) == paused || highest.is_some_and(|h| seq <= h)
+            }
+            _ => paused,
+        };
+        if invalid
+            || self
+                .visibility
+                .is_some_and(|(s, t, _)| seq <= s || t_us < t)
+        {
+            self.reject(batch, index, LiveRejectCode::VisibilityConflict, None);
+            return Ok(());
+        }
         self.recent.insert(seq, (t_us, sample));
         let top = highest.map_or(seq, |h| h.max(seq));
         self.recent = self.recent.split_off(&top.saturating_sub(SEQ_WINDOW));
         self.accept(batch);
         let tick = since_hello / TICK_US;
-        self.place_origin(seq, t_us, tick, batch)?;
+        if !matches!(sample, LiveSample::Visibility(_)) {
+            self.place_origin(seq, t_us, tick, batch)?;
+        }
         match sample {
+            LiveSample::Visibility(_) => {
+                self.retain(seq, t_us, false, sample, batch);
+                self.counts.visibility += 1;
+                // Keep the scene, path and anchor. Start sensor pairing and
+                // rate estimation afresh, even for a sub-250 ms pause.
+                self.newest_orientation = None;
+                self.newest_screen = None;
+                self.newest_motion_us = None;
+                self.orientation.clear();
+                self.screen.clear();
+                self.motion.clear();
+                batch.orientation = None;
+            }
             LiveSample::Motion(_) => {
                 self.counts.motion += 1;
                 let late = newer(&mut self.newest_motion_us, t_us);
@@ -513,6 +549,10 @@ impl LiveSession {
             LiveSample::Orientation(_) => &mut self.orientation,
             LiveSample::Motion(_) => &mut self.motion,
             LiveSample::Screen(_) => &mut self.screen,
+            LiveSample::Visibility(state) => {
+                self.visibility = Some((seq, t_us, state));
+                return;
+            }
         };
         if deque.len() == HISTORY_LIMIT {
             deque.pop_front();
@@ -740,6 +780,7 @@ impl LiveSession {
                 orientation: n(c.orientation),
                 motion: n(c.motion),
                 screen: n(c.screen),
+                visibility: n(c.visibility),
                 poses: n(c.poses),
                 unresolved: n(c.unresolved),
                 pose_rejected: n(c.pose_rejected),
@@ -911,6 +952,48 @@ mod tests {
         }
     }
 
+    pub(super) fn visibility(seq: u64, t_us: u64, state: &str) -> String {
+        json!({"v":1,"kind":"visibility","seq":seq.to_string(),"t_us":t_us.to_string(),"state":state}).to_string()
+    }
+
+    #[test]
+    fn pause_keeps_the_anchor_but_separates_sensor_intervals() {
+        let mut s = first_fix();
+        let pause = visibility(5, T0 + 50, "paused");
+        let resume = visibility(8, T0 + 100, "resumed");
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                site_fix(0, T0),
+                screen(1, T0 + 1, 90),
+                orientation(3, T0 + 3, true, [0., 0., 0., 1.]),
+                motion(4, T0 + 4),
+                visibility(2, T0 + 5, "paused"),
+                resume.clone(),
+                pause.clone(),
+                pause,
+                site_fix(6, T0 + 60),
+                visibility(7, T0 + 49, "resumed"),
+                resume,
+                site_fix(7, T0 + 105),
+                gps(9, T0 + 99, 38.751, -98.35, Some(0.), 4.),
+                site_fix(10, T0 + 110),
+            ],
+        );
+        assert_eq!(
+            codes(&b),
+            [5, 6, 9, 10, 12, 13].map(|i| (i, "visibility_conflict"))
+        );
+        assert_eq!(b.duplicates, 1);
+        assert_eq!(b.status.counts.visibility.0, 2);
+        assert_eq!(b.poses.len(), 2);
+        assert_eq!(b.poses[0].position, b.poses[1].position);
+        assert!(b.poses[1].orientation.is_none() && b.orientation.is_none());
+        assert!(s.newest_screen.is_none() && s.motion.is_empty());
+        balanced(&b.status);
+    }
+
     fn first_fix() -> LiveSession {
         LiveSession::new(AnchorPolicy::default()).unwrap()
     }
@@ -927,7 +1010,7 @@ mod tests {
         assert_eq!(c.received.0, c.accepted.0 + c.duplicates.0 + c.rejected.0);
         assert_eq!(
             c.accepted.0,
-            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0
+            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0 + c.visibility.0
         );
     }
 

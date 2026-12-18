@@ -177,8 +177,9 @@ Capture (`live` mode, and `/pixel.html` where WebXR exists)
 - [ ] Location and motion (GrapheneOS Sensors permission) deliver samples.
       The desktop panel shows rates and no sequence gaps.
 - [ ] Rotation updates the `screen` angle on the desktop.
-- [ ] Suspend or lock the phone: the desktop shows the stream as stale or
-      disconnected, never as current.
+- [ ] Hide the camera tab or lock the phone. Check for **Phone paused**,
+      then **Live** and a gap duration on return. Record whether the OS
+      suspended delivery or disconnected the call and required pairing again.
 - [ ] `/pixel.html` (Chrome with ARCore only): immersive AR session, CPU
       depth availability, tracking loss and recording export.
 

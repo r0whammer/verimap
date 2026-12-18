@@ -433,6 +433,13 @@ Phone-path tracking: #63. Simulated LiDAR
   malformed messages and forced drops). **Not yet tried on a real phone**:
   sensor permissions (including GrapheneOS's Sensors permission), event
   timestamps, rates and the reported altitude datum are unverified.
+- [Phone pause and resume](live-sensors.md#hiding-and-resuming-a-paired-phone)
+  (#107) keeps a paired stream open across visibility changes, reports the
+  phone-clock gap and requires fresh inputs for depth after resume.
+  Rust tests cover stale GPS, short gaps and queued depth. The Chromium
+  test `web/scripts/test-live-pause.mjs` uses synthetic visibility events,
+  a fake camera and synthetic depth through the map worker. Physical screen
+  lock, OS suspension and connection survival remain unverified.
 - [Clock alignment](live-frames.md#frame-clocks) estimates phone time for
   desktop frames via WebRTC probes. Chromium loopback confirms offset
   transfer and mapped receipt times. Capture time can be absent, and

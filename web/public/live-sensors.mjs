@@ -82,7 +82,7 @@ export function createSensorSender(channel, options = {}) {
   const minGap = { motion: 1000 / MOTION_MAX_HZ - 1, orientation: 1000 / ORIENTATION_MAX_HZ - 1 };
   const last = {};
   const stats = {
-    sent: { hello: 0, gps: 0, orientation: 0, motion: 0, screen: 0 },
+    sent: { hello: 0, gps: 0, orientation: 0, motion: 0, screen: 0, visibility: 0 },
     dropped: { motion: 0, orientation: 0 },
     throttled: { motion: 0, orientation: 0 },
     notOpen: 0,
@@ -161,6 +161,10 @@ export function createSensorSender(channel, options = {}) {
     };
     if (!write(message)) return false;
     seq++;
+    if (kind === 'visibility') {
+      delete last.motion;
+      delete last.orientation;
+    }
     last[kind] = tMs;
     stats.sent[kind]++;
     return true;
@@ -209,7 +213,12 @@ async function permissionState(name) {
  * them to `sender`. Never throws for a missing or denied sensor: the state is
  * reported through `onState` and `snapshot()` instead.
  */
-export function startPhoneSensors({ sender, permission = Promise.resolve('granted'), onState }) {
+export function startPhoneSensors({
+  sender,
+  permission = Promise.resolve('granted'),
+  onState,
+  resumedAt,
+}) {
   const state = {
     motion: 'waiting',
     orientation: 'waiting',
@@ -237,6 +246,7 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
   };
 
   function onMotion(event) {
+    if (resumedAt !== undefined && event.timeStamp < resumedAt) return;
     const rate = event.rotationRate;
     const gyro =
       rate && [rate.beta, rate.gamma, rate.alpha].every(Number.isFinite)
@@ -269,6 +279,7 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
     );
   }
   function orientation(event, absoluteEvent) {
+    if (resumedAt !== undefined && event.timeStamp < resumedAt) return;
     const { alpha, beta, gamma } = event;
     if (![alpha, beta, gamma].every(Number.isFinite)) {
       if (state.orientation === 'waiting') set('orientation', 'unavailable');
@@ -287,7 +298,10 @@ export function startPhoneSensors({ sender, permission = Promise.resolve('grante
   const onAbsolute = (event) => orientation(event, true);
   const onRelative = (event) => orientation(event, false);
 
+  // A callback from an old watch may already be queued when clearWatch runs.
+  const earliestFix = resumedAt === undefined ? undefined : Date.now();
   function onPosition(position) {
+    if (stopped || (earliestFix !== undefined && position.timestamp < earliestFix)) return;
     const t = performance.now();
     const c = position.coords;
     if (

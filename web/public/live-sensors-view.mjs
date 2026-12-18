@@ -58,6 +58,7 @@ const SCHEMAS = {
     gyro_rps: nullable(vec3(50)),
     interval_ms: positive(1000),
   },
+  visibility: { ...common, state: (x) => x === 'paused' || x === 'resumed' },
   screen: { ...common, angle_deg: (x) => [0, 90, 180, 270].includes(x) },
 };
 
@@ -85,10 +86,36 @@ export function validateSensorMessage(data) {
   return { ok: true, message };
 }
 
+// A mode switch or recording can start mid-stream. Replay the last complete
+// visibility boundary before any new screen angle so the same clock fence applies.
+export function createSensorSetup() {
+  let hello, pause, resume, screen;
+  return {
+    messages: () => [hello, pause, resume, screen].filter(Boolean),
+    receive(text) {
+      if (typeof text !== 'string' || text.length > MAX_MESSAGE_BYTES) return;
+      if (!text.includes('"hello"') && !text.includes('"screen"') && !text.includes('"visibility"'))
+        return;
+      const message = validateSensorMessage(text).message;
+      if (message?.kind === 'hello') hello ??= text;
+      if (message?.kind === 'screen') screen = text;
+      if (message?.kind === 'visibility') {
+        if (message.state === 'paused') {
+          pause = text;
+          resume = undefined;
+        } else resume = text;
+        screen = undefined;
+        return message.state;
+      }
+    },
+  };
+}
+
 const KINDS = ['gps', 'orientation', 'motion', 'screen'];
 
 /** Per-stream sequencing and per-kind statistics. `now` is desktop ms. */
-export function createSensorTracker() {
+export function createSensorTracker(onVisibility) {
+  let visibility;
   let source = null;
   let hello = null;
   let expected = 0n;
@@ -113,6 +140,7 @@ export function createSensorTracker() {
       if (message.source === source) return reject('duplicate hello');
       source = message.source;
       hello = message;
+      visibility = undefined;
       expected = 0n;
       resetKinds();
       counts.accepted++;
@@ -121,9 +149,27 @@ export function createSensorTracker() {
     if (!source) return reject('before hello');
     const seq = BigInt(message.seq);
     if (seq < expected) return reject('stale or duplicate seq');
+    const transition = message.kind === 'visibility';
+    const paused = visibility?.state === 'paused';
+    if (
+      transition &&
+      ((message.state === 'paused') === paused ||
+        BigInt(message.t_us) < BigInt(visibility?.t_us ?? hello.t_us))
+    )
+      return reject('invalid visibility change');
+    if (!transition && visibility && (paused || BigInt(message.t_us) < BigInt(visibility.t_us)))
+      return reject('outside visible interval');
     if (seq > expected)
       counts.gaps += Number(seq - expected > 1000000n ? 1000000n : seq - expected);
     expected = seq + 1n;
+    if (transition) {
+      const gapUs = paused ? BigInt(message.t_us) - BigInt(visibility.t_us) : undefined;
+      visibility = message;
+      counts.accepted++;
+      resetKinds();
+      onVisibility?.(message, gapUs);
+      return true;
+    }
     const kind = kinds[message.kind];
     kind.count++;
     kind.last = message;
@@ -290,10 +336,10 @@ export function createSensorView(container, { now = () => performance.now() } = 
     channel = undefined;
     container.hidden = true;
   }
-  function attach(next) {
+  function attach(next, onVisibility) {
     detach();
     channel = next;
-    tracker = createSensorTracker();
+    tracker = createSensorTracker(onVisibility);
     state = next.readyState === 'open' ? 'open' : 'connecting';
     next.addEventListener('message', onMessage);
     next.addEventListener('open', onOpen);
