@@ -40,7 +40,8 @@ struct Review {
 /// A phone capture or live walk in its own authority, never journaled; closing discards it.
 #[derive(Debug)]
 struct Capture {
-    positions: std::collections::BTreeMap<u64, ScenePoint>,
+    /// Nondecreasing ticks, retaining admission order among fixes at one tick.
+    positions: Vec<(u64, ScenePoint)>,
     authority: Authority,
     stats: IngestStats,
     /// Always a journal prefix: a capture has no editable live view.
@@ -538,9 +539,9 @@ fn open_capture(json: &str) -> Result<Capture, RequestError> {
     if json.starts_with("VeriMap-walk/") {
         return open_walk(json);
     }
-    let mut positions = std::collections::BTreeMap::new();
+    let mut positions = Vec::new();
     let (authority, stats) = phone::replay_with_positions(json.as_bytes(), |tick, point| {
-        positions.insert(tick, point);
+        positions.push((tick, point));
     })
     .map_err(|e| match e {
         ReplayError::TooLarge => RequestError::new(
@@ -597,7 +598,7 @@ fn open_walk(file: &str) -> Result<Capture, RequestError> {
         ..IngestStats::default()
     };
     Ok(Capture {
-        positions: walk.trail.into_iter().collect(),
+        positions: walk.trail,
         view: Review {
             store: walk.authority.store().clone(),
         },
@@ -786,16 +787,15 @@ fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto 
     let authority = source.authority;
     let n = |v: usize| U64String(u64::try_from(v).unwrap_or(u64::MAX));
     TimelineDto {
-        capture: source.capture.map(|capture| CaptureDto {
-            camera: capture
-                .positions
-                .range(..=view.tick())
-                .next_back()
-                .map(|(_, point)| point.into()),
-            frames: capture.stats.poses.into(),
-            known_cells: n(known_cells(view)),
-            trail: trail(&capture.positions, view.tick()),
-            walk: capture.walk.clone(),
+        capture: source.capture.map(|capture| {
+            let trail = trail(&capture.positions, view.tick());
+            CaptureDto {
+                camera: trail.last().copied(),
+                frames: capture.stats.poses.into(),
+                known_cells: n(known_cells(view)),
+                trail,
+                walk: capture.walk.clone(),
+            }
         }),
         mode: if reviewing {
             ViewModeDto::Review
@@ -815,18 +815,14 @@ fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto 
 }
 
 /// The newest [`CAPTURE_TRAIL_POINTS`] positions at or before `tick`, oldest first.
-fn trail(
-    positions: &std::collections::BTreeMap<u64, ScenePoint>,
-    tick: u64,
-) -> Vec<verimap_protocol::scene::PointMmDto> {
-    let mut points: Vec<_> = positions
-        .range(..=tick)
-        .rev()
-        .take(CAPTURE_TRAIL_POINTS)
+fn trail(positions: &[(u64, ScenePoint)], tick: u64) -> Vec<verimap_protocol::scene::PointMmDto> {
+    let end = positions.partition_point(|(at, _)| *at <= tick);
+    positions
+        .iter()
+        .take(end)
+        .skip(end.saturating_sub(CAPTURE_TRAIL_POINTS))
         .map(|(_, p)| p.into())
-        .collect();
-    points.reverse();
-    points
+        .collect()
 }
 
 /// Distinct observed square metres, observed-empty cells included.
@@ -1722,6 +1718,19 @@ mod tests {
     }
 
     #[test]
+    fn trail_keeps_the_newest_fixes_even_when_they_share_a_tick() {
+        let limit = i64::try_from(CAPTURE_TRAIL_POINTS).unwrap();
+        let mut positions: Vec<_> = (0..=limit)
+            .map(|x| (1, ScenePoint::new(x, 0, 0).unwrap()))
+            .collect();
+        positions.push((2, ScenePoint::new(-1, 0, 0).unwrap()));
+        assert!(trail(&positions, 0).is_empty());
+        let shown = trail(&positions, 1);
+        assert_eq!(shown.len(), CAPTURE_TRAIL_POINTS);
+        assert!(shown.iter().map(|p| p.x_mm).eq(1..=limit));
+    }
+
+    #[test]
     fn a_live_walk_opens_read_only_with_its_trail_and_hash() {
         use verimap_sim::live::{AnchorPolicy, LiveSession};
         let mut live = LiveSession::new(AnchorPolicy::default()).unwrap();
@@ -1731,10 +1740,11 @@ mod tests {
                 "clock":"phone-perf","wall_unix_ms":"1765800000000","t_us":t0.to_string(),"ua":"t"})
             .to_string(),
         ];
+        // The first two fixes are admitted 50 ms apart at scene tick 1.
         for i in 0..3u32 {
             messages.push(
                 serde_json::json!({"v":1,"kind":"gps","seq":i.to_string(),
-                    "t_us":(t0 + 100_000 + u64::from(i) * 500_000).to_string(),
+                    "t_us":(t0 + 100_000 + u64::from(i) * 50_000).to_string(),
                     "fix_unix_ms":"1765800000500","lat_deg":38.75 + f64::from(i) * 1e-5,
                     "lon_deg":-98.35,"alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":3.0,
                     "heading_deg":null,"speed_mps":null})
@@ -1760,7 +1770,10 @@ mod tests {
         assert!(walked.sources.is_empty(), "GPS poses are not scene events");
         assert_eq!(state_hash(&mut s), expected);
         let first = update(send(&mut s, r#"{"type":"review","tick":"1"}"#));
-        assert_eq!(first.timeline.capture.unwrap().trail.len(), 1);
+        let first = first.timeline.capture.unwrap();
+        assert_eq!(first.trail, capture.trail[..2]);
+        assert!(first.trail[0].y_mm < first.trail[1].y_mm);
+        assert_eq!(first.camera, Some(first.trail[1]));
         let advance = r#"{"type":"advance","ticks":1}"#;
         assert_eq!(error_code(send(&mut s, advance)), ErrorCode::WrongMode);
 

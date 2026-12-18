@@ -81,7 +81,10 @@ try {
     /Depth: \d+ cells mapped/.test(document.querySelector('#map-status').textContent),
   );
   // The warning is visible before anything is downloaded.
-  assert.match(await page.locator('#walk-status').textContent(), /real location.*room layout/s);
+  const warning = page.locator('#walk-warning');
+  await warning.waitFor();
+  const privacy = await warning.textContent();
+  assert.match(privacy, /real location.*room layout/s);
 
   const saved = page.waitForEvent('download');
   await page.locator('#walk-save').click();
@@ -97,6 +100,17 @@ try {
   const file = await readFile(path, 'utf8');
   assert.match(file, /^VeriMap-walk\/1 site=live-phone /);
   assert.doesNotMatch(file, /inverse_depth|data:image/, 'no depth images or video');
+  assert.equal(await warning.textContent(), privacy);
+
+  // Switching to GPS without a fix gives a real export refusal.
+  await page.locator('#map-mode').selectOption('gps');
+  await page.locator('#walk-save').click();
+  await page
+    .locator('#walk-status')
+    .filter({ hasText: /Walk not exported: .*anchor/ })
+    .waitFor();
+  assert.ok(await warning.isVisible());
+  assert.equal(await warning.textContent(), privacy);
 
   // The Map app opens it read-only, with the same chunks and scene hash.
   const app = await context.newPage();
@@ -118,15 +132,17 @@ try {
 
   // A changed byte fails the integrity check and leaves the walk shown.
   const tampered = path + '.tampered';
-  await writeFile(tampered, file.replace('"Pose"', '"Pose" '));
-  await app.getByRole('button', { name: 'Back to demo session', exact: true }).click();
-  await app
-    .getByTestId('timeline-mode')
-    .filter({ hasText: /^Live$/ })
-    .waitFor();
+  const changed = file.replace('"trail_dropped":"0"', '"trail_dropped":"1"');
+  assert.notEqual(changed, file);
+  assert.equal(Buffer.byteLength(changed), Buffer.byteLength(file));
+  await writeFile(tampered, changed);
   await input.setInputFiles(tampered);
   await app.locator('.notice').filter({ hasText: 'integrity check failed' }).waitFor();
-  assert.equal(await app.getByTestId('walk-provenance').count(), 0);
+  assert.match(await app.getByTestId('timeline-mode').textContent(), /Live walk/);
+  assert.equal(await app.getByTestId('walk-provenance').textContent(), provenance);
+  assert.equal(await app.getByTestId('state-hash').textContent(), hash);
+  await app.getByRole('button', { name: 'Compute state hash', exact: true }).click();
+  await app.getByTestId('state-hash').filter({ hasText: hash }).waitFor();
   assert.deepEqual(failures, []);
   console.log(`Live walk export: ${chunks} chunks, scene hash ${hash} matched in the Map app.`);
 } finally {

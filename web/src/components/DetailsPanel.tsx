@@ -460,6 +460,10 @@ export function DetailsPanel({
                 <p className="muted">
                   Local phone-v1 JSON up to 4 MiB. Opens read-only without replacing the demo.
                 </p>
+              </>
+            )}
+            {!connected && (!scene.timeline.capture || scene.timeline.capture.walk) && (
+              <>
                 <label className="field">
                   Open live walk
                   <input
@@ -480,6 +484,10 @@ export function DetailsPanel({
                   A walk downloaded from the live viewer, up to 32 MiB. Opens read-only; it is not
                   saved in this browser.
                 </p>
+              </>
+            )}
+            {!connected && !scene.timeline.capture && (
+              <>
                 <label>
                   Depth preview{' '}
                   <select

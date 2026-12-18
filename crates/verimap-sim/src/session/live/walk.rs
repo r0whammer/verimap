@@ -14,14 +14,20 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use verimap_domain::{Authority, EVENT_SCHEMA_VERSION, Provenance, ScenePoint, SiteFrame};
+use std::collections::BTreeSet;
+use verimap_domain::{
+    Authority, EVENT_SCHEMA_VERSION, EventPayload, Provenance, ScenePoint, SiteFrame,
+};
 use verimap_protocol::U64String;
 use verimap_protocol::journal::{CommittedEventDto, MAX_EVENT_BYTES};
 use verimap_protocol::live::LiveAnchorOriginDto;
 use verimap_protocol::scene::PointMmDto;
 use verimap_protocol::site::SiteDto;
 
-use super::{CAMERA_TRANSFORM_VERSION, EPOCH, LIVE_SITE_ID, LiveSession};
+use super::{
+    CAMERA_TRANSFORM_VERSION, DEPTH_SOURCE, EPOCH, LIVE_SITE_ID, LiveSession, live_bounds,
+};
+use crate::ARCHIVE_OBJECT_LIMIT;
 
 /// Largest walk file, the same budget as a demo session file.
 pub const WALK_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -39,7 +45,9 @@ pub enum WalkError {
     NotAnchored,
     /// Malformed, inconsistent, or not a live walk.
     Invalid,
-    /// Over the file, line, trail or journal bound.
+    /// A recorded pose is unreachable during replay.
+    PoseAfterClock,
+    /// Over the file, line, trail, object or journal bound.
     Limit,
     /// Unsupported manifest, or the integrity digest does not match.
     Manifest,
@@ -50,7 +58,8 @@ impl core::fmt::Display for WalkError {
         f.write_str(match self {
             Self::NotAnchored => "The walk has no scene frame yet; wait for the anchor",
             Self::Invalid => "Invalid or incomplete live walk",
-            Self::Limit => "Walk exceeds the 32 MiB file, trail or journal limit",
+            Self::PoseAfterClock => "Walk contains a pose beyond the final scene tick",
+            Self::Limit => "Walk exceeds the 32 MiB file, trail, object or journal limit",
             Self::Manifest => "Unsupported walk manifest or integrity check failed",
         })
     }
@@ -90,7 +99,7 @@ pub struct Walk {
 impl Walk {
     /// Distinct observation sources the journal names, sorted.
     pub fn sources(&self) -> Vec<String> {
-        let sources: std::collections::BTreeSet<&str> = self
+        let sources: BTreeSet<&str> = self
             .authority
             .journal()
             .iter()
@@ -170,6 +179,10 @@ impl LiveSession {
 /// manifest digest, line bounds, the site frame, every pose against its
 /// bounds, and every event through the strict decoder and the reducer.
 pub fn import_walk(file: &str) -> Result<Walk, WalkError> {
+    import_walk_within(file, ARCHIVE_OBJECT_LIMIT)
+}
+
+fn import_walk_within(file: &str, object_limit: usize) -> Result<Walk, WalkError> {
     if file.len() > WALK_MAX_BYTES {
         return Err(WalkError::Limit);
     }
@@ -182,11 +195,14 @@ pub fn import_walk(file: &str) -> Result<Walk, WalkError> {
         return Err(WalkError::Invalid);
     };
     let site = SiteFrame::try_from(&walk.site).map_err(|_| WalkError::Invalid)?;
-    if site.id().as_str() != LIVE_SITE_ID {
+    if site.id().as_str() != LIVE_SITE_ID
+        || site.bounds() != &live_bounds().map_err(|_| WalkError::Invalid)?
+    {
         return Err(WalkError::Invalid);
     }
     let mut trail: Vec<(u64, ScenePoint)> = Vec::new();
     let mut events = Vec::new();
+    let mut chunks = BTreeSet::new();
     for line in lines {
         match parse(line)? {
             Line::Pose(tick, x, y, z) => {
@@ -204,7 +220,25 @@ pub fn import_walk(file: &str) -> Result<Walk, WalkError> {
                 if events.len() >= Authority::DEFAULT_JOURNAL_LIMIT {
                     return Err(WalkError::Limit);
                 }
-                events.push(dto.to_domain().map_err(|_| WalkError::Invalid)?);
+                let event = dto.to_domain().map_err(|_| WalkError::Invalid)?;
+                // Only depth chunks occupy live scene slots. Bound distinct
+                // IDs before restore starts cloning the store for checkpoints.
+                match (&event.payload, &event.provenance) {
+                    (EventPayload::ClockAdvanced { .. }, Provenance::Clock) => {}
+                    (EventPayload::ChunkReplaced { chunk }, Provenance::Observation(source))
+                        if source.source.as_str() == DEPTH_SOURCE =>
+                    {
+                        if !chunk.id().intersects_xy(site.bounds()) {
+                            return Err(WalkError::Invalid);
+                        }
+                        chunks.insert(chunk.id());
+                        if chunks.len() > object_limit {
+                            return Err(WalkError::Limit);
+                        }
+                    }
+                    _ => return Err(WalkError::Invalid),
+                }
+                events.push(event);
             }
             Line::Walk(_) => return Err(WalkError::Invalid),
         }
@@ -212,6 +246,12 @@ pub fn import_walk(file: &str) -> Result<Walk, WalkError> {
     let limit = Authority::DEFAULT_JOURNAL_LIMIT;
     let authority =
         Authority::restore(site, EPOCH, limit, events).map_err(|_| WalkError::Invalid)?;
+    if trail
+        .last()
+        .is_some_and(|(tick, _)| *tick > authority.store().tick())
+    {
+        return Err(WalkError::PoseAfterClock);
+    }
     Ok(Walk {
         authority,
         trail,
@@ -255,21 +295,25 @@ mod tests {
     fn walk() -> LiveSession {
         let mut s = LiveSession::new(AnchorPolicy::default()).unwrap();
         s.push_batch(&[hello(), fix(0, 100_000, 38.75), fix(1, 600_000, 38.750_01)]);
+        observe_chunk(&mut s, 0, 1, -1400);
+        s.push_batch(&[fix(2, 1_100_000, 38.750_02)]);
+        s
+    }
+
+    fn observe_chunk(s: &mut LiveSession, ix: i32, sequence: u64, height: i32) {
         let mut cells = [Cell::unknown(); CELL_COUNT];
-        cells[33] = Cell::observed(-1400, 0).unwrap();
-        let chunk = SurfaceChunk::from_cells(ChunkId::new(0, 0).unwrap(), SCENE_FRAME, &cells);
+        cells[33] = Cell::observed(height, 0).unwrap();
+        let chunk = SurfaceChunk::from_cells(ChunkId::new(ix, 0).unwrap(), SCENE_FRAME, &cells);
         let authority = &mut s.anchored.as_mut().unwrap().authority;
         authority
             .submit(Command::ObserveChunk {
                 chunk: chunk.unwrap(),
                 source: ObservationRef {
-                    source: SourceId::new("source", super::super::DEPTH_SOURCE).unwrap(),
-                    sequence: 1,
+                    source: SourceId::new("source", DEPTH_SOURCE).unwrap(),
+                    sequence,
                 },
             })
             .unwrap();
-        s.push_batch(&[fix(2, 1_100_000, 38.750_02)]);
-        s
     }
 
     fn file(body: &str) -> String {
@@ -329,6 +373,7 @@ mod tests {
         for e in [
             WalkError::NotAnchored,
             WalkError::Invalid,
+            WalkError::PoseAfterClock,
             WalkError::Limit,
             WalkError::Manifest,
         ] {
@@ -344,8 +389,9 @@ mod tests {
             y_mm: 0,
             z_mm: 0,
         };
-        for tick in 0..WALK_TRAIL_LIMIT as u64 {
-            s.record_trail(100 + tick, origin);
+        let tick = s.authority().unwrap().store().tick();
+        for _ in 0..WALK_TRAIL_LIMIT {
+            s.record_trail(tick, origin);
         }
         assert_eq!(s.trail.len(), WALK_TRAIL_LIMIT);
         assert_eq!(s.trail_dropped, 3);
@@ -355,6 +401,68 @@ mod tests {
         let (head, rest) = b.split_once('\n').unwrap();
         let extra = file(&format!("{head}\n{{\"Pose\":[\"0\",0,0,0]}}\n{rest}"));
         assert_eq!(import_walk(&extra).unwrap_err(), WalkError::Limit);
+    }
+
+    #[test]
+    fn poses_must_be_reachable_even_without_clock_events() {
+        let archive = body(&walk().export_walk().unwrap());
+        let head = archive.lines().next().unwrap();
+        let at = |tick| file(&format!("{head}\n{{\"Pose\":[\"{tick}\",0,0,0]}}\n"));
+        assert_eq!(import_walk(&at(0)).unwrap().trail.len(), 1);
+        assert_eq!(
+            import_walk(&at(100)).unwrap_err(),
+            WalkError::PoseAfterClock
+        );
+    }
+
+    #[test]
+    fn operator_events_are_refused_even_in_a_validly_hashed_archive() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        for i in 0..=ARCHIVE_OBJECT_LIMIT {
+            s.anchored
+                .as_mut()
+                .unwrap()
+                .authority
+                .submit(Command::AddMarker {
+                    label: "marker".into(),
+                    position: ScenePoint::new(1, 2, 0).unwrap(),
+                    placement: verimap_domain::Placement::GroundPlane,
+                })
+                .unwrap();
+            if i == 0 || i == ARCHIVE_OBJECT_LIMIT {
+                let archive = s.export_walk().unwrap();
+                assert_eq!(import_walk(&archive).unwrap_err(), WalkError::Invalid);
+            }
+        }
+    }
+
+    #[test]
+    fn only_live_depth_geometry_within_the_object_budget_is_restored() {
+        let archive = walk().export_walk().unwrap();
+        let b = body(&archive);
+        for changed in [
+            b.replace(DEPTH_SOURCE, "another-camera"),
+            b.replace("\"ix\":0", "\"ix\":100"),
+            b.replace("\"min_mm\":-1000000", "\"min_mm\":-2000000"),
+        ] {
+            assert_ne!(changed, b);
+            assert_eq!(
+                import_walk(&file(&changed)).unwrap_err(),
+                WalkError::Invalid
+            );
+        }
+        // A full file hits the byte limit first, so exercise the distinct
+        // chunk budget with one slot and two valid observations.
+        let mut s = walk();
+        observe_chunk(&mut s, 0, 2, 100);
+        observe_chunk(&mut s, 1, 2, 100);
+        let archive = s.export_walk().unwrap();
+        let opened = import_walk_within(&archive, 2).unwrap();
+        assert_eq!(opened.authority.store().chunks().count(), 2);
+        assert_eq!(
+            import_walk_within(&archive, 1).unwrap_err(),
+            WalkError::Limit
+        );
     }
 
     #[test]
