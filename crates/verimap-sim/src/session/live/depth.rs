@@ -29,7 +29,9 @@ use verimap_domain::{
 };
 use verimap_geometry::{GeometryError, Quaternion};
 use verimap_protocol::U64String;
-use verimap_protocol::live::{LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample};
+use verimap_protocol::live::{
+    LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample, PhoneState,
+};
 use verimap_protocol::live_depth::{
     LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthParseError,
     LiveDepthRejectCode, LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
@@ -385,6 +387,14 @@ impl LiveSession {
         let Some(since_hello) = frame.t_us.checked_sub(hello_us) else {
             return reject(C::BeforeHello, Some("t_us"));
         };
+        // This covers both the queued slot and inference that only finishes
+        // after resume. Reject even an uncertainty interval touching the gap.
+        if let Some((_, boundary, state)) = self.visibility
+            && (state == PhoneState::Paused
+                || frame.t_us.saturating_sub(frame.t_uncertainty_us) <= boundary)
+        {
+            return reject(C::VisibilityConflict, Some("t_us"));
+        }
         let tick = since_hello / TICK_US;
         let local = matches!(self.policy, AnchorPolicy::Local { .. });
         let journal_limit = self.journal_limit;
@@ -409,6 +419,10 @@ impl LiveSession {
             // Retained poses are ordered. On an equal gap prefer the earlier fix.
             poses
                 .iter()
+                .filter(|p| {
+                    p.source == LivePoseSourceDto::AssumedOrigin
+                        || self.visibility.is_none_or(|(seq, _, _)| p.seq.0 > seq)
+                })
                 .min_by_key(|p| p.t_us.0.abs_diff(frame.t_us))
                 .filter(|p| {
                     p.source == LivePoseSourceDto::AssumedOrigin
@@ -610,7 +624,7 @@ mod tests {
 
     fn gps(seq: u64, t_us: u64) -> String {
         json!({"v":1,"kind":"gps","seq":seq.to_string(),"t_us":t_us.to_string(),
-           "fix_unix_ms":"1765800000500","lat_deg":38.75,"lon_deg":-98.35,
+           "fix_unix_ms":(1_765_800_000_000u64 + t_us).to_string(),"lat_deg":38.75,"lon_deg":-98.35,
            "alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":3.92,
            "heading_deg":null,"speed_mps":null})
         .to_string()
@@ -732,6 +746,45 @@ mod tests {
         let out = s.push_batch(&[hello(), orientation(0, T0 + 100_000, absolute, q)]);
         assert!(matches!(out, LiveIngestEventDto::Batch(_)));
         s
+    }
+
+    #[test]
+    fn pause_fences_queued_and_delayed_frames_and_requires_fresh_pairing() {
+        use super::super::tests::visibility;
+        use LiveDepthRejectCode as C;
+        let pitch = 30f64.to_radians();
+        let q = device(0., pitch);
+        let values = scene(0., pitch, 4.5);
+        let old = frame_json(1, T0 + 110_000, &values);
+        let fresh = frame_json(2, T0 + 200_000, &values);
+        for policy in [AnchorPolicy::local(), AnchorPolicy::default()] {
+            let mut s = LiveSession::new(policy).unwrap();
+            s.push_batch(&[hello(), gps(0, T0), orientation(1, T0 + 100_000, true, q)]);
+            let before = s.status().state_hash;
+            s.offer_depth(&old);
+            assert!(s.offer(&visibility(2, T0 + 120_000, "paused")));
+            s.drain();
+            assert_eq!(code(&depth(&mut s, &fresh)), Some(C::VisibilityConflict));
+            assert!(s.offer(&visibility(3, T0 + 150_000, "resumed")));
+            s.drain();
+            let LiveIngestEventDto::Depth(queued) = s.drain() else {
+                panic!()
+            };
+            assert_eq!(code(&queued), Some(C::VisibilityConflict));
+            assert_eq!(
+                code(&depth(&mut s, &frame_json(3, T0 + 170_000, &values))),
+                Some(C::VisibilityConflict)
+            );
+            assert_eq!(s.status().state_hash, before);
+            if policy == AnchorPolicy::default() {
+                assert_eq!(code(&depth(&mut s, &fresh)), Some(C::NoPose));
+                s.push_batch(&[gps(4, T0 + 175_000)]);
+            }
+            assert_eq!(code(&depth(&mut s, &fresh)), Some(C::NoOrientation));
+            s.push_batch(&[orientation(5, T0 + 180_000, true, q)]);
+            assert_eq!(code(&depth(&mut s, &old)), Some(C::VisibilityConflict));
+            assert_eq!(code(&depth(&mut s, &fresh)), None);
+        }
     }
 
     #[test]

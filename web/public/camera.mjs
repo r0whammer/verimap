@@ -1,4 +1,4 @@
-﻿/* global document, history, location, MediaRecorder */
+/* global document, history, location, MediaRecorder */
 import {
   createSensorSender,
   describeSensors,
@@ -83,6 +83,16 @@ function finish(session, message) {
   status.textContent = message;
 }
 
+function collect(session, resumedAt) {
+  session.sensors = startPhoneSensors({
+    sender: session.sender,
+    permission: session.sensorPermission,
+    onState: () => showSensors(session),
+    resumedAt,
+  });
+  showSensors(session);
+}
+
 async function streamLive(session, pairingCode) {
   const { connectLive } = await import('./live-peer.mjs');
   if (active !== session) return;
@@ -94,13 +104,9 @@ async function streamLive(session, pairingCode) {
     // Sensors are best effort: any failure here leaves the video untouched.
     onChannel(channel) {
       try {
-        session.sensors = startPhoneSensors({
-          sender: createSensorSender(channel),
-          permission: session.sensorPermission,
-          onState: () => showSensors(session),
-        });
+        session.sender = createSensorSender(channel);
+        collect(session);
         session.sensorTimer = setInterval(() => showSensors(session), 1000);
-        showSensors(session);
       } catch {
         channel.close();
       }
@@ -214,6 +220,33 @@ record.onclick = () => {
 };
 stop.onclick = closeCamera;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) closeCamera();
+  const session = active;
+  if (!session?.sender) {
+    // Local recordings and unfinished pairing still close on hide.
+    if (document.hidden) closeCamera();
+    return;
+  }
+  const hidden = document.hidden;
+  if (hidden === !!session.paused) return;
+  const now = performance.now();
+  const track = session.stream.getVideoTracks()[0];
+  if (hidden) {
+    track.enabled = false;
+    session.sensors?.stop();
+    session.sensors = undefined;
+  }
+  const state = hidden ? 'paused' : 'resumed';
+  if (!session.sender.submit('visibility', { state }, now)) {
+    finish(session, 'Could not report phone visibility. Camera off. Pair again.');
+    return;
+  }
+  session.paused = hidden;
+  if (!hidden) {
+    track.enabled = true;
+    collect(session, now);
+    void video.play().catch(() => {
+      if (active === session && !session.paused) closeCamera();
+    });
+  }
 });
 globalThis.addEventListener('pagehide', closeCamera);
