@@ -44,12 +44,32 @@ before pairing. Sensor-only recordings omit the depth grids.
    - **Ground rays:** for each pixel with camera ray `r`, a ray at least 10° below the horizon would hit a level floor `h` metres down at camera depth `Z_g = h / −r_z`. Rays with `Z_g` in [0.3, 8] m are ground candidates. At least 48 are needed.
    - **Scale fit:** a deterministic trimmed least-squares fit of `d = s / Z + t` over the candidates. It makes 3 passes, each keeping the 60 % smallest residuals with index tie-breaks. Rays that see a wall or furniture instead of the floor are trimmed. The fit must give `s > 0` and an RMS of at most 15 % of the kept rays' `d` spread, otherwise the frame is refused (`fit_failed`).
    - **Back-projection:** every pixel whose fitted depth `Z = s / (d − t)` is in [0.3, 8] m becomes the point `camera + Z·r`. Points outside the site are skipped.
-   - **Cells:** a frame contributes to a 1 m cell when at least two points land
-     there. The core combines point counts across frames and halves them
-     together above 64 points. A cell is occupied if at least 30% of the
-     accumulated points are more than 0.25 m above the floor. It uses the
-     most recent elevated frame's top height. Other observed cells are
-     empty at floor height. Untouched cells persist.
+   - **Free space:** each accepted point's ray is marched from the camera
+     across the 1 m grid, in integer millimetres, up to but not including the
+     cell that holds the point. Crossings are compared as exact fractions.
+     An exact corner steps diagonally. If the camera starts on a grid line
+     and the ray immediately leaves its cell, that cell gets no vote.
+     An occupied cell gets one free vote if the ray passes below its fused
+     top. Unknown and observed-empty cells get a vote only if the ray passes
+     less than 0.25 m above the floor, even if an old top is still recorded.
+     Cells beyond an endpoint are never touched. At most 1024 rays per frame
+     are marched, striding evenly in pixel order for larger frames.
+     A segment longer than 16 m on an axis is
+     skipped, so each ray visits at most about 33 cells. Votes are judged
+     against the fused evidence from before the frame.
+   - **Cells:** a frame contributes to a 1 m cell when its points plus its
+     counted free votes reach two. Free votes are capped at 16 per cell and
+     frame. They are ignored in a cell where the same frame also sees an
+     elevated point, because a ray can cross the free front of a cell whose
+     surface stands inside it. Counted votes add to the cell's points as
+     non-elevated evidence. The core combines counts across frames and
+     halves them together above 64 points. A cell is occupied if at least
+     30% of the accumulated points are more than 0.25 m above the floor. It
+     uses the most recent elevated frame's top height. Other observed cells
+     are empty at floor height. Untouched cells persist. A moved obstacle
+     therefore fades to observed empty after a few frames that see through
+     its cell, and an unknown cell that rays skim close to the floor becomes
+     observed empty even if no point lands in it.
    - **Commit:** each changed chunk is committed as one `ObserveChunk`, with provenance `phone-live-depth` and the frame counter as sequence. If the journal cannot hold the clock advance plus every chunk, nothing is committed and the session stops visibly (`journal_full`).
    - **Result:** the core returns the fit, the counts and every changed chunk's known cells. The desktop renders these as one batched Cesium primitive per chunk, replacing only the changed chunks.
 
@@ -78,6 +98,12 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
   - The floor cells are empty at −1400 mm and the wall cells are occupied.
   - Cells west and south of the origin land in chunk −1.
   - A repeated frame changes nothing.
+  - Free space: the integer march across chunk boundaries, negative
+    coordinates, exact corners and boundary endpoints; the per-frame ray
+    budget and stride; the vote rule against fused tops and the floor; a
+    cell traversed but never hit becoming observed empty; and a wall moved
+    from 2.5 m to 4.5 m whose old cell (with its floor hits masked) needs
+    more than one frame, and at most eight, to become empty.
   - Every refusal path is covered.
   - A full journal commits nothing.
 - `web/scripts/test-live-depth-map.mjs` (headless Chromium, real WASM worker and Cesium): grid pooling, frame packaging (capture time, receive time and assumed field of view), the floor fit through the worker, and rendered orange and teal cells read back from WebGL. It also checks the refusal guidance.
@@ -88,5 +114,7 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
 - **Position:** in local mode the phone is assumed to stay where it started. Walking smears the map until visual odometry supplies poses. In GPS mode, whole frames inherit several metres of GPS error.
 - **Time and orientation:** frame-to-orientation pairing uses an assumed receive latency. Fast turns therefore rotate points by the latency error.
 - **Geometry assumptions:** the floor is assumed level and the camera height fixed. Stairs, slopes and cluttered floors fail the fit or bias the scale.
-- **Fusion:** each cell's point counts are summed across accepted frames and halved past 64 points, so a single noisy frame cannot flip a well-observed cell. This damps flicker but cannot fix a wrong pose or scale, and the fused state is held in the live session, not the journal (replaying committed events is unaffected).
-- **Map representation:** the 1 m height-grid cells cannot represent overhangs. Free space between the camera and a surface is not carved. Cells are only written where points land.
+- **Fusion:** each cell's point counts are summed across accepted frames and halved past 64 points, so a single noisy frame cannot flip a well-observed cell. This damps flicker but cannot fix a wrong pose or scale, and the fused state is held in the live session, not the journal (replaying committed events is unaffected; replaying recorded inputs re-derives it deterministically).
+- **Free space:** carving trusts the monocular depth along the whole ray. A depth overestimate (for example a dark or reflective surface) votes against cells in front of the true surface, and a wrong pose carves the wrong cells. Votes are 2D: a ray passing under a table top or through a doorway counts against the whole 1 m cell below the recorded top, and a thin obstacle smaller than a cell can fade when rays pass beside it. Rays from about 1.4 m clear unknown cells only where they come within 0.25 m of the floor, which is usually the cell just before the endpoint. The vote rule and limits are untested on real phone video.
+- **Map representation:** the 1 m height-grid cells cannot represent overhangs or anything under a recorded top. Cells are only written where points land or where free votes reach the threshold.
+- **Operator corrections:** corrections are a separate overlay; free-space carving only changes derived `ObserveChunk` cells and never removes a correction.

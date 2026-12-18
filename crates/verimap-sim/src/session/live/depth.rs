@@ -15,6 +15,15 @@
 //! empty at ground height. One noisy frame therefore no longer flips a
 //! well-observed cell.
 //!
+//! Free space: each accepted ray (at most [`FREE_RAY_BUDGET`] per frame) is
+//! marched in integer millimetres across the 1 m grid from the camera to
+//! the cell before its endpoint. A traversed cell gets a free vote when the
+//! ray passes below the cell's fused top (occupied) or within
+//! [`ELEVATED_M`] of the floor (otherwise). Votes, capped at
+//! [`MAX_FREE_PER_CELL`] per cell and frame and ignored where the same frame
+//! sees an elevated point, fold in as non-elevated points, so a moved
+//! obstacle fades to observed empty over a few frames.
+//!
 //! This is a floating-point estimate outside the proof boundary. It is
 //! not SLAM: the pose is assumed (local mode) or GPS-derived, so whole
 //! frames inherit its error. Fusion damps per-frame flicker but cannot
@@ -25,7 +34,7 @@ use std::num::TryFromIntError;
 
 use verimap_domain::{
     CELL_COUNT, CHUNK_EDGE, Cell, ChunkId, Command, CommandError, DomainError, ObservationRef,
-    SCENE_FRAME, ScenePoint, SourceId, SurfaceChunk,
+    SCENE_FRAME, SceneBounds, ScenePoint, SourceId, SurfaceChunk,
 };
 use verimap_geometry::{GeometryError, Quaternion};
 use verimap_protocol::U64String;
@@ -68,6 +77,14 @@ const MIN_POINTS_PER_CELL: u32 = 2;
 
 /// A cell's fused evidence halves once it holds more points than this.
 pub const EVIDENCE_CAP: u32 = 64;
+/// Most rays marched for free space per frame; larger frames are strided.
+pub const FREE_RAY_BUDGET: usize = 1024;
+/// Most free-space votes one frame adds to one cell.
+pub const MAX_FREE_PER_CELL: u32 = 16;
+/// Longest marched segment per axis, millimetres (bounds the cells per ray).
+const MAX_MARCH_MM: i128 = 16_000;
+/// [`ELEVATED_M`] in millimetres.
+const ELEVATED_MM: i64 = 250;
 
 /// Point counts for one cell, fused across accepted frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,9 +96,17 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
-    /// Add one frame's bin, then halve until within [`EVIDENCE_CAP`].
+    /// Elevated fraction for an occupied cell, shared by carving and mapping.
+    fn occupied_fraction(self) -> Option<f64> {
+        let fraction = f64::from(self.elevated) / f64::from(self.points);
+        (fraction >= OCCUPIED_FRACTION).then_some(fraction)
+    }
+
+    /// Add one frame's bin (free votes count as non-elevated points), then
+    /// halve until within [`EVIDENCE_CAP`].
     fn fold(self, bin: &Bin) -> Self {
-        let mut points = self.points.saturating_add(bin.points);
+        let free = bin.free_votes();
+        let mut points = self.points.saturating_add(bin.points).saturating_add(free);
         let mut elevated = self.elevated.saturating_add(bin.elevated);
         while points > EVIDENCE_CAP {
             points /= 2;
@@ -101,6 +126,126 @@ struct Bin {
     points: u32,
     elevated: u32,
     top_mm: i64,
+    /// Rays that passed through the cell low enough to contradict it.
+    free: u32,
+}
+
+impl Bin {
+    fn empty() -> Self {
+        Self {
+            top_mm: i64::MIN,
+            ..Self::default()
+        }
+    }
+
+    /// Free votes that count: capped, and none when this same frame also
+    /// sees something elevated in the cell (a ray can cross the free part
+    /// of a 1 m cell in front of a surface that stands inside it).
+    fn free_votes(&self) -> u32 {
+        if self.elevated > 0 {
+            0
+        } else {
+            self.free.min(MAX_FREE_PER_CELL)
+        }
+    }
+
+    /// Whether this frame says enough about the cell to write it.
+    fn counts(&self) -> bool {
+        self.points.saturating_add(self.free_votes()) >= MIN_POINTS_PER_CELL
+    }
+}
+
+/// One frame's bins per 1 m cell (east, north metres).
+type Bins = BTreeMap<(i64, i64), Bin>;
+
+/// A fraction `num / den` of a segment, `den > 0`.
+type Along = (i128, i128);
+
+/// Where the segment leaves cell `cell` along one axis.
+fn crossing(cell: i128, from: i128, delta: i128) -> Along {
+    let num = if delta > 0 {
+        (cell + 1) * 1000 - from
+    } else {
+        from - cell * 1000
+    };
+    (num, delta.abs())
+}
+
+/// Calls `visit` for each 1 m cell the segment `from → to` (scene mm)
+/// passes through before the cell holding `to`, in order, with the lowest
+/// z of the segment inside that cell. Integer-exact: crossings compare as
+/// fractions, and an exact corner steps diagonally. Segments longer than
+/// [`MAX_MARCH_MM`] on any axis are not marched.
+fn march(from: [i64; 3], to: [i64; 3], mut visit: impl FnMut((i64, i64), i64)) {
+    let cell = |mm: i64| mm.div_euclid(1000);
+    let end = (cell(to[0]), cell(to[1]));
+    let (mut cx, mut cy) = (cell(from[0]), cell(from[1]));
+    let f = from.map(i128::from);
+    let t = to.map(i128::from);
+    let d = [t[0] - f[0], t[1] - f[1], t[2] - f[2]];
+    if d.iter().any(|v| v.abs() > MAX_MARCH_MM) {
+        return;
+    }
+    let z_at =
+        |(num, den): Along| i64::try_from(f[2] + (d[2] * num).div_euclid(den)).unwrap_or(to[2]);
+    // Fractions compare by cross-multiplication; denominators are positive.
+    let first = |a: Along, b: Option<Along>| b.is_none_or(|b| a.0 * b.1 <= b.0 * a.1);
+    let mut entry: Along = (0, 1);
+    while (cx, cy) != end {
+        let tx = (cx != end.0).then(|| crossing(i128::from(cx), f[0], d[0]));
+        let ty = (cy != end.1).then(|| crossing(i128::from(cy), f[1], d[1]));
+        let step_x = tx.is_some_and(|a| first(a, ty));
+        let step_y = ty.is_some_and(|b| first(b, tx));
+        let exit = if step_x { tx } else { ty }.unwrap_or(entry);
+        // A ray starting on a boundary can leave its cell at fraction zero.
+        if entry.0 * exit.1 < exit.0 * entry.1 {
+            visit((cx, cy), z_at(entry).min(z_at(exit)));
+        }
+        if step_x {
+            cx += (end.0 - cx).signum();
+        }
+        if step_y {
+            cy += (end.1 - cy).signum();
+        }
+        entry = exit;
+    }
+}
+
+/// Adds free-space votes to `bins` for up to [`FREE_RAY_BUDGET`] rays from
+/// `camera` to the accepted `ends` (strided evenly in pixel order), judged
+/// against the fused `evidence` from before this frame. A camera outside
+/// the site marches nothing. Returns the number of rays marched.
+fn free_space(
+    bounds: &SceneBounds,
+    camera: &ScenePoint,
+    ends: &[[i64; 3]],
+    ground_mm: i64,
+    evidence: &BTreeMap<(i64, i64), Evidence>,
+    bins: &mut Bins,
+) -> usize {
+    if !bounds.contains(camera) {
+        return 0;
+    }
+    let from = [camera.x_mm(), camera.y_mm(), camera.z_mm()];
+    let floor_limit = ground_mm.saturating_add(ELEVATED_MM);
+    let stride = ends.len().div_ceil(FREE_RAY_BUDGET).max(1);
+    let mut marched = 0;
+    for end in ends.iter().step_by(stride) {
+        marched += 1;
+        // Both ends lie in the (convex) site, so every traversed cell does.
+        march(from, *end, |key, low_mm| {
+            let limit = evidence
+                .get(&key)
+                .filter(|e| e.occupied_fraction().is_some())
+                .and_then(|e| e.top_mm)
+                .unwrap_or(floor_limit);
+            if low_mm < limit {
+                let bin = bins.entry(key).or_insert_with(Bin::empty);
+                bin.free = bin.free.saturating_add(1);
+            }
+        });
+    }
+    marched
 }
 
 enum Refusal {
@@ -242,17 +387,18 @@ fn metres_mm(m: f64) -> Result<i64, Refusal> {
 
 /// Back-projects every pixel whose fitted depth is in range and bins the
 /// points that land inside the site into 1 m cells (east, north metres).
+/// Also returns each binned point in scene millimetres, in pixel order.
 fn back_project(
     anchored: &Anchored,
     rays: &[[f64; 3]],
     frame: &LiveDepthFrame,
     fit: &Fit,
     camera: [f64; 3],
-) -> (usize, BTreeMap<(i64, i64), Bin>) {
+) -> (Vec<[i64; 3]>, Bins) {
     let bounds = *anchored.authority.store().site().bounds();
     let ground_z = camera[2] - frame.camera_height_m;
-    let mut bins: BTreeMap<(i64, i64), Bin> = BTreeMap::new();
-    let mut points = 0usize;
+    let mut bins: Bins = BTreeMap::new();
+    let mut ends = Vec::new();
     for (ray, d) in rays.iter().zip(&frame.inverse_depth) {
         let inverse = (d - fit.shift) / fit.scale;
         if inverse <= 1.0 / DEPTH_MAX_RANGE_M || inverse > 1.0 / DEPTH_MIN_RANGE_M {
@@ -270,20 +416,17 @@ fn back_project(
         else {
             continue;
         };
-        points += 1;
+        ends.push([p.x_mm(), p.y_mm(), p.z_mm()]);
         let bin = bins
             .entry((p.x_mm().div_euclid(1000), p.y_mm().div_euclid(1000)))
-            .or_insert(Bin {
-                top_mm: i64::MIN,
-                ..Bin::default()
-            });
+            .or_insert_with(Bin::empty);
         bin.points += 1;
         if world[2] > ground_z + ELEVATED_M {
             bin.elevated += 1;
             bin.top_mm = bin.top_mm.max(p.z_mm());
         }
     }
-    (points, bins)
+    (ends, bins)
 }
 
 /// A changed chunk with its known cells, for the renderer.
@@ -472,17 +615,23 @@ impl LiveSession {
             return reject(C::FitFailed, None);
         };
 
-        let (points, bins) = back_project(anchored, &rays, frame, &fit, camera);
+        let (ends, mut bins) = back_project(anchored, &rays, frame, &fit, camera);
         let ground_mm = metres_mm(camera[2] - h)?;
+        let at = ScenePoint::new(pose.position.x_mm, pose.position.y_mm, pose.position.z_mm)?;
         let store = anchored.authority.store();
+        free_space(
+            store.site().bounds(),
+            &at,
+            &ends,
+            ground_mm,
+            depth_evidence,
+            &mut bins,
+        );
         let mut patches: BTreeMap<ChunkId, [Cell; CELL_COUNT]> = BTreeMap::new();
         let mut written = 0usize;
         // Fused evidence is staged and kept only if the frame commits.
         let mut fused: Vec<((i64, i64), Evidence)> = Vec::new();
-        for (&(east_m, north_m), bin) in &bins {
-            if bin.points < MIN_POINTS_PER_CELL {
-                continue;
-            }
+        for (&(east_m, north_m), bin) in bins.iter().filter(|(_, b)| b.counts()) {
             let key = (east_m, north_m);
             let evidence = depth_evidence
                 .get(&key)
@@ -490,8 +639,7 @@ impl LiveSession {
                 .unwrap_or_default()
                 .fold(bin);
             fused.push((key, evidence));
-            let fraction = f64::from(evidence.elevated) / f64::from(evidence.points);
-            let (height_mm, occupancy_bp) = if fraction >= OCCUPIED_FRACTION {
+            let (height_mm, occupancy_bp) = if let Some(fraction) = evidence.occupied_fraction() {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let bp = (fraction * 10_000.0).round().min(10_000.0) as u16;
                 (evidence.top_mm.unwrap_or(ground_mm), bp)
@@ -550,7 +698,7 @@ impl LiveSession {
             camera_height_m: h,
             fov_assumed: frame.fov_assumed,
         });
-        result.points = saturate(points);
+        result.points = saturate(ends.len());
         result.cells = saturate(written);
         Ok(())
     }
@@ -564,6 +712,7 @@ mod tests {
             points,
             elevated,
             top_mm,
+            free: 0,
         };
         let start = super::Evidence::default();
         // A well-observed occupied cell keeps its top through a frame that
@@ -678,19 +827,27 @@ mod tests {
         }
     }
 
-    /// Exact relative inverse depth of a room seen from (0, 0, 0): a floor
-    /// 1.4 m down and a wall `wall` metres along the heading.
-    fn scene(heading: f64, pitch: f64, wall: f64) -> Vec<f64> {
+    /// Scene ENU camera ray of every test pixel (camera depth scales it).
+    fn pixel_rays(heading: f64, pitch: f64) -> Vec<[f64; 3]> {
         let q = Quaternion::from_xyzw_array(device(heading, pitch))
             * Quaternion::from_xyzw(1.0, 0.0, 0.0, 0.0).unwrap();
-        let (sh, ch) = heading.sin_cos();
         (0..W * H)
             .map(|i| {
                 #[allow(clippy::cast_precision_loss)]
                 let (u, v) = ((i % W) as f64, (i / W) as f64);
-                let r = q
-                    .rotate([(u + 0.5 - 16.0) / F, (v + 0.5 - 12.0) / F, 1.0])
-                    .unwrap();
+                q.rotate([(u + 0.5 - 16.0) / F, (v + 0.5 - 12.0) / F, 1.0])
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    /// Exact relative inverse depth of a room seen from (0, 0, 0): a floor
+    /// 1.4 m down and a wall `wall` metres along the heading.
+    fn scene(heading: f64, pitch: f64, wall: f64) -> Vec<f64> {
+        let (sh, ch) = heading.sin_cos();
+        pixel_rays(heading, pitch)
+            .into_iter()
+            .map(|r| {
                 let mut z = f64::INFINITY;
                 if r[2] < 0.0 {
                     z = 1.4 / -r[2];
@@ -1073,6 +1230,279 @@ mod tests {
         assert_eq!(code(&r), None, "{r:?}");
         assert!(r.points > 0);
         assert!(r.chunks.iter().all(|c| c.origin_x_mm < 1_000_000));
+    }
+
+    fn marched(from: [i64; 3], to: [i64; 3]) -> Vec<((i64, i64), i64)> {
+        let mut cells = Vec::new();
+        march(from, to, |cell, low| cells.push((cell, low)));
+        cells
+    }
+
+    #[test]
+    fn marching_visits_cells_before_the_endpoint_in_integer_mm() {
+        // Across the chunk boundary at x = 32 m, descending: the lowest z in
+        // each cell is where the ray leaves it; the endpoint cell is skipped.
+        assert_eq!(
+            marched([30_500, 100, 1000], [33_500, 100, -2000]),
+            vec![((30, 0), 500), ((31, 0), -500), ((32, 0), -1500)]
+        );
+        // Negative coordinates index by floor: x = −0.5 m is cell −1, and the
+        // march west from 0.5 m crosses x = 0 into cells −1 and −2.
+        assert_eq!(
+            marched([500, -500, 0], [-2_500, -500, 0]),
+            vec![((0, -1), 0), ((-1, -1), 0), ((-2, -1), 0)]
+        );
+        // Ending exactly on a boundary going west stays out of the cell
+        // beyond it: x = 1 m belongs to cell 1, the endpoint's cell.
+        assert_eq!(marched([3_500, 0, 0], [1_000, 0, 0]).len(), 2);
+        // An exact corner steps diagonally instead of touching either side.
+        assert_eq!(
+            marched([500, 500, 0], [2_500, 2_500, 0]),
+            vec![((0, 0), 0), ((1, 1), 0)]
+        );
+        // Off a corner, the ray goes 4-connected in crossing order.
+        assert_eq!(
+            marched([-500, 500, 0], [1_500, -1_200, 0])
+                .iter()
+                .map(|c| c.0)
+                .collect::<Vec<_>>(),
+            vec![(-1, 0), (0, 0), (0, -1), (1, -1)]
+        );
+        // Ascending: the lowest point is where the ray enters.
+        assert_eq!(
+            marched([0, 0, 0], [0, 2_000, 1_000]),
+            vec![((0, 0), 0), ((0, 1), 500)]
+        );
+        // Heading south from a grid line skips only the zero-length start.
+        assert_eq!(
+            marched([0, 0, 0], [0, -2_500, 0]),
+            vec![((0, -1), 0), ((0, -2), 0)]
+        );
+        // Same cell, or a segment too long to bound: nothing.
+        assert!(marched([100, 100, 0], [900, 900, -50]).is_empty());
+        assert!(marched([0, 0, 0], [20_000, 0, 0]).is_empty());
+        assert!(marched([0, 0, 0], [0, 0, 20_000]).is_empty());
+    }
+
+    #[test]
+    fn free_space_is_bounded_per_frame_and_judged_against_the_fused_top() {
+        let bounds =
+            SceneBounds::new((-10_000, 10_000), (-10_000, 10_000), (-5_000, 5_000)).unwrap();
+        let camera = ScenePoint::new(500, 500, 0).unwrap();
+        let ends = |n: usize| vec![[4_500, 500, -1_400]; n];
+        let none = BTreeMap::new();
+        let run = |ends: &[[i64; 3]], evidence: &BTreeMap<(i64, i64), Evidence>| {
+            let mut bins = BTreeMap::new();
+            let rays = free_space(&bounds, &camera, ends, -1_400, evidence, &mut bins);
+            let free: BTreeMap<_, _> = bins
+                .iter()
+                .map(|(k, b): (&(i64, i64), &Bin)| (*k, b.free))
+                .collect();
+            (rays, free)
+        };
+        // The budget strides large frames evenly and marches all of a small one.
+        assert_eq!(run(&ends(FREE_RAY_BUDGET), &none).0, FREE_RAY_BUDGET);
+        let odd = FREE_RAY_BUDGET + 1;
+        assert_eq!(run(&ends(odd), &none).0, odd.div_ceil(2), "stride 2");
+        assert_eq!(run(&ends(3 * FREE_RAY_BUDGET), &none).0, FREE_RAY_BUDGET);
+        assert!(run(&ends(4096), &none).0 <= FREE_RAY_BUDGET);
+        // A ray from 1.4 m to the floor 4 m away is within 0.25 m of the
+        // floor (−1150 mm) only in its last traversed cell (lowest −1225 mm):
+        // only that unknown cell gets votes, never the endpoint's cell.
+        let (_, free) = run(&ends(3), &none);
+        assert_eq!(free, BTreeMap::from([((3, 0), 3)]));
+        // A fused obstacle top above the ray is contradicted.
+        let wall = Evidence {
+            points: 40,
+            elevated: 30,
+            top_mm: Some(1_100),
+        };
+        let (_, free) = run(&ends(3), &BTreeMap::from([((2, 0), wall)]));
+        assert_eq!(free, BTreeMap::from([((2, 0), 3), ((3, 0), 3)]));
+        // A top below the ray is not, and faded elevation uses the floor rule.
+        let low = Evidence {
+            top_mm: Some(-1_300),
+            ..wall
+        };
+        let faded = Evidence {
+            elevated: 0,
+            ..wall
+        };
+        let (_, free) = run(&ends(3), &BTreeMap::from([((2, 0), low), ((1, 0), faded)]));
+        assert_eq!(free, BTreeMap::from([((3, 0), 3)]));
+        // Shorter rays skim the floor in an earlier cell (lowest −1167 mm).
+        let (_, free) = run(&[[3_500, 500, -1_400]; 2], &none);
+        assert_eq!(free, BTreeMap::from([((2, 0), 2)]));
+        // A camera outside the site marches nothing.
+        let outside = ScenePoint::new(50_000, 0, 0).unwrap();
+        let mut bins = BTreeMap::new();
+        assert_eq!(
+            free_space(&bounds, &outside, &ends(3), -1_400, &none, &mut bins),
+            0
+        );
+        // Votes are capped per cell and frame, then fold as empty points.
+        let bin = Bin {
+            free: 1000,
+            ..Bin::empty()
+        };
+        assert!(bin.counts());
+        assert_eq!(wall.fold(&bin).points, 40 + MAX_FREE_PER_CELL);
+        assert!(
+            !Bin {
+                free: 1,
+                ..Bin::empty()
+            }
+            .counts()
+        );
+        // The frame's own elevated hit in the cell overrides its free votes.
+        let seen = Bin {
+            points: 1,
+            elevated: 1,
+            top_mm: 900,
+            free: 10,
+        };
+        assert!(!seen.counts());
+        assert_eq!(wall.fold(&seen).points, 41);
+    }
+
+    #[test]
+    fn horizontal_rays_ignore_stale_tops_in_observed_empty_cells() {
+        let bounds =
+            SceneBounds::new((-10_000, 10_000), (-10_000, 10_000), (-5_000, 5_000)).unwrap();
+        let camera = ScenePoint::new(500, 500, 0).unwrap();
+        let empty = Evidence {
+            points: 40,
+            elevated: 10,
+            top_mm: Some(1_100),
+        };
+        let occupied = Evidence {
+            elevated: 12,
+            ..empty
+        };
+        let evidence = BTreeMap::from([((1, 0), empty), ((2, 0), occupied)]);
+        let mut bins = Bins::new();
+        free_space(
+            &bounds,
+            &camera,
+            &[[3_500, 500, 0]; 16],
+            -1_400,
+            &evidence,
+            &mut bins,
+        );
+        // The same rays contradict the top at exactly 30% occupancy.
+        assert_eq!(bins[&(2, 0)].free_votes(), 16);
+        let after = bins.get(&(1, 0)).map_or(empty, |bin| empty.fold(bin));
+        let seen = after.fold(&Bin {
+            points: 5,
+            elevated: 5,
+            top_mm: 900,
+            free: 0,
+        });
+        assert_eq!((seen.elevated, seen.points), (15, 45));
+    }
+
+    /// The test scene with every pixel whose floor hit lands in `cell`
+    /// (east, north metres) set to "nothing in range".
+    fn masked(heading: f64, pitch: f64, wall: f64, cell: (i64, i64)) -> Vec<f64> {
+        let far = SCALE / 100.0 + SHIFT;
+        let mut values = scene(heading, pitch, wall);
+        for (value, r) in values.iter_mut().zip(pixel_rays(heading, pitch)) {
+            if r[2] < 0.0 {
+                let z = 1.4 / -r[2];
+                #[allow(clippy::cast_possible_truncation)]
+                let hit = ((z * r[0]).floor() as i64, (z * r[1]).floor() as i64);
+                if hit == cell {
+                    *value = far;
+                }
+            }
+        }
+        values
+    }
+
+    fn cell_at(s: &LiveSession, east: i64, north: i64) -> Cell {
+        let id = ChunkId::containing(east * 1000, north * 1000).unwrap();
+        let index = usize::try_from(north.rem_euclid(EDGE)).unwrap() * CHUNK_EDGE
+            + usize::try_from(east.rem_euclid(EDGE)).unwrap();
+        s.authority()
+            .unwrap()
+            .store()
+            .chunk(&id)
+            .map_or(Cell::unknown(), |(_, c)| c.cells()[index])
+    }
+
+    #[test]
+    fn a_traversed_cell_never_hit_becomes_observed_empty() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let values = masked(0.0, pitch, 4.5, (0, 2));
+        let r = depth(&mut s, &frame_json(1, T0 + 150_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        let cell = cell_at(&s, 0, 2);
+        assert!(cell.is_known(), "low rays to the cells beyond observe it");
+        assert_eq!((cell.height_mm(), cell.occupancy_bp()), (-1400, 0));
+        // Nothing beyond the endpoints: past the wall stays unknown.
+        assert!(!cell_at(&s, 0, 5).is_known());
+        // Its fused evidence is free votes only.
+        assert!(
+            s.depth_evidence
+                .get(&(0, 2))
+                .is_some_and(|e| e.elevated == 0)
+        );
+    }
+
+    #[test]
+    fn looking_south_does_not_clear_an_obstacle_just_north_of_the_camera() {
+        let pitch = 20f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let mut north = scene(0.0, pitch, 4.5);
+        // Twelve hits half a metre ahead, just above camera height.
+        north[16..28].fill(SCALE / 0.5 + SHIFT);
+        let r = depth(&mut s, &frame_json(1, T0 + 100_000, &north));
+        assert_eq!(code(&r), None, "{r:?}");
+        let obstacle = cell_at(&s, 0, 0);
+        assert_eq!(obstacle.occupancy_bp(), 10_000);
+        assert!(obstacle.height_mm() > 0);
+
+        let heading = std::f64::consts::PI;
+        let t = T0 + 500_000;
+        s.push_batch(&[orientation(1, t, false, device(heading, pitch))]);
+        let south = scene(heading, pitch, 4.5);
+        for frame in 2..=3 {
+            let r = depth(&mut s, &frame_json(frame, t, &south));
+            assert_eq!(code(&r), None, "{r:?}");
+            assert_eq!(cell_at(&s, 0, 0), obstacle);
+        }
+    }
+
+    #[test]
+    fn a_moved_obstacle_fades_to_observed_empty() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 150_000, &scene(0.0, pitch, 2.5)),
+        );
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(
+            cell_at(&s, 0, 2).occupancy_bp() >= 3000,
+            "the wall at 2.5 m"
+        );
+        // The wall moves to 4.5 m. Its old cell's floor is never hit (masked),
+        // so only rays passing through it say it is now free.
+        let moved = masked(0.0, pitch, 4.5, (0, 2));
+        let mut frames = 0;
+        while cell_at(&s, 0, 2).occupancy_bp() > 0 {
+            frames += 1;
+            assert!(frames <= 8, "{:?}", s.depth_evidence.get(&(0, 2)));
+            let r = depth(&mut s, &frame_json(1 + frames, T0 + 150_000, &moved));
+            assert_eq!(code(&r), None, "{r:?}");
+        }
+        assert!(frames > 1, "one frame does not flip a well-observed cell");
+        assert_eq!(cell_at(&s, 0, 2).height_mm(), -1400);
+        assert!(
+            cell_at(&s, 0, 4).occupancy_bp() >= 3000,
+            "the wall's new cell"
+        );
     }
 
     #[test]
