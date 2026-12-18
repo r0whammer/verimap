@@ -276,15 +276,15 @@ for an altitude and a horizontal accuracy of 20 m or better. Changing the
 mode starts a fresh ingest for the same channel, replaying the remembered
 hello and newest screen message; earlier samples are not replayed.
 
-Each sensor channel gets its own worker and volatile `LiveIngest` session.
+Each sensor channel gets its own worker and `LiveIngest` session.
 The viewer forwards messages to the worker every 100 ms, or at once when
 256 are waiting, without waiting for answers. The worker offers each post to
 the [bounded inbox](#bounded-inbox). Each answer reports how many messages
 the worker has taken off the transport (`acked`). If 4096 messages are posted
 but not yet taken (`TRANSIT_LIMIT`; the worker is stalled, for example by a
 slow WASM start), the viewer drops new messages and counts them as
-`dropped (map worker stalled)`. Disconnect discards the session. No demo
-journal is changed.
+`dropped (map worker stalled)`. Disconnect ends the session; its
+[saved walk](#saved-walk) stays in the browser. No demo journal is changed.
 
 Under the map status, an ingest line shows the queue length, capacity and
 peak, every non-zero shed, coalesced, refused, oversized and dropped
@@ -309,6 +309,69 @@ heading and teardown. It also stalls a map worker by holding its WASM
 download, floods 5000 messages (one fix per 100), and checks the visible
 drop and shed counts and that all 41 fixes that reached the inbox are
 drawn.
+
+## Saved walk
+
+`live.html` keeps the latest live map in IndexedDB so a reload does not
+lose it (issue #102). It is on by default and can be turned off with
+**Save the live map in this browser** (remembered in `localStorage`). Replays
+of a sensor recording are never saved. The database is `verimap-live` v1,
+store `walk`, separate from the demo journal (`verimap`). It holds one
+walk: key 0 is the head, keys 1… are batches.
+
+What is saved follows the demo journal's approach (status.md, local
+persistence): deterministic inputs plus the events Rust committed from
+them. A batch is a list of map-worker drain steps, each the sensor batches
+and depth frames offered since the previous drain and the scene hash after
+the drain (the same `{offers, hash}` rows as a
+[map input recording](live-recording.md#verify-a-depth-map-offline)), plus
+`LiveIngest.journalSince` for that batch, in the storage v1 record encoding.
+The head records the walk ID, map frame, core build (`coreBuild()`), counts,
+bytes, the final scene hash and the save time. The worker writes one batch at
+a time; steps drained during a write go into the next one. Every write
+checks, in the same `readwrite` transaction (`durability: 'strict'`), that
+the stored head is the one it last wrote, so another tab cannot interleave.
+The map panel's save line reports only completed transactions:
+`Saved in this browser: N events · up to date`, or `Saving…` with what is
+saved so far. Steps drained after the last completed write, for example in
+the moment before a reload, are not saved; the line never says otherwise.
+
+Failures are visible and stop saving: an IndexedDB error or a full quota
+shows `NOT SAVED: <reason> Saved: …. Later changes are lost on reload.`,
+and the map keeps running as an explicitly unsaved session. The 32 MiB
+budget (the recording limit) does the same. If storage cannot be opened,
+new maps run labelled `Not saved`.
+
+After a reload a stored walk is offered, never opened or replaced
+automatically. **View saved walk** stops pairing and re-executes every step in a
+fresh worker and `LiveIngest` (no input accepted). Each drain must give the
+saved scene hash and each batch the saved events, byte for byte, or the view
+stops with `Saved walk not restored`. A walk saved by a different core build
+is refused, because its depth fusion may differ. The restored map is labelled
+`Saved walk · read-only` with its scene hash. It cannot be continued: a new
+pairing is a new phone source and `phone-perf` clock, which this session
+contract cannot join to the old one (see [contract questions](#contract-questions)).
+Until the person chooses **Keep saved walk** or **Discard saved walk** (asked
+to confirm), a new live map is held in memory, labelled `Not saved yet`.
+Discarding saves the held map from its start; keeping leaves the new map
+unsaved. Changing the map frame or pairing again on the page that saved a
+walk starts a new walk that replaces it. **Download saved inputs** writes the
+steps as a `verimap-map-inputs` v1 file for `replay-map-inputs.mjs`.
+
+Limits: restore re-executes the whole walk; there are no checkpoints, so a
+walk near 32 MiB takes as long to restore as its depth frames take to fuse.
+The saved data includes location and room layout in clear text in the
+browser profile. `web/scripts/test-live-persist.mjs` (run like `test-live-map.mjs`) checks this in headless
+Chromium: a synthetic depth scan is saved, reloaded and restored to the same
+scene hash as the live map and its map input recording; a new map is held
+until the earlier walk is discarded; with the origin's quota set to one byte
+(CDP `Storage.overrideQuotaForOrigin`, before the page first opens
+IndexedDB, since Chromium does not apply it to storage already in use) the
+first write fails visibly and nothing is offered after a reload; and when
+another tab discards the walk mid-walk, the next write is refused, the save
+line keeps the last durable state and nothing later is claimed. It also
+replays the downloaded saved inputs with `replay-map-inputs.mjs`. Not tested
+with a phone-paired real walk or in browsers other than Chromium.
 
 ## Depth frames
 
