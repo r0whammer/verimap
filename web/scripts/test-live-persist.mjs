@@ -7,7 +7,7 @@
 // map-input recording also reports. A new map is held unsaved until the
 // earlier walk is discarded. With a one-byte storage quota the first write
 // fails visibly; when another tab discards the walk mid-walk the next write
-// is refused and the save line keeps the last durable state.
+// is refused and both panels withdraw the stale save claim.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -88,23 +88,34 @@ async function open(context, before) {
 // Attaches a live map to a fake channel through its own saved-walk panel
 // (which takes over the panel's buttons) and sends the hello and one
 // orientation. Resolves once the map is drawn.
-async function startMap(page, seq0 = 0) {
+async function startMap(page, seq0 = 0, early = false) {
   await page.evaluate(
-    async ({ messages }) => {
+    async ({ messages, early }) => {
       const { attachLiveMap } = await import('/live-map.mjs');
       const { attachWalkPanel } = await import('/live-walk.mjs');
       // One panel per page load, like live-viewer.mjs.
       globalThis.walk ??= attachWalkPanel({ onView() {} });
       const walk = globalThis.walk;
-      await walk.ready;
+      if (!early) await walk.ready;
       globalThis.liveMap?.();
       const channel = new EventTarget();
       globalThis.channel = channel;
       Object.assign(globalThis, { acked: 0, depthAnswers: 0, sent: messages.length, depthSent: 0 });
-      globalThis.liveMap = attachLiveMap(channel, { save: walk.options, onSave: walk.update });
+      globalThis.liveMap = attachLiveMap(channel, {
+        save() {
+          const options = walk.options();
+          globalThis.initialSave = options.state;
+          return options;
+        },
+        async onSave(report, map) {
+          // Force storage readiness between options() and the first hold report.
+          if (early) await walk.ready;
+          walk.update(report, map);
+        },
+      });
       for (const data of messages) channel.dispatchEvent(new MessageEvent('message', { data }));
     },
-    { messages: [hello, orientation(seq0, T0 + 100_000)] },
+    { messages: [hello, orientation(seq0, T0 + 100_000)], early },
   );
   await page.waitForFunction(() =>
     /Local frame|unavailable|stopped/.test(document.querySelector('#map-status').textContent),
@@ -153,6 +164,31 @@ async function settled(page) {
   return saveState(page);
 }
 
+async function changeHead(page, fields) {
+  return page.evaluate(async (fields) => {
+    const { openWalk, STORE } = await import('/live-walk-store.mjs');
+    const db = await openWalk();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const read = store.get(0);
+      read.onsuccess = () => store.put({ ...read.result, ...fields }, 0);
+      tx.oncomplete = () => resolve(read.result);
+      tx.onabort = () => reject(tx.error);
+      db.close();
+    });
+  }, fields);
+}
+
+async function discard(page) {
+  await page.locator('#walk-discard').click();
+  await page.locator('#walk-discard').click();
+  await page.waitForFunction(() =>
+    /^(Discarded|Not discarded)/.test(document.querySelector('#walk-status').textContent),
+  );
+  return page.locator('#walk-status').textContent();
+}
+
 try {
   // 1. Build a map that saves, with the map-input recording armed too.
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -163,7 +199,32 @@ try {
   await page.getByText('Record map inputs for verification').click();
   await page.locator('#trace-arm').check();
   await startMap(page);
-  for (let seq = 1; seq <= 4; seq++) await step(page, seq);
+  assert.equal(await settled(page), 'saved');
+  const first = await savedHash(page);
+  // Hold the next write behind a real IndexedDB transaction until the new
+  // cells are drawn. The old commit is still durable, the new map isn't.
+  await page.evaluate(async () => {
+    const { openWalk, STORE } = await import('/live-walk-store.mjs');
+    const db = await openWalk();
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    await new Promise((resolve) => {
+      globalThis.blocked = true;
+      function hold() {
+        if (globalThis.blocked) store.count().onsuccess = hold;
+        resolve();
+      }
+      store.count().onsuccess = hold;
+    });
+    db.close();
+  });
+  await step(page, 1);
+  const pending = await page.locator('#map-save').textContent();
+  assert.match(pending, /^Saving in this browser/);
+  assert.equal(await savedHash(page), first);
+  await page.evaluate(() => (globalThis.blocked = false));
+  assert.equal(await settled(page), 'saved');
+  for (let seq = 2; seq <= 4; seq++) await step(page, seq);
   assert.equal(await settled(page), 'saved');
   const hash = await savedHash(page);
   assert.match(hash, /^[0-9a-f]{16}$/);
@@ -214,6 +275,21 @@ try {
   );
   assert.equal(replay.status, 0, replay.stderr);
   assert.equal(JSON.parse(replay.stdout).matched, true);
+
+  // A valid prefix, or even a correct final hash, cannot authenticate
+  // a false batch count or a fabricated number of depth offers.
+  for (const fields of [{ batches: 1 }, { depthFrames: 99_999_999 }]) {
+    const head = await changeHead(page, fields);
+    assert.ok(head.batches > 1);
+    await page.reload();
+    await page.locator('#walk-view').click();
+    await page.waitForFunction(() =>
+      ['restored', 'restore-failed'].includes(document.querySelector('#map-save').dataset.state),
+    );
+    assert.equal(await saveState(page), 'restore-failed', JSON.stringify(fields));
+    assert.match(await page.locator('#map-status').textContent(), /Saved walk not restored: .*summary/);
+    await changeHead(page, head);
+  }
 
   // 3. A new map is held, unsaved, until the earlier walk is discarded.
   await page.locator('#retry').click();
@@ -277,8 +353,7 @@ try {
   await rm(profile, { recursive: true, force: true });
 
   // 5. A failure mid-walk: another tab discards the walk while this one is
-  // saving. The next write is refused inside its transaction, the save line
-  // keeps naming the last durable state, and a reload offers nothing.
+  // saving. The failed writer has no remaining durable state.
   const shared = await browser.newContext({ ignoreHTTPSErrors: true });
   page = await open(shared);
   await page.waitForFunction(() =>
@@ -287,28 +362,52 @@ try {
   await startMap(page);
   await step(page, 1);
   assert.equal(await settled(page), 'saved');
-  const durable = await savedHash(page);
   const other = await open(shared);
   await other.waitForFunction(() =>
     document.querySelector('#walk-status').textContent.includes('A walk from earlier is saved'),
   );
-  await other.locator('#walk-discard').click();
-  await other.locator('#walk-discard').click();
-  await other.waitForFunction(
-    () => document.querySelector('#walk-status').textContent === 'Discarded.',
-  );
+  assert.equal(await discard(other), 'Discarded.');
   await step(page, 2);
   assert.equal(await settled(page), 'failed');
   const changed = await page.locator('#map-save').textContent();
   console.log(changed);
   assert.match(changed, /^NOT SAVED: The saved walk changed in another tab\./);
-  assert.match(changed, /Saved: \d+ events .*Later changes are lost on reload/);
-  assert.equal(await savedHash(page), durable, 'the label keeps the last durable state');
+  assert.doesNotMatch(changed, /Saved: \d/);
+  assert.equal(await savedHash(page), null);
+  assert.match(await page.locator('#walk-status').textContent(), /changed in another tab/);
+  assert.ok(await page.locator('#walk-view').isHidden());
   await page.reload();
   await page.waitForFunction(() =>
     document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
   );
   await shared.close();
+
+  // 6. Two tabs see an unsupported head. Only the first discard is valid,
+  // even though the stale tab has no supported walk to compare against.
+  const stale = await browser.newContext({ ignoreHTTPSErrors: true });
+  page = await open(stale);
+  await startMap(page);
+  assert.equal(await settled(page), 'saved');
+  await changeHead(page, { version: 999 });
+  await page.reload();
+  await page.locator('#walk-discard').waitFor();
+  const writer = await open(stale);
+  assert.equal(await discard(writer), 'Discarded.');
+  await startMap(writer);
+  assert.equal(await settled(writer), 'saved');
+  assert.match(await discard(page), /Not discarded: .*changed in another tab/);
+  await writer.reload();
+  await writer.locator('#walk-view').waitFor({ timeout: 5000 });
+  await stale.close();
+
+  // 7. The worker's first hold report arrives after the slot read.
+  const startup = await browser.newContext({ ignoreHTTPSErrors: true });
+  page = await open(startup);
+  await startMap(page, 0, true);
+  assert.equal(await page.evaluate(() => globalThis.initialSave), 'hold');
+  await page.waitForFunction(() => document.querySelector('#map-save').dataset.state !== 'hold', null, { timeout: 5000 });
+  assert.equal(await settled(page), 'saved');
+  await startup.close();
 
   assert.deepEqual(failures, []);
   console.log(
