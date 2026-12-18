@@ -94,7 +94,7 @@ function harness(bundle: BundleManifest = manifest) {
     await done;
     return postMessage;
   }
-  return { store, lifecycle, request, message, windows, skipWaiting };
+  return { store, caches: scope.caches, lifecycle, request, message, windows, skipWaiting };
 }
 test('install verifies downloads, reuses only exact bytes and cleans only obsolete app caches', async () => {
   const { store, lifecycle, request } = harness();
@@ -162,7 +162,7 @@ test('only activate on explicit request with no other app windows', async () => 
   );
 });
 
-test('a failed install removes its cache only after every running download has finished', async () => {
+test('a failed install drains downloads and awaits cache deletion before rejecting', async () => {
   const body = (text: string) => new TextEncoder().encode(text).buffer;
   const files = await Promise.all(
     ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(async (name) => ({
@@ -172,12 +172,19 @@ test('a failed install removes its cache only after every running download has f
     })),
   );
   const many: BundleManifest = { ...manifest, bundle: 'c'.repeat(32), files };
-  const { store, lifecycle } = harness(many);
-  const resolvers: ((value: undefined) => void)[] = [];
-  const slow = new Promise<undefined>((resolve) => resolvers.push(resolve));
-  const release = (value: undefined) => {
-    for (const resolve of resolvers) resolve(value);
-  };
+  const { store, caches, lifecycle } = harness(many);
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let finishDeletion!: () => void;
+  const deletion = new Promise<void>((resolve) => {
+    finishDeletion = resolve;
+  });
+  const remove = vi.spyOn(caches, 'delete').mockImplementation(async (name) => {
+    await deletion;
+    return store.delete(name);
+  });
   const requested: string[] = [];
   const fetch = vi.fn(async (request: Request) => {
     const path = new URL(request.url).pathname;
@@ -194,17 +201,25 @@ test('a failed install removes its cache only after every running download has f
     void install?.catch(() => {
       settled = true;
     });
+    // Let the four other lanes commit their validated responses. A short
+    // timer could pass just because the failure had not been processed yet.
     await vi.waitFor(() => {
-      expect(requested).toContain('/b.js');
+      expect(store.get(cacheName(many))?.size).toBe(4);
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
     // The install waits for b.js instead of deleting the cache under it.
+    expect(remove).not.toHaveBeenCalled();
     expect(settled).toBe(false);
-    release(undefined);
+    expect(requested).toEqual(['/a.js', '/b.js', '/c.js', '/d.js', '/e.js', '/f.js']);
+    release();
+    await vi.waitFor(() => {
+      expect(remove).toHaveBeenCalledWith(cacheName(many));
+    });
+    expect(store.get(cacheName(many))?.has(base + 'b.js')).toBe(true);
+    expect(settled).toBe(false);
+    finishDeletion();
     await expect(install).rejects.toThrow('content differs');
     expect(store.has(cacheName(many))).toBe(false);
-    // No new download starts after the failure.
-    expect(requested.length).toBeLessThan(files.length);
+    expect(requested).toHaveLength(6);
   } finally {
     vi.unstubAllGlobals();
   }
