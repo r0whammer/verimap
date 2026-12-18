@@ -1139,6 +1139,81 @@ mod tests {
     }
 
     #[test]
+    fn refused_recovery_keeps_depth_blocked() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        s.push_batch(&[
+            relative(0, T0 + 110_000, "tracking", false, Some(0.0)),
+            relative(1, T0 + 120_000, "lost", false, None),
+            relative(2, T0 + 130_000, "tracking", false, Some(1500.0)),
+        ]);
+        assert_eq!(s.status().counts.pose_rejected, U64String(1));
+        let r = depth(&mut s, &frame_json(1, T0 + 140_000, &scene(0.0, pitch, 4.5)));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+        assert_eq!(r.cells, 0);
+        assert_eq!(s.status().relative.unwrap().tracking, LiveTrackingDto::Lost);
+    }
+
+    #[test]
+    fn delayed_depth_cannot_use_a_closer_pose_after_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        s.push_batch(&[relative(0, T0 + 110_000, "tracking", false, Some(0.0))]);
+        let frame = frame_json(1, T0 + 190_000, &scene(0.0, pitch, 4.5));
+        let before = depth(&mut s.clone(), &frame);
+        assert!(before.cells > 0);
+        s.push_batch(&[
+            relative(1, T0 + 200_000, "lost", false, None),
+            relative(2, T0 + 210_000, "tracking", false, Some(5.0)),
+        ]);
+        let delayed = depth(&mut s, &frame);
+        assert_eq!(delayed.chunks, before.chunks);
+    }
+
+    #[test]
+    fn gps_depth_ignores_relative_tracking_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = LiveSession::new(AnchorPolicy::default()).unwrap();
+        s.push_batch(&[
+            hello(),
+            gps(0, T0 + 100_000),
+            orientation(1, T0 + 110_000, true, device(0.0, pitch)),
+            relative(0, T0 + 120_000, "lost", false, None),
+        ]);
+        let r = depth(&mut s, &frame_json(1, T0 + 130_000, &scene(0.0, pitch, 4.5)));
+        assert_eq!(code(&r), None);
+        assert!(r.cells > 0);
+    }
+
+    #[test]
+    fn repeated_loss_does_not_expire_the_start_of_the_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let start = T0 + 120_000;
+        for i in 0..=crate::live::HISTORY_LIMIT as u64 {
+            s.push_batch(&[relative(i, start + i, "lost", false, None)]);
+        }
+        let r = depth(&mut s, &frame_json(1, start, &scene(0.0, pitch, 4.5)));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+    }
+
+    #[test]
+    fn expired_tracking_context_is_not_an_assumed_position() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let start = T0 + 120_000;
+        for i in 0..crate::live::HISTORY_LIMIT as u64 {
+            s.push_batch(&[
+                relative(2 * i, start + 2 * i, "lost", false, None),
+                relative(2 * i + 1, start + 2 * i + 1, "tracking", false, Some(0.0)),
+            ]);
+        }
+        let frame = frame_json(1, start, &scene(0.0, pitch, 4.5));
+        assert_eq!(code(&depth(&mut s, &frame)), Some(LiveDepthRejectCode::NoPose));
+        assert_eq!(s.relative.as_ref().unwrap().history.len(), crate::live::HISTORY_LIMIT);
+    }
+
+    #[test]
     fn depth_frames_during_tracking_loss_are_refused() {
         let pitch = 30f64.to_radians();
         let mut s = local_session(device(0.0, pitch), false);

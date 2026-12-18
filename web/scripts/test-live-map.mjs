@@ -100,6 +100,46 @@ try {
     };
   });
   await desktop.goto(base + '/live.html');
+  // The first report can be a loss. Post depth in the same task so the
+  // periodic flush cannot hide a transport ordering bug.
+  await desktop.evaluate(async ([hello, lost]) => {
+    const { attachLiveMap } = await import('/live-map.mjs');
+    const channel = new EventTarget();
+    const posts = [];
+    const prototype = globalThis.Worker.prototype;
+    const post = prototype.postMessage;
+    prototype.postMessage = function (message, ...args) {
+      posts.push(message.type);
+      return post.call(this, message, ...args);
+    };
+    try {
+      const map = attachLiveMap(channel, { replay: true });
+      globalThis.initialMap = { map, posts };
+      channel.dispatchEvent(new MessageEvent('message', { data: hello }));
+      map.relativePose(lost);
+      map.depth(
+        { grid: { width: 8, height: 8, values: new Float32Array(64).fill(1) } },
+        { width: 8, height: 8, time: { phoneCaptureUs: Number(JSON.parse(lost).t_us) } },
+      );
+    } finally {
+      prototype.postMessage = post;
+    }
+  }, [fixture[0], walk[11]]);
+  await desktop.waitForFunction(() => {
+    const line = document.querySelector('#map-ingest').textContent;
+    return line.includes('Queue 0/') && !line.includes('in transit');
+  });
+  const initial = await desktop.evaluate(() => {
+    const { map, posts } = globalThis.initialMap;
+    const status = document.querySelector('#map-status').textContent;
+    map();
+    return { posts, status };
+  });
+  assert.deepEqual(initial, {
+    posts: ['init', 'messages', 'depth'],
+    status: 'Tracking lost (desktop-vio:synthetic) · waiting for first position',
+  });
+  assert.equal(await desktop.locator('#map canvas').count(), 0);
   await phone.goto(base + '/camera.html');
   await desktop.waitForFunction(() => /^\d{6}$/.test(document.querySelector('#code').textContent));
   const code = await desktop.locator('#code').textContent();

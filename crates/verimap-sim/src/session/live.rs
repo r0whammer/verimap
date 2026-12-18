@@ -2052,6 +2052,21 @@ mod tests {
     }
 
     #[test]
+    fn rejected_reset_does_not_rebase_or_advance_time() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let before = batch(&mut s, &[hello(), track(0, T0, [0.0; 3])]);
+        let reset = rel(1, T0 + 300_000, "tracking", true, Some(([99.0, 0.0, 0.0], 0.0001)));
+        let refused = batch(&mut s, &[reset]);
+        assert_eq!(refused.pose_rejects[0].code, LiveRejectCode::PoseRejected);
+        let next = batch(&mut s, &[track(2, T0 + 400_000, [1.0, 0.0, 0.0])]);
+        assert_eq!(mm(&next.poses[0]), (1000, 0, 0));
+        assert_eq!(refused.events, 0);
+        assert_eq!(refused.status.tick, before.status.tick);
+        assert_eq!(refused.status.relative, before.status.relative);
+        balanced(&refused.status);
+    }
+
+    #[test]
     fn relative_poses_outside_the_site_are_refused_with_their_producer() {
         let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
         let b = batch(
