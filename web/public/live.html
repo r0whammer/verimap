@@ -432,6 +432,7 @@
           m</label
         >
         <button id="map-depth" type="button">Map with depth</button>
+        <output id="depth-notice" aria-live="polite"></output>
         <output id="map-status"></output>
         <output id="map-ingest" aria-live="polite"></output>
       </header>
@@ -466,6 +467,21 @@
         Records only the phone's sensor messages (no video), in memory, up to 48 MB or 200,000
         messages. Recordings contain location and motion data: keep them private and off GitHub.
       </p>
+      <details>
+        <summary>Record map inputs for verification</summary>
+        <p>
+          Before pairing, enable this to keep sensor readings and depth grids in memory. Use Map
+          with depth to include surfaces. The file may reveal your location and room layout. No
+          video is saved. Keep it private.
+        </p>
+        <div class="row">
+          <label><input id="trace-arm" type="checkbox" autocomplete="off" /> Record next map</label>
+          <button id="trace-stop" hidden>Stop map recording</button>
+          <button id="trace-save" disabled>Download map inputs</button>
+          <button id="trace-clear" disabled>Discard map inputs</button>
+          <output id="trace-status">Off · 32 MiB limit</output>
+        </div>
+      </details>
     </aside>
     <footer>
       <output id="status">Starting pairing…</output>

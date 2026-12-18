@@ -9,13 +9,18 @@ Sensor ingest is described in [live-ingest.md](live-ingest.md), and the frame ta
 1. Run `scripts/fetch-live-depth.sh` once. It downloads the pinned model and runtime into `.cache/live-depth/`.
 2. Pair the phone on `/live.html`. Keep **Indoor (local, no GPS)** selected, or use Outdoor once a GPS fix anchors the map.
 3. Set **Camera height** to the height at which you hold the phone. The default is 1.4 m.
-4. Press **Map with depth**. This selects the depth processor in the frame tap.
+4. Press **Map with depth**. You can cancel loading or stop mapping without
+   interrupting video. If the model fails to load, check the local files
+   and press **Retry depth mapping**. Reconnecting starts with depth off.
 5. Tilt the phone down so that open floor fills the lower part of the image, then turn slowly in place.
 6. Open floor appears as teal cells. Walls and furniture appear as orange cells. The status line shows the mapped cell count and the floor-fit inliers, or why a frame was refused.
 
 For better distances, calibrate the field of view under **Frame stats → Camera field of view**.
 Until then every frame is marked `fov_assumed`, and a 69° long-edge field of view is used.
 That value is an unverified guess for a Pixel 7 main camera at 1×.
+
+To verify the same scan later, [record the map inputs](live-recording.md#verify-a-depth-map-offline)
+before pairing. Sensor-only recordings omit the depth grids.
 
 ## Pipeline
 
@@ -30,11 +35,21 @@ That value is an unverified guess for a Pixel 7 main camera at 1×.
    The frame time is the mapped `captureTime` when the browser provides it. Otherwise it is the receive time minus 80 ms, with an uncertainty of ±150 ms. Chromium currently omits `captureTime`. Without a phone clock estimate the frame is not sent. The map worker offers the frame to the core's keep-only-latest [depth slot](live-ingest.md#depth-slot): a newer frame supersedes a waiting one, every superseded frame is counted on the ingest line, and the frame is processed only after queued sensor messages.
 3. **Rust core** (`LiveSession::push_depth`, `crates/verimap-sim/src/session/live/depth.rs`), all in f64:
    - **Validation:** bounded parsing happens before any state changes (`verimap-protocol::live_depth`).
-   - **Context:** the frame needs the newest admitted pose, and an orientation within 250 ms. In local mode that pose is the assumed origin; in GPS mode it is a fix at most 2 s old. GPS mode needs an absolute orientation; local mode accepts a relative one. The camera rotation is `T_enu_from_device · R_device_from_camera(screen angle)`.
+   - **Context:** match each frame to the nearest retained GPS fix within
+     2 seconds, preferring the earlier fix on ties. Local mode uses the
+     assumed origin. Both modes need an orientation within 250 ms. GPS
+     mode requires absolute orientation. Use the last in-order screen angle
+     at or before frame time, defaulting to portrait if none was reported.
+     A rotation during inference therefore leaves the earlier image unchanged.
    - **Ground rays:** for each pixel with camera ray `r`, a ray at least 10° below the horizon would hit a level floor `h` metres down at camera depth `Z_g = h / −r_z`. Rays with `Z_g` in [0.3, 8] m are ground candidates. At least 48 are needed.
    - **Scale fit:** a deterministic trimmed least-squares fit of `d = s / Z + t` over the candidates. It makes 3 passes, each keeping the 60 % smallest residuals with index tie-breaks. Rays that see a wall or furniture instead of the floor are trimmed. The fit must give `s > 0` and an RMS of at most 15 % of the kept rays' `d` spread, otherwise the frame is refused (`fit_failed`).
    - **Back-projection:** every pixel whose fitted depth `Z = s / (d − t)` is in [0.3, 8] m becomes the point `camera + Z·r`. Points outside the site are skipped.
-   - **Cells:** points are binned into 1 m cells; a cell needs at least 2 points. If at least 30 % of a cell's points are more than 0.25 m above the floor plane, the cell is occupied: its height is the highest point and its occupancy is that fraction in basis points. Otherwise it is observed empty at floor height. Untouched cells persist. The last frame to observe a cell wins.
+   - **Cells:** a frame contributes to a 1 m cell when at least two points land
+     there. The core combines point counts across frames and halves them
+     together above 64 points. A cell is occupied if at least 30% of the
+     accumulated points are more than 0.25 m above the floor. It uses the
+     most recent elevated frame's top height. Other observed cells are
+     empty at floor height. Untouched cells persist.
    - **Commit:** each changed chunk is committed as one `ObserveChunk`, with provenance `phone-live-depth` and the frame counter as sequence. If the journal cannot hold the clock advance plus every chunk, nothing is committed and the session stops visibly (`journal_full`).
    - **Result:** the core returns the fit, the counts and every changed chunk's known cells. The desktop renders these as one batched Cesium primitive per chunk, replacing only the changed chunks.
 

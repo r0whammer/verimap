@@ -285,6 +285,38 @@ try {
   assert.match(await panel.innerText(), /processor Motion \(frame difference\)/);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   results.overlay = 'ok';
+  // An unavailable depth worker must never leave the viewer claiming that
+  // mapping is on. Retry without reloading or pairing a second time.
+  await viewer.route('**/live-depth-worker.mjs', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: "onmessage = () => postMessage({error:'missing model'});",
+    }),
+  );
+  await viewer.evaluate(() => {
+    document.querySelector('#map-panel').hidden = false;
+  });
+  const depthButton = viewer.locator('#map-depth');
+  await depthButton.click();
+  await viewer.getByText(/Depth stopped.*missing model/).waitFor();
+  assert.equal(await depthButton.textContent(), 'Retry depth mapping');
+  await viewer.unroute('**/live-depth-worker.mjs');
+  await viewer.route('**/live-depth-worker.mjs', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: "onmessage = () => postMessage({name:'test',provider:'wasm'});",
+    }),
+  );
+  await depthButton.click();
+  await viewer.getByRole('button', { name: 'Stop depth mapping' }).waitFor();
+  assert.equal(await viewer.locator('#depth-notice').textContent(), '');
+  await depthButton.click();
+  assert.equal(await depthButton.textContent(), 'Map with depth');
+  assert.equal(
+    await viewer.getByLabel('Frame processor').inputValue(),
+    'Motion (frame difference)',
+  );
+  results.depthRecovery = 'ok';
   console.log(JSON.stringify(results, null, 2));
 } finally {
   await browser.close();

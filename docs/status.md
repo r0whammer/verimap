@@ -505,6 +505,10 @@ Phone-path tracking: #63. Simulated LiDAR
   mid-stream switch to GPS. Positions are assumed, not measured: walking
   indoors needs visual odometry, which is not implemented.
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):
+  A separate [map input capture](live-recording.md#verify-a-depth-map-offline)
+  preserves the order of sensor batches, depth frames and inbox drains.
+  A synthetic room scan reproduced 22 cells with matching scene hashes
+  after every drain. Physical capture validation is still pending.
   `live.html` can record the raw sensor channel (off by default; in memory,
   stops visibly at 48 MiB or 200,000 messages) and download it as a
   versioned `.jsonl`, and can replay such a file into a fresh map session
