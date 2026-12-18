@@ -101,7 +101,12 @@ What the proxy (`scripts/gateway-proxy.mjs`) does and does not do:
   request may carry only `Origin: https://<ip>:<port>`, and commands and
   streams must carry it. The Origin is passed on unchanged, so the gateway's
   own `--allow-origin` check still decides. The bearer token is checked by
-  the gateway, not the proxy.
+  the gateway, not the proxy. The Origin check only stops other web pages
+  from using a visitor's browser; it is not access control. **Reads and the
+  event stream are open to anyone on the network:** any device on the Wi-Fi
+  can fetch `/v1/snapshot`, `/v1/events` and `/v1/checkpoint`, and a non-browser
+  client can open `/v1/stream` by sending a forged Origin. Only commands need
+  the session token.
 - **Headers are allow-listed** in both directions (`accept`,
   `authorization`, `content-type`, `origin` up; `content-type`,
   `retry-after`, `www-authenticate` down). Hop-by-hop headers, cookies and
@@ -110,8 +115,12 @@ What the proxy (`scripts/gateway-proxy.mjs`) does and does not do:
 - **Bounded.** Command bodies are limited to 64 KiB, the gateway's own
   limit, and must be `application/json`. WebSocket frames are limited to
   4 KiB from the browser and 16 MiB from the gateway; a larger frame closes
-  both sides. At most 32 streams are proxied, matching the gateway's
-  subscriber limit. Upstream requests time out after 10 s, and a slow phone
+  both sides. This is a per-frame limit: a fragmented message can be larger,
+  and the gateway enforces its own 4 KiB message limit. At most 32 streams
+  are proxied, matching the gateway's subscriber limit. An open stream has
+  no idle timeout and needs no token, so one device on the network can hold
+  all 32 slots and lock the phone out (503). Use the proxy only on a trusted
+  network. Upstream requests time out after 10 s, and a slow phone
   applies backpressure to the gateway connection. The gateway then
   disconnects a stalled stream (docs/gateway.md).
 - **Unreachable gateway:** HTTP requests get 502 and stream upgrades fail.
