@@ -10,8 +10,9 @@ What exists: the contract DTOs and parser (`verimap-protocol::live`),
 WGS84 geodesy (`verimap-geometry`, `EnuFrame`), the per-stream session
 (`verimap-sim::live::LiveSession`) and a WASM binding (`LiveIngest`). The
 desktop viewer invokes the binding in a [dedicated worker](#desktop-map).
-No accelerometer integration, VIO, detection or surface reconstruction
-happens here.
+No accelerometer integration, visual odometry, detection or surface
+reconstruction happens here; an external
+[relative pose product](#relative-pose) can supply indoor positions.
 
 ## Message contract v1
 
@@ -27,9 +28,11 @@ zeros). Every `t_us` is integer microseconds on the phone's monotonic
 | `orientation` | `v`, `seq`, `t_us`, `absolute`, `quat_xyzw` (`T_enu_from_device`) |
 | `motion` | `v`, `seq`, `t_us`, `accel_mps2` or null, `accel_incl_gravity_mps2` or null, `gyro_rps` or null, `interval_ms` |
 | `screen` | `v`, `seq`, `t_us`, `angle_deg` (0, 90, 180 or 270; anything else is `out_of_range`) |
+| `relative_pose` | `v`, `source` (`namespace:name`), `seq`, `t_us`, `tracking`, `reset`, `position_m` or null, `quat_xyzw` or null, `sigma_m` or null ([below](#relative-pose)) |
 
 `seq` starts at `"0"` per source and increases by one per message of any
-kind after the hello. Non-hello messages carry no source: one
+kind after the hello (except `relative_pose`, which has its own producer
+and sequence). Non-hello messages carry no source: one
 `LiveIngest` serves one data channel, and every sample belongs to that
 channel's hello.
 
@@ -46,7 +49,7 @@ typed `LiveParseError` with a stable wire code:
 1. size ≤ 2048 bytes (`too_large`);
 2. JSON object with an integer `v` (`malformed`), `v` = 1
    (`unsupported_version`);
-3. `kind` is one of the four (`unknown_kind`);
+3. `kind` is one of the six (`unknown_kind`);
 4. exact field set, types and arity (`malformed`; unknown fields are
    refused, nullable fields may be null or absent). JSON cannot carry
    NaN or infinity; a literal that overflows `f64` is `malformed`;
@@ -66,6 +69,9 @@ typed `LiveParseError` with a stable wire code:
 | `source` is 32 hex digits (stored lowercase); `ua` ≤ 200 characters, no control characters | `invalid_text` |
 | `clock` is `phone-perf` | `unsupported_clock` |
 | `|‖q‖ − 1| ≤ 1e-3`, then q is divided by ‖q‖ | `rotation_not_unit` |
+| relative `source`: `namespace:name`, namespace `[a-z][a-z0-9-]{0,31}`, name `[A-Za-z0-9._-]{1,64}` | `invalid_text` |
+| relative `position_m` components in [−2000, 2000] m; `sigma_m` in (0, 100] m | `out_of_range` |
+| relative pose fields null exactly when `tracking` is `lost`; `lost` with `reset: true` | `tracking_mismatch` |
 
 The quaternion tolerance (`QUAT_NORM_TOLERANCE`) is looser than the
 geometry crate's `1e-9` because browsers report rounded single-precision
@@ -85,6 +91,8 @@ For each sample:
   different content is `conflicting_duplicate`;
 - a `seq` more than 4096 below the highest accepted one is
   `outside_window` (duplicates can no longer be detected);
+  (this and the rest of the list do not apply to `relative_pose`, see
+  [relative pose](#relative-pose));
 - `t_us` before the hello's `t_us` is `before_hello`;
 - otherwise the sample is accepted. A sample whose `t_us` is not newer than
   the newest accepted sample of the same kind is **late**: it is kept in
@@ -96,6 +104,95 @@ other clock. The live scene clock is *defined* from the bound source's
 clock: `tick = (t_us − hello.t_us) div 100 000` (100 ms ticks). The newest
 accepted orientation or GPS fix advances it with an ordinary
 `AdvanceClock` event; late samples never move it back.
+
+## Relative pose
+
+`relative_pose` carries a pose from an external relative pose product: the
+desktop visual odometry estimator planned in #106, or a future VIO app on
+the phone. No estimator exists in this repository yet; the only producer
+today is the synthetic fixture
+[`fixtures/live-relative-pose-v1`](../fixtures/live-relative-pose-v1/README.md).
+
+```json
+{"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap","seq":"0","t_us":"7300000","tracking":"tracking","reset":false,"position_m":[0.2,0,0],"quat_xyzw":[0,0,0,1],"sigma_m":0.05}
+```
+
+**Who may send it.** Any producer that knows the bound phone stream's
+`phone-perf` capture time of the frame it measured. On the desktop,
+`injectRelativePose(text)` exported by `live-viewer.mjs` (the map's
+`relativePose` hook) adds a message to the current map session's sensor
+stream, behind the same transit bound as data-channel messages, so an
+estimator on the frame tap can call it per frame. A phone-side producer may
+send the same JSON on the `verimap-sensors` data channel. Both reach the
+same bounded inbox (`relative_pose` is never shed: it counts as `refused`
+when the inbox is full of kept messages) and the same Rust checks.
+
+**Frame.** `position_m` is the device position in the producer's own local
+frame, metres, right-handed with z up along gravity and an arbitrary yaw
+and origin. `quat_xyzw` is `T_local_from_camera` in the VeriMap camera
+optical frame (x right, y down, z forward), normalised within
+`QUAT_NORM_TOLERANCE` (1e-3); it is reported on poses but not yet used:
+depth frames still take their rotation from the phone's `orientation`
+samples. **Assumption:** the producer's x and y axes are the local scene's
+east and north axes. Nothing aligns the two yaw references, so with a
+relative phone orientation the depth rays and the trail can be rotated
+against each other. `sigma_m` is the horizontal 1σ (no covariance).
+
+**Clock.** `t_us` is the capture time of the measured camera frame on the
+bound phone source's `phone-perf` clock, not the time the pose was
+computed. It is never compared with any desktop clock. A pose before the
+hello is `before_hello`.
+
+**Sequencing (per producer).** The first accepted `relative_pose` binds its
+`source`; another source is `unknown_source` (start a new session for it).
+Each producer has its own `seq`, independent of the phone's. An exact
+repeat of the newest accepted sample is a duplicate; the same `seq` with
+other content is `conflicting_duplicate`; a lower `seq`, or a `t_us` not
+after the newest, is `out_of_order`. Late relative poses are refused, not
+kept as history, because a reset makes their frame ambiguous.
+
+**Tracking state.** `tracking` and `limited` carry a pose; `lost` carries
+none and is a distinct state in the status (`status.relative.tracking`).
+In local mode the trail holds still during loss. The session divides
+time into tracking intervals: the first starts at hello, and each later
+one starts at an accepted sample that changes between `lost` and a pose.
+Repeated loss reports therefore keep the start of the loss. A depth frame
+captured from the first `lost` sample up to but excluding the next
+admitted pose is refused (`tracking_lost`). Otherwise its pose is the
+nearest one, within 2 seconds, from the interval containing the capture
+time, even if inference finishes after recovery. The session keeps the
+newest 512 intervals. A frame older than all of them is refused
+(`no_pose`), never placed with an assumed position. Outdoor depth uses
+GPS independently of relative tracking.
+
+`reset: true` means the producer
+re-initialised its origin at this sample: it starts the next segment. The
+first pose of a segment (the first pose ever, or a reset) is placed at the
+last admitted scene position (the assumed origin if nothing else), and
+later poses in the segment move by the producer's displacement from it.
+**Assumption:** the phone did not move between that last position and the
+segment start; motion during a loss is lost, not invented. A `tracking`
+pose after `lost` without a reset continues the old segment (the producer
+says it relocalised in the same frame).
+
+**Placement.** Only local mode places relative poses. Each pose goes through
+the shared `Normalizer` as an `ObservationPayload::Pose` from its own source
+`phone-live-relative-pose` (sequence = the producer's `seq`), so the site
+bounds and σ limit apply as for every pose; a refusal appears in
+`pose_rejects` with `relative_source` and in `rejects` as `pose_rejected`.
+The sample counts as rejected, not accepted. The pose is checked before
+anything changes, so a refused reset or recovery leaves the producer
+sequence, tracking state, intervals, segment, offset and clock unchanged. Poses report `source:
+relative_pose` and a `relative` object (segment, tracking, `rebased`, the
+quaternion) and pair with the phone's orientation like other poses. Once a
+relative pose is admitted the assumed origin pose is never placed. Every
+accepted sample advances the scene clock to its tick. In first-fix or
+configured mode relative samples are validated, counted (`unplaced`) and
+never move GPS poses.
+
+`status.relative` (present once a sample is accepted) reports the source,
+tracking state, newest `seq`/`t_us`, segment, and counts of samples, lost
+samples, resets, admitted poses and unplaced samples.
 
 ## Anchoring
 
@@ -109,7 +206,8 @@ A live scene needs an immutable WGS84 anchor ([ADR 0003](adr/0003-live-anchor-an
   renderer and not a location. The origin is where the phone started. The
   first in-order sample after the hello places one pose at (0, 0, 0) with
   `source: assumed_origin` and an assumed 1σ of 0.5 m. Nothing is
-  dead-reckoned and walking is not tracked yet. Fixes are validated and
+  dead-reckoned; walking is tracked only when a
+  [relative pose](#relative-pose) producer reports. Fixes are validated and
   retained; the first newest fix with an ellipsoidal altitude, accuracy
   ≤ 20 m and a valid anchor latitude is recorded once as `georeference`
   (status and batch, `origin: first_fix`). It never moves poses, and fixes
@@ -255,6 +353,11 @@ late.
   monotone clock, journal replay equal to live state). The inbox tests
   check the shedding order, one-batch draining, the backlog and that every
   offered message is accounted for.
+- The relative pose tests in both crates cover valid tracking, limited and
+  lost samples, resets and rebasing, every refusal (`tracking_mismatch`,
+  `unknown_source`, `out_of_order`, ranges, quaternion, sequence),
+  outdoor (unplaced) samples, a pose outside the site, depth frames during
+  a loss, and the [synthetic walk](../fixtures/live-relative-pose-v1/README.md).
 - `cargo test -p verimap-geometry --lib geodesy` — ECEF/ENU fixtures
   including negative coordinates, and round-trip properties.
 - `just live-replay` (part of `just test`) — native vs Node-hosted WASM
@@ -308,13 +411,26 @@ messages over WebRTC and checks a rendered WebGL pixel, pose count, stale
 heading and teardown. It also stalls a map worker by holding its WASM
 download, floods 5000 messages (one fix per 100), and checks the visible
 drop and shed counts and that all 41 fixes that reached the inbox are
-drawn.
+drawn. Indoors it injects the synthetic relative pose walk on the desktop
+(`injectRelativePose`) and over the data channel, and checks the
+`Tracking lost` state, 19 relative poses 2.4 m from the start in segment
+2, and the phone point drawn at the map centre after the move.
+
+Indoors, the status line reads `Position assumed at start` until a relative
+pose producer reports; then `Visual tracking (source) · N poses · d m from
+start` (`Tracking limited` for limited samples), or `Tracking lost (source)
+· position held, not moving`, with the segment once a reset has happened.
+Before any position is available, an initial loss displays
+`Tracking lost (source) · waiting for first position` without drawing a
+point. The source is rendered as text.
 
 ## Depth frames
 
 The live map worker offers desktop depth frames to the
-[depth slot](#depth-slot) (`LiveIngest.offerDepth`). The viewer posts each
-frame at once unless two are still on their way to a stalled worker
+[depth slot](#depth-slot) (`LiveIngest.offerDepth`). Before posting a frame
+the viewer flushes pending sensor messages, including desktop relative
+poses, to the same worker. It posts each frame at once unless two are
+still on their way to a stalled worker
 (`DEPTH_TRANSIT_LIMIT`); it then holds only the newest frame and counts the
 ones it replaces as `depth frames superseded (map worker stalled)`. The ingest
 line also shows the core's `depth frames superseded` count and `depth frame

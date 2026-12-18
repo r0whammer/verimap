@@ -151,6 +151,9 @@ export type LiveRejectCode =
   | 'invalid_text'
   | 'unsupported_clock'
   | 'rotation_not_unit'
+  | 'tracking_mismatch'
+  | 'unknown_source'
+  | 'out_of_order'
   | 'no_hello'
   | 'hello_conflict'
   | 'conflicting_duplicate'
@@ -160,12 +163,19 @@ export type LiveRejectCode =
   | 'journal_full'
   | 'scene_refused';
 /**
+ * Tracking state of a relative pose producer.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveTrackingDto".
+ */
+export type LiveTrackingDto = 'tracking' | 'limited' | 'lost';
+/**
  * Where a pose's position came from.
  *
  * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
  * via the `definition` "LivePoseSourceDto".
  */
-export type LivePoseSourceDto = 'gps' | 'assumed_origin';
+export type LivePoseSourceDto = 'gps' | 'assumed_origin' | 'relative_pose';
 /**
  * Lifecycle of a live ingest session.
  *
@@ -188,6 +198,7 @@ export type LiveDepthRejectCode =
   | 'before_hello'
   | 'no_pose'
   | 'no_orientation'
+  | 'tracking_lost'
   | 'relative_orientation'
   | 'few_ground_rays'
   | 'fit_failed'
@@ -330,6 +341,47 @@ export type LiveMessageDto =
       kind: 'screen';
       seq: U64String;
       t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+    }
+  | {
+      kind: 'relative_pose';
+      /**
+       * Device position in the producer's frame, metres (x, y
+       * horizontal, z up). Null exactly when `tracking` is `lost`.
+       *
+       * @minItems 3
+       * @maxItems 3
+       */
+      position_m?: [number, number, number] | null;
+      /**
+       * `T_local_from_camera` rotation `[x, y, z, w]` (VeriMap camera
+       * optical axes). Null exactly when `tracking` is `lost`.
+       *
+       * @minItems 4
+       * @maxItems 4
+       */
+      quat_xyzw?: [number, number, number, number] | null;
+      /**
+       * True when the producer re-initialised its frame origin at this
+       * sample: it starts a new segment.
+       */
+      reset: boolean;
+      seq: U64String;
+      /**
+       * Horizontal 1σ, metres, in (0, 100]. Null exactly when `tracking`
+       * is `lost`.
+       */
+      sigma_m?: number | null;
+      /**
+       * Namespaced producer identifier, `namespace:name`, for example
+       * `desktop-vio:frame-tap`.
+       */
+      source: string;
+      t_us: U64String;
+      tracking: LiveTrackingDto;
       /**
        * Contract major version; must be 1.
        */
@@ -515,6 +567,10 @@ export interface LivePoseRejectDto {
    * Field reported by normalization.
    */
   field?: string | null;
+  /**
+   * For a relative pose: its producer (`seq` is then the producer's).
+   */
+  relative_source?: string | null;
   seq: U64String;
 }
 /**
@@ -529,6 +585,10 @@ export interface LivePoseDto {
    */
   orientation?: LiveOrientationDto | null;
   position: PointMmDto;
+  /**
+   * For a relative pose: its segment, tracking state and rotation.
+   */
+  relative?: LivePoseRelativeDto | null;
   seq: U64String;
   /**
    * Horizontal 1σ, millimetres.
@@ -562,6 +622,32 @@ export interface PointMmDto {
    * Up.
    */
   z_mm: number;
+}
+/**
+ * What a relative pose adds to a [`LivePoseDto`].
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePoseRelativeDto".
+ */
+export interface LivePoseRelativeDto {
+  /**
+   * `T_local_from_camera` as received, normalized, `[x, y, z, w]`. The
+   * producer's yaw reference is arbitrary.
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  quat_xyzw: [number, number, number, number];
+  /**
+   * True for the first pose of a segment, which is placed at the last
+   * admitted position (assumed: no motion since then).
+   */
+  rebased: boolean;
+  /**
+   * Segment number, from 1; a reset starts the next one.
+   */
+  segment: number;
+  tracking: LiveTrackingDto;
 }
 /**
  * One refused message in a batch.
@@ -609,6 +695,10 @@ export interface LiveStatusDto {
   motion_rate_hz?: number | null;
   phase: LivePhaseDto;
   /**
+   * The relative pose producer, once one has been accepted.
+   */
+  relative?: LiveRelativeStatusDto | null;
+  /**
    * Bound source, once hello arrived.
    */
   source?: string | null;
@@ -641,6 +731,30 @@ export interface LiveCountsDto {
   rejected: U64String;
   screen: U64String;
   unresolved: U64String;
+}
+/**
+ * The bound relative pose producer's state.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveRelativeStatusDto".
+ */
+export interface LiveRelativeStatusDto {
+  lost: U64String;
+  poses: U64String;
+  resets: U64String;
+  samples: U64String;
+  /**
+   * Current segment, from 1.
+   */
+  segment: number;
+  seq: U64String;
+  /**
+   * Namespaced producer identifier.
+   */
+  source: string;
+  t_us: U64String;
+  tracking: LiveTrackingDto;
+  unplaced: U64String;
 }
 /**
  * A chunk changed by a depth frame, with all of its known cells.

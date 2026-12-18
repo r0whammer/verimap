@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
-import { bearing, ingestSummary, TRANSIT_LIMIT } from '../public/live-map.mjs';
+import { bearing, ingestSummary, trackingSummary, TRANSIT_LIMIT } from '../public/live-map.mjs';
 
 const orientation = { absolute: true, camera_xyzw: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] };
 assert.equal(bearing(orientation), 0);
@@ -10,6 +10,20 @@ assert.equal(bearing({ ...orientation, absolute: false }), null);
 assert.equal(bearing({ ...orientation, absolute: false }, true), 0);
 assert.equal(bearing(null, true), null);
 assert.equal(bearing({ ...orientation, camera_xyzw: [0, 0, 0, 1] }), null);
+const vio = { source: 'desktop-vio:x', tracking: 'tracking', poses: '1', segment: 1 };
+assert.equal(trackingSummary(undefined), 'Position assumed at start (no visual tracking yet)');
+assert.equal(
+  trackingSummary(vio, { position: { x_mm: 3000, y_mm: -4000, z_mm: 0 } }),
+  'Visual tracking (desktop-vio:x) · 1 pose · 5.0 m from start',
+);
+assert.equal(
+  trackingSummary({ ...vio, tracking: 'limited', poses: '7', segment: 2 }),
+  'Tracking limited (desktop-vio:x) · 7 poses · 0.0 m from start · segment 2',
+);
+assert.equal(
+  trackingSummary({ ...vio, tracking: 'lost' }),
+  'Tracking lost (desktop-vio:x) · position held, not moving',
+);
 const quiet = {
   capacity: 1024,
   queued: 0,
@@ -53,6 +67,12 @@ const fixture = readFileSync(
 )
   .trim()
   .split(/\r?\n/);
+const walk = readFileSync(
+  new URL('../../fixtures/live-relative-pose-v1/walk.jsonl', import.meta.url),
+  'utf8',
+)
+  .trim()
+  .split(/\r?\n/);
 const base = process.env.LIVE_URL ?? 'https://127.0.0.1:4417';
 const browser = await chromium.launch({
   args: [
@@ -80,6 +100,49 @@ try {
     };
   });
   await desktop.goto(base + '/live.html');
+  // The first report can be a loss. Post depth in the same task so the
+  // periodic flush cannot hide a transport ordering bug.
+  await desktop.evaluate(
+    async ([hello, lost]) => {
+      const { attachLiveMap } = await import('/live-map.mjs');
+      const channel = new EventTarget();
+      const posts = [];
+      const prototype = globalThis.Worker.prototype;
+      const post = prototype.postMessage;
+      prototype.postMessage = function (message, ...args) {
+        posts.push(message.type);
+        return post.call(this, message, ...args);
+      };
+      try {
+        const map = attachLiveMap(channel, { replay: true });
+        globalThis.initialMap = { map, posts };
+        channel.dispatchEvent(new MessageEvent('message', { data: hello }));
+        map.relativePose(lost);
+        map.depth(
+          { grid: { width: 8, height: 8, values: new Float32Array(64).fill(1) } },
+          { width: 8, height: 8, time: { phoneCaptureUs: Number(JSON.parse(lost).t_us) } },
+        );
+      } finally {
+        prototype.postMessage = post;
+      }
+    },
+    [fixture[0], walk[11]],
+  );
+  await desktop.waitForFunction(() => {
+    const line = document.querySelector('#map-ingest').textContent;
+    return line.includes('Queue 0/') && !line.includes('in transit');
+  });
+  const initial = await desktop.evaluate(() => {
+    const { map, posts } = globalThis.initialMap;
+    const status = document.querySelector('#map-status').textContent;
+    map();
+    return { posts, status };
+  });
+  assert.deepEqual(initial, {
+    posts: ['init', 'messages', 'depth'],
+    status: 'Tracking lost (desktop-vio:synthetic) · waiting for first position',
+  });
+  assert.equal(await desktop.locator('#map canvas').count(), 0);
   await phone.goto(base + '/camera.html');
   await desktop.waitForFunction(() => /^\d{6}$/.test(document.querySelector('#code').textContent));
   const code = await desktop.locator('#code').textContent();
@@ -113,6 +176,50 @@ try {
   await phone.evaluate((message) => globalThis.sensor.send(message), fixture[4]);
   await desktop.waitForFunction(() =>
     document.querySelector('#map-status').textContent.includes('GPS reference ±6 m'),
+  );
+  // Visual odometry: the synthetic relative pose walk, injected on the
+  // desktop as an estimator on the frame tap would, moves the indoor trail.
+  // Tracking loss is its own state and holds the position.
+  const inject = (lines) =>
+    desktop.evaluate(async (lines) => {
+      const { injectRelativePose } = await import('/live-viewer.mjs');
+      return lines.map((line) => injectRelativePose(line));
+    }, lines);
+  assert.deepEqual(await inject(walk.slice(0, 13)), Array(13).fill(true));
+  await desktop.waitForFunction(() =>
+    /Tracking lost|unavailable|stopped/.test(document.querySelector('#map-status').textContent),
+  );
+  assert.match(
+    await status.textContent(),
+    /Tracking lost \(desktop-vio:synthetic\) · position held, not moving/,
+  );
+  // A phone-side producer may send the same messages over the data channel.
+  await phone.evaluate((lines) => lines.forEach((m) => globalThis.sensor.send(m)), walk.slice(13));
+  await desktop.waitForFunction(() =>
+    /segment 2|unavailable|stopped/.test(document.querySelector('#map-status').textContent),
+  );
+  assert.match(
+    await status.textContent(),
+    /Visual tracking \(desktop-vio:synthetic\) · 19 poses · 2\.4 m from start · segment 2/,
+  );
+  // The map follows the moved phone: its point is drawn at the centre.
+  await desktop.waitForFunction(
+    () => {
+      const gl = document.querySelector('#map canvas').getContext('webgl2');
+      const pixel = new Uint8Array(4);
+      gl.readPixels(
+        gl.drawingBufferWidth >> 1,
+        gl.drawingBufferHeight >> 1,
+        1,
+        1,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        pixel,
+      );
+      return pixel[1] > 150 && pixel[1] > pixel[0] + 25;
+    },
+    null,
+    { timeout: 5000 },
   );
   // Switching to GPS restarts the ingest with the remembered hello.
   await desktop.selectOption('#map-mode', 'gps');
@@ -250,7 +357,7 @@ try {
   assert.deepEqual(failures, []);
   assert.equal(await desktop.locator('#map-mode').isDisabled(), true);
   console.log(
-    'Live map: indoor default, optional GPS reference, GPS mode switch, quality gate, pose trail, bearing expiry, bounded overload with visible drops and cleanup passed.',
+    'Live map: indoor default, optional GPS reference, VIO pose trail with tracking loss and reset, GPS mode switch, quality gate, pose trail, bearing expiry, bounded overload with visible drops and cleanup passed.',
   );
 } finally {
   await browser.close();
