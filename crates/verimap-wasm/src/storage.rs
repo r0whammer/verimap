@@ -28,7 +28,7 @@ impl Core {
     }
 }
 
-fn record(event: &CommittedEvent) -> Value {
+pub(crate) fn record(event: &CommittedEvent) -> Value {
     let source = match &event.provenance {
         Provenance::Clock => json!("clock"),
         Provenance::Operator => json!("operator"),

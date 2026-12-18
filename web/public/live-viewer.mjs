@@ -4,6 +4,7 @@ import { createSensorView } from './live-sensors-view.mjs';
 import { attachLiveMap } from './live-map.mjs';
 import { attachLiveFrames } from './live-frames.mjs';
 import { attachRecordingPanel } from './live-record.mjs';
+import { attachWalkPanel } from './live-walk.mjs';
 import { encodeQr, pairingUrl, qrPath } from './live-qr.mjs';
 
 const get = (selector) => document.querySelector(selector);
@@ -61,6 +62,18 @@ const recording = attachRecordingPanel({
     };
   },
 });
+// A walk saved by an earlier page opens read-only, like a replay, in place
+// of pairing. New live maps save through the panel's options.
+const walk = attachWalkPanel({
+  onView() {
+    recording.stopReplay();
+    finish('Viewing the saved walk read-only. Pair again for live data.');
+    depthButton.hidden = true;
+    const restored = { detachMap: attachLiveMap(new EventTarget(), { restore: true }) };
+    current = restored;
+  },
+});
+const saving = { save: walk.options, onSave: walk.update };
 const qr = get('#qr');
 /**
  * Injects one external relative pose message (contract v1 `relative_pose`,
@@ -120,6 +133,7 @@ function finish(message) {
 
 async function pair() {
   recording.stopReplay('Replay stopped for pairing.');
+  current?.detachMap?.(); // A saved walk being viewed.
   const session = {};
   current = session;
   retry.hidden = true;
@@ -160,7 +174,7 @@ async function pair() {
           recording.attach(channel);
           sensors.attach(channel);
           session.detachMap?.();
-          session.detachMap = attachLiveMap(channel);
+          session.detachMap = attachLiveMap(channel, saving);
         } else channel.close();
       },
     });

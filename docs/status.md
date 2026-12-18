@@ -548,6 +548,19 @@ Phone-path tracking: #63. Simulated LiDAR
   with a real phone walk, so #30's Pixel 7 capture record (hardware,
   browser, duration, depth quality, scene hash) is still a manual step;
   no video recording. Recordings contain location: keep them off GitHub.
+- [Saved live walk](live-ingest.md#saved-walk) (#102): `live.html` saves
+  the latest live map in IndexedDB (`verimap-live`) as drain steps plus the
+  committed events Rust produced (`LiveIngest.journalSince`), one checked
+  transaction per batch, up to 32 MiB. After a reload the walk is offered
+  read-only and re-executed with a check of every drain's scene hash and
+  every batch's events; a new map stays unsaved in memory until the earlier
+  walk is kept or discarded. Storage errors and a full quota are shown as
+  `NOT SAVED` and stop saving; the save line names only completed writes.
+  `web/scripts/test-live-persist.mjs` passed in headless Chromium (reload to
+  the same scene hash, a one-byte quota, another tab discarding mid-walk). Limits: no checkpoints (restore
+  re-executes the whole walk), a restored walk cannot be continued with new
+  phone data, steps drained after the last write are lost on reload, and it
+  is untested with a real phone walk and outside Chromium.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the

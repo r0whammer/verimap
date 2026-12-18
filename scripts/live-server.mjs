@@ -45,6 +45,8 @@ const files = new Set([
   "live-depth-client.mjs",
   "live-intrinsics.mjs",
   "live-record.mjs",
+  "live-walk.mjs",
+  "live-walk-store.mjs",
   "live-qr.mjs",
   "site-nav.css",
 ]);
