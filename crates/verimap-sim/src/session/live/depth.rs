@@ -96,6 +96,12 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    /// Elevated fraction for an occupied cell, shared by carving and mapping.
+    fn occupied_fraction(self) -> Option<f64> {
+        let fraction = f64::from(self.elevated) / f64::from(self.points);
+        (fraction >= OCCUPIED_FRACTION).then_some(fraction)
+    }
+
     /// Add one frame's bin (free votes count as non-elevated points), then
     /// halve until within [`EVIDENCE_CAP`].
     fn fold(self, bin: &Bin) -> Self {
@@ -191,7 +197,10 @@ fn march(from: [i64; 3], to: [i64; 3], mut visit: impl FnMut((i64, i64), i64)) {
         let step_x = tx.is_some_and(|a| first(a, ty));
         let step_y = ty.is_some_and(|b| first(b, tx));
         let exit = if step_x { tx } else { ty }.unwrap_or(entry);
-        visit((cx, cy), z_at(entry).min(z_at(exit)));
+        // A ray starting on a boundary can leave its cell at fraction zero.
+        if entry.0 * exit.1 < exit.0 * entry.1 {
+            visit((cx, cy), z_at(entry).min(z_at(exit)));
+        }
         if step_x {
             cx += (end.0 - cx).signum();
         }
@@ -227,7 +236,7 @@ fn free_space(
         march(from, *end, |key, low_mm| {
             let limit = evidence
                 .get(&key)
-                .filter(|e| e.elevated > 0)
+                .filter(|e| e.occupied_fraction().is_some())
                 .and_then(|e| e.top_mm)
                 .unwrap_or(floor_limit);
             if low_mm < limit {
@@ -630,8 +639,7 @@ impl LiveSession {
                 .unwrap_or_default()
                 .fold(bin);
             fused.push((key, evidence));
-            let fraction = f64::from(evidence.elevated) / f64::from(evidence.points);
-            let (height_mm, occupancy_bp) = if fraction >= OCCUPIED_FRACTION {
+            let (height_mm, occupancy_bp) = if let Some(fraction) = evidence.occupied_fraction() {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let bp = (fraction * 10_000.0).round().min(10_000.0) as u16;
                 (evidence.top_mm.unwrap_or(ground_mm), bp)
@@ -1265,6 +1273,11 @@ mod tests {
             marched([0, 0, 0], [0, 2_000, 1_000]),
             vec![((0, 0), 0), ((0, 1), 500)]
         );
+        // Heading south from a grid line skips only the zero-length start.
+        assert_eq!(
+            marched([0, 0, 0], [0, -2_500, 0]),
+            vec![((0, -1), 0), ((0, -2), 0)]
+        );
         // Same cell, or a segment too long to bound: nothing.
         assert!(marched([100, 100, 0], [900, 900, -50]).is_empty());
         assert!(marched([0, 0, 0], [20_000, 0, 0]).is_empty());
@@ -1352,6 +1365,42 @@ mod tests {
         assert_eq!(wall.fold(&seen).points, 41);
     }
 
+    #[test]
+    fn horizontal_rays_ignore_stale_tops_in_observed_empty_cells() {
+        let bounds =
+            SceneBounds::new((-10_000, 10_000), (-10_000, 10_000), (-5_000, 5_000)).unwrap();
+        let camera = ScenePoint::new(500, 500, 0).unwrap();
+        let empty = Evidence {
+            points: 40,
+            elevated: 10,
+            top_mm: Some(1_100),
+        };
+        let occupied = Evidence {
+            elevated: 12,
+            ..empty
+        };
+        let evidence = BTreeMap::from([((1, 0), empty), ((2, 0), occupied)]);
+        let mut bins = Bins::new();
+        free_space(
+            &bounds,
+            &camera,
+            &[[3_500, 500, 0]; 16],
+            -1_400,
+            &evidence,
+            &mut bins,
+        );
+        // The same rays contradict the top at exactly 30% occupancy.
+        assert_eq!(bins[&(2, 0)].free_votes(), 16);
+        let after = bins.get(&(1, 0)).map_or(empty, |bin| empty.fold(bin));
+        let seen = after.fold(&Bin {
+            points: 5,
+            elevated: 5,
+            top_mm: 900,
+            free: 0,
+        });
+        assert_eq!((seen.elevated, seen.points), (15, 45));
+    }
+
     /// The test scene with every pixel whose floor hit lands in `cell`
     /// (east, north metres) set to "nothing in range".
     fn masked(heading: f64, pitch: f64, wall: f64, cell: (i64, i64)) -> Vec<f64> {
@@ -1399,6 +1448,30 @@ mod tests {
                 .get(&(0, 2))
                 .is_some_and(|e| e.elevated == 0)
         );
+    }
+
+    #[test]
+    fn looking_south_does_not_clear_an_obstacle_just_north_of_the_camera() {
+        let pitch = 20f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let mut north = scene(0.0, pitch, 4.5);
+        // Twelve hits half a metre ahead, just above camera height.
+        north[16..28].fill(SCALE / 0.5 + SHIFT);
+        let r = depth(&mut s, &frame_json(1, T0 + 100_000, &north));
+        assert_eq!(code(&r), None, "{r:?}");
+        let obstacle = cell_at(&s, 0, 0);
+        assert_eq!(obstacle.occupancy_bp(), 10_000);
+        assert!(obstacle.height_mm() > 0);
+
+        let heading = std::f64::consts::PI;
+        let t = T0 + 500_000;
+        s.push_batch(&[orientation(1, t, false, device(heading, pitch))]);
+        let south = scene(heading, pitch, 4.5);
+        for frame in 2..=3 {
+            let r = depth(&mut s, &frame_json(frame, t, &south));
+            assert_eq!(code(&r), None, "{r:?}");
+            assert_eq!(cell_at(&s, 0, 0), obstacle);
+        }
     }
 
     #[test]
