@@ -350,16 +350,21 @@ Nothing is regenerated on import, because a live walk has no pinned
 simulator. The file holds no video, depth image, raw GPS, motion or
 orientation sample, and no indoor georeference. It does hold the walk's
 positions, the anchor (a real location in GPS mode) and the mapped room
-layout, and the page says so beside the button. A session that is not
-anchored yet cannot be exported.
+layout. The warning stays beside the button even if export fails. A session
+that is not anchored yet cannot be exported.
 
 In the Map app, **Open live walk** (Session panel) reads the file as strict
 UTF-8 up to 32 MiB and sends it to the core as a capture. The core checks the
 size, the manifest digest, a 256 KiB line bound, that the header comes first
-and once, the site frame, every pose against its bounds and order, at most
-200,000 events through the strict decoder, and then rebuilds the journal
-with `Authority::restore`, so every event passes the shared reducer in
-sequence. Any failure is a typed refusal and nothing changes. The walk opens
+and once, the fixed live site bounds and every pose's position and order.
+Before building checkpoints it accepts at most 200,000 events, limited to
+clock advances and `phone-live-depth` observations of at most 4,096 distinct
+in-site chunks. Replacements of the same chunk use one slot. The core then
+rebuilds the journal with `Authority::restore`, so every event passes the
+shared reducer in sequence. Poses must be reachable by the restored clock.
+Fixes in the same tick retain admission order, with the last fix giving the
+camera position. A failed **Open live walk** leaves the current capture and
+its state hash unchanged. The walk opens
 read-only like a [phone capture](phone-replay.md): scrub, step, inspect and
 compute the state hash. It is in memory only. The Session panel names the
 frame and the observation sources in the journal (`phone-live-depth`
@@ -370,7 +375,8 @@ the Map app's own site anchor; the walk's GPS anchor is not used to place it.
 `node web/scripts/test-live-walk-export.mjs` (with the live server as
 above) maps a synthetic room in `live.html`, downloads the walk, opens it in
 the Map app on the same server and checks the same chunk count, the same
-state hash, the provenance and that a changed byte is refused.
+state hash, the provenance, the warning after an export failure and that
+changing one byte leaves the previously opened walk intact on refusal.
 
 ## Contract questions
 

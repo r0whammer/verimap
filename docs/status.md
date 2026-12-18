@@ -500,8 +500,9 @@ Phone-path tracking: #63. Simulated LiDAR
   file written in Rust from the committed journal (strict event encoding) plus
   the newest 4,096 admitted poses, with a location and room-layout warning and
   no video. **Open live walk** in the Map app rebuilds it through the shared
-  reducer as a read-only, in-memory capture with the pose trail, frame and
-  journal sources. Verified by Rust unit tests (round trip, every refusal,
+  reducer as a read-only, in-memory capture. Import accepts only clock and
+  live depth events within the scene limits and preserves same-tick poses
+  in admission order. Verified by Rust unit tests (round trip, every refusal,
   bounds) and `web/scripts/test-live-walk-export.mjs` in headless Chromium on
   WSL2: a synthetic room scan exported 2 chunks and the Map app showed 2
   chunks and the same state hash. Limits: the walk is drawn at the Map app's

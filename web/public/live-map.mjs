@@ -412,7 +412,6 @@ export function attachLiveMap(channel, { replay = false } = {}) {
   const heightInput = document.querySelector('#map-height');
   const walkSave = document.querySelector('#walk-save');
   const walkStatus = document.querySelector('#walk-status');
-  const walkWarning = walkStatus?.textContent.replace(/\s+/g, ' ').trim();
   panel.hidden = false;
   try {
     const saved = Number(globalThis.localStorage?.getItem(HEIGHT_KEY));
@@ -472,6 +471,7 @@ export function attachLiveMap(channel, { replay = false } = {}) {
     posted = acked = dropped = 0;
     inbox = lastAnswer = undefined;
     ingestLine.textContent = '';
+    if (walkStatus) walkStatus.textContent = '';
     path.length = 0;
     lastFix = lastOrientation = -Infinity;
     heading = anchor = georeference = spacing = undefined;
@@ -649,8 +649,7 @@ export function attachLiveMap(channel, { replay = false } = {}) {
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     walkStatus.textContent =
       `Walk saved: ${data.chunks} ${data.chunks === 1 ? 'chunk' : 'chunks'} · scene hash ${data.hash}` +
-      ` · ${(data.archive.length / 1048576).toFixed(2)} MiB. Open it under Session in the Map app. ` +
-      walkWarning;
+      ` · ${(data.archive.length / 1048576).toFixed(2)} MiB. Open it under Session in the Map app.`;
   }
   if (walkSave) {
     walkSave.disabled = false;

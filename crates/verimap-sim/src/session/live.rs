@@ -839,10 +839,15 @@ fn normalize_pose(
     }
 }
 
+/// Fixed extent for both newly anchored sessions and imported walks.
+fn live_bounds() -> Result<SceneBounds, DomainError> {
+    let h = LIVE_HALF_EXTENT_MM;
+    SceneBounds::new((-h, h), (-h, h), LIVE_Z_BOUNDS_MM)
+}
+
 /// The live site at `anchor`, its ENU frame, normalizer and authority.
 fn anchor_scene(dto: LiveAnchorDto, journal_limit: usize) -> Result<Anchored, DomainError> {
-    let h = LIVE_HALF_EXTENT_MM;
-    let bounds = SceneBounds::new((-h, h), (-h, h), LIVE_Z_BOUNDS_MM)?;
+    let bounds = live_bounds()?;
     let origin = Wgs84Position::new(
         dto.longitude_deg,
         dto.latitude_deg,
