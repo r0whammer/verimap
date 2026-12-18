@@ -36,8 +36,10 @@ const TYPES: Record<string, string> = {
 
 interface Override {
   readonly body: string;
+  /** Serve this change to a single update check, including browser-initiated checks. */
+  readonly once?: boolean;
   /** Send the full Content-Length but drop the connection after this many bytes. */
-  readonly cutAfter?: number;
+  readonly cut?: { after: number; when: Promise<void> };
 }
 
 /** Serves web/dist on an ephemeral loopback port, with per-path overrides. */
@@ -73,6 +75,7 @@ class BuildServer {
     }
     const type = TYPES[extname(path)] ?? 'application/octet-stream';
     const override = this.overrides.get(path);
+    if (override?.once) this.overrides.delete(path);
     const body = override
       ? Buffer.from(override.body)
       : await readFile(join(DIST, path)).catch(() => null);
@@ -85,12 +88,13 @@ class BuildServer {
       'content-length': body.length,
       'cache-control': 'no-cache',
     });
-    if (override?.cutAfter === undefined) {
+    const cut = override?.cut;
+    if (!cut) {
       res.end(body);
       return;
     }
-    res.write(body.subarray(0, override.cutAfter), () => {
-      res.destroy();
+    res.write(body.subarray(0, cut.after), () => {
+      void cut.when.then(() => res.destroy());
     });
   }
 }
@@ -249,22 +253,42 @@ test('an interrupted update does not activate and the cached bundle keeps workin
   await step(page, 1);
 
   const next = await nextBuild(EXTRA);
-  server.overrides.set('sw.js', { body: next.sw });
+  // A navigation can trigger a background update check in addition to
+  // update(). Don't let a second attempt reopen the failed cache (#93).
+  server.overrides.set('sw.js', { body: next.sw, once: true });
   server.overrides.set('assets/update-a.js', { body: EXTRA['assets/update-a.js'] });
+  let cut!: () => void;
+  const waitBeforeCut = new Promise<void>((resolve) => {
+    cut = resolve;
+  });
   server.overrides.set('assets/update-b.js', {
     body: EXTRA['assets/update-b.js'],
-    cutAfter: 100_000,
+    cut: { after: 100_000, when: waitBeforeCut },
   });
-  await checkForUpdate(page);
+  const checking = checkForUpdate(page);
+  try {
+    // Observe a real partial bundle before failing the other response.
+    // CacheStorage.match, unlike open(), cannot recreate a deleted cache.
+    await page.waitForFunction(
+      async (cacheName) =>
+        Boolean(await caches.match('assets/update-a.js', { cacheName })) &&
+        (await navigator.serviceWorker.getRegistration())?.installing?.state === 'installing',
+      `verimap-bundle-${next.bundle}`,
+      { timeout: 60_000 },
+    );
+    expect(await controllingBundle(page)).toBe(before?.slice('verimap-bundle-'.length));
+  } finally {
+    cut();
+  }
+  await checking;
   await expect(page.getByTestId('offline-status')).toContainText(
     'An update failed to download completely; this version stays in use.',
     { timeout: 60_000 },
   );
   expect(server.requests).toContain('/assets/update-b.js');
   await expect(page.getByTestId('update-ready')).toHaveCount(0);
-  // The failed worker deletes its partial cache before its install rejects,
-  // yet CI has seen the page still list it right after the worker turned
-  // redundant (#93; cause not pinned down). It must still disappear.
+  // Check cleanup across the worker/page boundary, including any delay
+  // before the page sees the deletion (#93).
   await expect.poll(() => bundleCaches(page), { timeout: 10_000 }).toEqual([before]);
   expect(
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.waiting),
