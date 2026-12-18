@@ -37,7 +37,9 @@ before pairing. Sensor-only recordings omit the depth grids.
    - **Validation:** bounded parsing happens before any state changes (`verimap-protocol::live_depth`).
    - **Context:** match each frame to the nearest retained GPS fix within
      2 seconds, preferring the earlier fix on ties. Local mode uses the
-     assumed origin. Both modes need an orientation within 250 ms. GPS
+     nearest pose in the capture's [tracking interval](live-ingest.md#relative-pose).
+     The same 2-second limit applies to relative poses. The assumed origin
+     has no age limit. Both modes need an orientation within 250 ms. GPS
      mode requires absolute orientation. Use the last in-order screen angle
      at or before frame time, defaulting to portrait if none was reported.
      A rotation during inference therefore leaves the earlier image unchanged.
@@ -63,9 +65,9 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
 | `out_of_range` | A field is out of range (the field is named) |
 | `no_hello` | No sensor hello yet |
 | `before_hello` | The frame is older than the hello |
-| `no_pose` | No usable pose |
+| `no_pose` | No usable pose in the capture interval, or the interval expired |
 | `no_orientation` | No orientation near the frame time |
-| `tracking_lost` | The relative pose producer reported tracking lost at the frame time |
+| `tracking_lost` | In local mode the relative pose producer reported tracking lost at the frame time |
 | `relative_orientation` | GPS mode needs an absolute orientation |
 | `few_ground_rays` | Too few rays hit the floor |
 | `fit_failed` | The scale fit failed its checks |
@@ -86,7 +88,7 @@ Refusals change nothing except the depth counters (`depth_frames`, `depth_accept
 ## Not verified / limitations
 
 - **Real phone video:** no physical Pixel 7 depth scan has been checked. Accuracy, flicker and the validity of the field-of-view guess are unmeasured.
-- **Position:** in local mode the phone is assumed to stay where it started. Walking smears the map until visual odometry supplies poses. In GPS mode, whole frames inherit several metres of GPS error.
+- **Position:** in local mode the phone is assumed to stay where it started until visual odometry supplies poses. Walking without a pose source smears the map. In GPS mode, whole frames inherit several metres of GPS error.
 - **Time and orientation:** frame-to-orientation pairing uses an assumed receive latency. Fast turns therefore rotate points by the latency error.
 - **Geometry assumptions:** the floor is assumed level and the camera height fixed. Stairs, slopes and cluttered floors fail the fit or bias the scale.
 - **Fusion:** each cell's point counts are summed across accepted frames and halved past 64 points, so a single noisy frame cannot flip a well-observed cell. This damps flicker but cannot fix a wrong pose or scale, and the fused state is held in the live session, not the journal (replaying committed events is unaffected).

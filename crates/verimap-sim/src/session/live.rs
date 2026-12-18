@@ -27,8 +27,8 @@ use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
     LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
     LivePoseRejectDto, LivePoseRelativeDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto,
-    LiveRelativeStatusDto, LiveSample, LiveStatusDto, LiveTrackingDto, OrientationSample,
-    RelativePoseSample, parse_live_message,
+    LiveRelativeStatusDto, LiveSample, LiveStatusDto, OrientationSample, RelativePoseSample,
+    parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -198,8 +198,28 @@ struct Relative {
     resets: u64,
     poses: u64,
     unplaced: u64,
-    /// `(t_us, tracking)` of accepted samples, oldest first, bounded.
-    history: VecDeque<(u64, LiveTrackingDto)>,
+    /// Tracking intervals, oldest first, bounded: each starts at hello or
+    /// at a sample that changed between lost and tracking.
+    history: VecDeque<Interval>,
+}
+
+/// A stretch of time in which the producer was continuously tracking
+/// (`tracking` or `limited`) or continuously lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Interval {
+    start_us: u64,
+    lost: bool,
+}
+
+/// Where a capture time falls in the relative tracking history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrackingSpan {
+    /// Tracking from `start_us` up to, excluding, `end_us` (open if `None`).
+    Tracking { start_us: u64, end_us: Option<u64> },
+    /// The producer reported tracking lost at that time.
+    Lost,
+    /// The time is older than every retained interval.
+    Expired,
 }
 
 impl Relative {
@@ -218,13 +238,36 @@ impl Relative {
         }
     }
 
-    /// The tracking state reported last at or before `t_us`, if any.
-    fn tracking_at(&self, t_us: u64) -> Option<LiveTrackingDto> {
-        self.history
-            .iter()
-            .rev()
-            .find(|(at, _)| *at <= t_us)
-            .map(|(_, tracking)| *tracking)
+    /// The tracking interval containing `t_us`.
+    pub(crate) fn span_at(&self, t_us: u64) -> TrackingSpan {
+        let Some(i) = self.history.iter().rposition(|i| i.start_us <= t_us) else {
+            return TrackingSpan::Expired;
+        };
+        match self.history.get(i) {
+            Some(Interval {
+                lost: false,
+                start_us,
+            }) => TrackingSpan::Tracking {
+                start_us: *start_us,
+                end_us: self.history.get(i + 1).map(|next| next.start_us),
+            },
+            _ => TrackingSpan::Lost,
+        }
+    }
+
+    /// Records the sample at `t_us`; only a change between lost and
+    /// tracking starts a new interval, so repeated reports keep its start.
+    fn record(&mut self, t_us: u64, lost: bool) {
+        if self.history.back().is_some_and(|i| i.lost == lost) {
+            return;
+        }
+        if self.history.len() == HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+        self.history.push_back(Interval {
+            start_us: t_us,
+            lost,
+        });
     }
 }
 
@@ -575,73 +618,75 @@ impl LiveSession {
             self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
             return Ok(());
         };
-        self.accept(batch);
         let tick = since_hello / TICK_US;
-        let state = match self.relative.take() {
-            None => Relative {
-                last: r.clone(),
-                segment: 1,
-                offset_m: None,
-                samples: 0,
-                lost: 0,
-                resets: 0,
-                poses: 0,
-                unplaced: 0,
-                history: VecDeque::new(),
-            },
-            Some(mut state) => {
-                if r.reset {
-                    state.segment = state.segment.saturating_add(1);
-                    state.resets += 1;
-                    state.offset_m = None;
+        // Stage the producer's next state; nothing changes until the pose,
+        // if any, has passed the normalizer.
+        let previous = self.relative.as_ref();
+        let reset = previous.is_some() && r.reset;
+        let segment = previous.map_or(1, |s| s.segment.saturating_add(u32::from(reset)));
+        let offset_m = previous.and_then(|s| s.offset_m).filter(|_| !reset);
+        let placed = match (r.pose, self.policy, self.anchored.as_mut()) {
+            (Some(pose), AnchorPolicy::Local { .. }, Some(anchored)) => {
+                // A segment starts at the last admitted position: no motion
+                // is assumed between that pose and the producer's new origin.
+                let [px, py, pz] = pose.position_m;
+                let offset = offset_m.unwrap_or_else(|| {
+                    let [lx, ly, lz] = self.poses.back().map_or([0.0; 3], |p| metres(&p.position));
+                    [lx - px, ly - py, lz - pz]
+                });
+                let [ox, oy, oz] = offset;
+                let position_m = [ox + px, oy + py, oz + pz];
+                let source = LIVE_RELATIVE_POSE_SOURCE;
+                match normalize_pose(anchored, source, r.seq, tick, position_m, pose.sigma_m) {
+                    Ok(normalized) => Some((pose, offset, normalized)),
+                    Err(field) => {
+                        self.reject(batch, index, LiveRejectCode::PoseRejected, field);
+                        self.pose_refused(r.seq, field, Some(r.source), batch);
+                        return Ok(());
+                    }
                 }
-                state.last = r.clone();
-                state
             }
+            _ => None,
         };
-        let state = self.relative.insert(state);
-        state.samples += 1;
-        if state.history.len() == HISTORY_LIMIT {
-            state.history.pop_front();
-        }
-        state.history.push_back((r.t_us, r.tracking));
         if let Some(anchored) = &mut self.anchored {
             Self::advance_clock(anchored, tick)?;
         }
-        let Some(pose) = r.pose else {
-            state.lost += 1;
-            return Ok(());
-        };
-        let (AnchorPolicy::Local { .. }, Some(anchored)) = (self.policy, self.anchored.as_mut())
-        else {
-            state.unplaced += 1;
-            return Ok(());
-        };
-        // A segment starts at the last admitted position: no motion is
-        // assumed between that pose and the producer's new origin.
-        let rebased = state.offset_m.is_none();
-        let offset = *state.offset_m.get_or_insert_with(|| {
-            let last = self.poses.back().map_or([0.0; 3], |p| metres(&p.position));
-            let ([lx, ly, lz], [px, py, pz]) = (last, pose.position_m);
-            [lx - px, ly - py, lz - pz]
+        self.accept(batch);
+        let state = self.relative.get_or_insert_with(|| Relative {
+            last: r.clone(),
+            segment: 1,
+            offset_m: None,
+            samples: 0,
+            lost: 0,
+            resets: 0,
+            poses: 0,
+            unplaced: 0,
+            history: VecDeque::from([Interval {
+                start_us: hello_us,
+                lost: false,
+            }]),
         });
-        let ([ox, oy, oz], [px, py, pz]) = (offset, pose.position_m);
-        let position_m = [ox + px, oy + py, oz + pz];
-        let normalized = normalize_pose(
-            anchored,
-            LIVE_RELATIVE_POSE_SOURCE,
-            r.seq,
-            tick,
-            position_m,
-            pose.sigma_m,
-        );
-        if normalized.is_ok() {
-            state.poses += 1;
-            // The assumed origin would move the trail back to the start.
-            self.origin_placed = true;
-        }
+        state.last = r.clone();
+        state.samples += 1;
+        state.resets += u64::from(reset);
+        state.segment = segment;
+        state.offset_m = offset_m;
+        state.record(r.t_us, r.pose.is_none());
+        let Some((pose, offset, normalized)) = placed else {
+            if r.pose.is_none() {
+                state.lost += 1;
+            } else {
+                state.unplaced += 1;
+            }
+            return Ok(());
+        };
+        let rebased = state.offset_m.is_none();
+        state.offset_m = Some(offset);
+        state.poses += 1;
+        // The assumed origin would move the trail back to the start.
+        self.origin_placed = true;
         let relative = LivePoseRelativeDto {
-            segment: state.segment,
+            segment,
             tracking: r.tracking,
             rebased,
             quat_xyzw: pose.quat_xyzw,
@@ -649,7 +694,7 @@ impl LiveSession {
         self.admit(
             (r.seq, r.t_us, tick),
             PoseKind::Relative(relative, r.source),
-            normalized,
+            Ok(normalized),
             batch,
         );
         Ok(())
@@ -1015,8 +1060,9 @@ fn orientation_dto(
     })
 }
 
-/// Passes a scene position through the live normalizer. The scene clock
-/// must already be at `tick`. Returns the admitted position and horizontal
+/// Passes a scene position through the live normalizer, received at the
+/// later of the scene clock and `tick`; the clock itself is unchanged.
+/// Returns the admitted position and horizontal
 /// 1σ, or the refused field.
 fn normalize_pose(
     anchored: &mut Anchored,
@@ -1032,7 +1078,7 @@ fn normalize_pose(
         sequence: seq,
         acquired_tick: tick,
         clock_domain: SCENE_CLOCK_DOMAIN.into(),
-        received_tick: anchored.authority.store().tick(),
+        received_tick: anchored.authority.store().tick().max(tick),
         frame_id: SCENE_FRAME_ID.into(),
         transform_version: 1,
         payload: ObservationPayload::Pose {
@@ -1090,6 +1136,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+    use verimap_protocol::live::LiveTrackingDto;
 
     const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const T0: u64 = 5_000_000;
@@ -2052,6 +2099,27 @@ mod tests {
     }
 
     #[test]
+    fn rejected_reset_does_not_rebase_or_advance_time() {
+        let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
+        let before = batch(&mut s, &[hello(), track(0, T0, [0.0; 3])]);
+        let reset = rel(
+            1,
+            T0 + 300_000,
+            "tracking",
+            true,
+            Some(([99.0, 0.0, 0.0], 0.0001)),
+        );
+        let refused = batch(&mut s, &[reset]);
+        assert_eq!(refused.pose_rejects[0].code, LiveRejectCode::PoseRejected);
+        let next = batch(&mut s, &[track(2, T0 + 400_000, [1.0, 0.0, 0.0])]);
+        assert_eq!(mm(&next.poses[0]), (1000, 0, 0));
+        assert_eq!(refused.events, 0);
+        assert_eq!(refused.status.tick, before.status.tick);
+        assert_eq!(refused.status.relative, before.status.relative);
+        balanced(&refused.status);
+    }
+
+    #[test]
     fn relative_poses_outside_the_site_are_refused_with_their_producer() {
         let mut s = LiveSession::new(AnchorPolicy::local()).unwrap();
         let b = batch(
@@ -2070,9 +2138,14 @@ mod tests {
         );
         assert_eq!(reject.relative_source.as_deref(), Some(VIO));
         assert_eq!(reject.field.as_deref(), Some("position"));
-        let status = b.status.relative.unwrap();
-        assert_eq!((status.samples.0, status.poses.0), (2, 1));
+        // The whole sample is refused: the producer state stays as it was.
+        assert_eq!(codes(&b), [(2, "pose_rejected")]);
+        assert_eq!(b.rejects[0].field.as_deref(), Some("position"));
+        let status = b.status.relative.clone().unwrap();
+        assert_eq!((status.samples.0, status.poses.0, status.seq.0), (1, 1, 0));
         assert_eq!(b.status.counts.pose_rejected, U64String(1));
+        assert_eq!(b.status.tick, U64String(1));
+        balanced(&b.status);
         // The refusal does not reset the segment's offset.
         let b = batch(&mut s, &[track(2, T0 + 300_000, [2.0, 0.0, 0.0])]);
         assert_eq!(mm(&b.poses[0]), (2000, 0, 0));
@@ -2116,10 +2189,43 @@ mod tests {
             let b = batch(&mut s, chunk);
             assert!(b.rejects.is_empty());
         }
+        // One uninterrupted interval since hello, however many samples.
+        let relative = s.relative.as_ref().unwrap();
+        assert_eq!(relative.history.len(), 1);
+        let open = TrackingSpan::Tracking {
+            start_us: T0,
+            end_us: None,
+        };
+        assert_eq!(relative.span_at(T0), open);
+        assert_eq!(s.poses().len(), POSE_LOG_LIMIT);
+        // Alternating loss and recovery keeps only the newest intervals.
+        let mut seq = HISTORY_LIMIT as u64 + 10;
+        let mut t = T0 + 1_000_000;
+        for _ in 0..HISTORY_LIMIT {
+            batch(
+                &mut s,
+                &[
+                    rel(seq, t, "lost", false, None),
+                    track(seq + 1, t + 10, [0.0; 3]),
+                ],
+            );
+            seq += 2;
+            t += 20;
+        }
         let relative = s.relative.as_ref().unwrap();
         assert_eq!(relative.history.len(), HISTORY_LIMIT);
-        assert_eq!(relative.tracking_at(T0), None);
-        assert_eq!(s.poses().len(), POSE_LOG_LIMIT);
+        assert_eq!(relative.span_at(T0), TrackingSpan::Expired);
+        assert_eq!(relative.span_at(t - 15), TrackingSpan::Lost);
+        let newest = TrackingSpan::Tracking {
+            start_us: t - 10,
+            end_us: None,
+        };
+        assert_eq!(relative.span_at(t), newest);
+        let closed = TrackingSpan::Tracking {
+            start_us: t - 30,
+            end_us: Some(t - 20),
+        };
+        assert_eq!(relative.span_at(t - 25), closed);
     }
 
     #[test]

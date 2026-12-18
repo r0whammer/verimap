@@ -153,9 +153,19 @@ kept as history, because a reset makes their frame ambiguous.
 
 **Tracking state.** `tracking` and `limited` carry a pose; `lost` carries
 none and is a distinct state in the status (`status.relative.tracking`).
-While lost the trail does not move and nothing is extrapolated; a depth
-frame whose capture time falls after a `lost` sample and before the next
-pose is refused (`tracking_lost`). `reset: true` means the producer
+In local mode the trail holds still during loss. The session divides
+time into tracking intervals: the first starts at hello, and each later
+one starts at an accepted sample that changes between `lost` and a pose.
+Repeated loss reports therefore keep the start of the loss. A depth frame
+captured from the first `lost` sample up to but excluding the next
+admitted pose is refused (`tracking_lost`). Otherwise its pose is the
+nearest one, within 2 seconds, from the interval containing the capture
+time, even if inference finishes after recovery. The session keeps the
+newest 512 intervals. A frame older than all of them is refused
+(`no_pose`), never placed with an assumed position. Outdoor depth uses
+GPS independently of relative tracking.
+
+`reset: true` means the producer
 re-initialised its origin at this sample: it starts the next segment. The
 first pose of a segment (the first pose ever, or a reset) is placed at the
 last admitted scene position (the assumed origin if nothing else), and
@@ -169,7 +179,10 @@ says it relocalised in the same frame).
 the shared `Normalizer` as an `ObservationPayload::Pose` from its own source
 `phone-live-relative-pose` (sequence = the producer's `seq`), so the site
 bounds and σ limit apply as for every pose; a refusal appears in
-`pose_rejects` with `relative_source`. Poses report `source:
+`pose_rejects` with `relative_source` and in `rejects` as `pose_rejected`.
+The sample counts as rejected, not accepted. The pose is checked before
+anything changes, so a refused reset or recovery leaves the producer
+sequence, tracking state, intervals, segment, offset and clock unchanged. Poses report `source:
 relative_pose` and a `relative` object (segment, tracking, `rebased`, the
 quaternion) and pair with the phone's orientation like other poses. Once a
 relative pose is admitted the assumed origin pose is never placed. Every
@@ -407,13 +420,17 @@ Indoors, the status line reads `Position assumed at start` until a relative
 pose producer reports; then `Visual tracking (source) · N poses · d m from
 start` (`Tracking limited` for limited samples), or `Tracking lost (source)
 · position held, not moving`, with the segment once a reset has happened.
-The source is rendered as text.
+Before any position is available, an initial loss displays
+`Tracking lost (source) · waiting for first position` without drawing a
+point. The source is rendered as text.
 
 ## Depth frames
 
 The live map worker offers desktop depth frames to the
-[depth slot](#depth-slot) (`LiveIngest.offerDepth`). The viewer posts each
-frame at once unless two are still on their way to a stalled worker
+[depth slot](#depth-slot) (`LiveIngest.offerDepth`). Before posting a frame
+the viewer flushes pending sensor messages, including desktop relative
+poses, to the same worker. It posts each frame at once unless two are
+still on their way to a stalled worker
 (`DEPTH_TRANSIT_LIMIT`); it then holds only the newest frame and counts the
 ones it replaces as `depth frames superseded (map worker stalled)`. The ingest
 line also shows the core's `depth frames superseded` count and `depth frame

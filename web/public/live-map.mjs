@@ -575,7 +575,12 @@ export function attachLiveMap(channel, { replay = false } = {}) {
     return 'Camera ' + (Math.round(angle) % 360) + '°' + (relative ? ' (relative)' : '');
   }
   function refresh() {
-    if (!site) return;
+    if (!site) {
+      // Tracking can be lost before the first position draws the site.
+      if (mode === 'local' && tracking?.tracking === 'lost')
+        status.textContent = 'Tracking lost (' + tracking.source + ') · waiting for first position';
+      return;
+    }
     const now = performance.now();
     const angle = now - lastOrientation > 2000 ? null : heading;
     if (mode === 'local') {
@@ -720,6 +725,9 @@ export function attachLiveMap(channel, { replay = false } = {}) {
   function postDepth() {
     if (!worker || depthHeld === undefined || depthPosted - depthAcked >= DEPTH_TRANSIT_LIMIT)
       return;
+    // Sensor messages received before the frame, including relative poses
+    // waiting for the periodic flush, reach the worker first.
+    flush();
     depthPosted += 1;
     worker.postMessage({ type: 'depth', frame: depthHeld });
     depthHeld = undefined;
