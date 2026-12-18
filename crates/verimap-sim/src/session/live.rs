@@ -39,9 +39,11 @@ pub use depth::{
     MAX_RELATIVE_RMS, MIN_GROUND_RAYS,
 };
 mod inbox;
+mod walk;
 
 pub use inbox::INBOX_CAPACITY;
 use inbox::Inbox;
+pub use walk::{WALK_MAX_BYTES, WALK_TRAIL_LIMIT, Walk, WalkError, import_walk};
 
 /// Most messages one batch may carry; a larger batch is refused whole.
 pub const MAX_BATCH: usize = 256;
@@ -202,6 +204,9 @@ pub struct LiveSession {
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
     poses: VecDeque<LivePoseDto>,
+    /// Admitted pose positions for a walk export, and how many fell off.
+    trail: VecDeque<(u64, PointMmDto)>,
+    trail_dropped: u64,
     /// Depth evidence per 1 m cell, fused across frames.
     depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
@@ -281,6 +286,8 @@ impl LiveSession {
             motion: VecDeque::new(),
             screen: VecDeque::new(),
             poses: VecDeque::new(),
+            trail: VecDeque::new(),
+            trail_dropped: 0,
             depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
@@ -694,6 +701,7 @@ impl LiveSession {
             orientation,
         };
         self.counts.poses += 1;
+        self.record_trail(tick, position);
         if self.poses.len() == POSE_LOG_LIMIT {
             self.poses.pop_front();
         }

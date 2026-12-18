@@ -10,9 +10,9 @@ use verimap_protocol::replica::ViewChange;
 
 use crate::gateway::{Connected, GatewayInput};
 use verimap_protocol::scene::{
-    AnnotationDto, CaptureDto, ChunkDto, EntityDetailDto, EntityDto, FixDto, IngestStatsDto,
-    ProblemDto, SceneUpdateDto, SessionDto, SourceHealthDto, TimelineDto, UnresolvedDto,
-    ViewModeDto, chunk_key,
+    AnnotationDto, CAPTURE_TRAIL_POINTS, CaptureDto, ChunkDto, EntityDetailDto, EntityDto, FixDto,
+    IngestStatsDto, ProblemDto, SceneUpdateDto, SessionDto, SourceHealthDto, TimelineDto,
+    UnresolvedDto, ViewModeDto, WalkCaptureDto, chunk_key,
 };
 use verimap_protocol::site::SiteDto;
 use verimap_protocol::{PROTOCOL_VERSION, ProtocolVersion, U64String};
@@ -37,8 +37,7 @@ struct Review {
     store: SceneStore,
 }
 
-/// A recorded phone capture replayed into its own authority. It is never
-/// written to the demo's durable journal, and closing it discards it.
+/// A phone capture or live walk in its own authority, never journaled; closing discards it.
 #[derive(Debug)]
 struct Capture {
     positions: std::collections::BTreeMap<u64, ScenePoint>,
@@ -46,6 +45,7 @@ struct Capture {
     stats: IngestStats,
     /// Always a journal prefix: a capture has no editable live view.
     view: Review,
+    walk: Option<WalkCaptureDto>, // Set for a live walk file.
 }
 
 /// Core state for one worker: negotiated protocol, live local session,
@@ -530,10 +530,14 @@ fn handle_capture(capture: &mut Capture, request: UiRequest) -> Result<CoreEvent
     }
 }
 
-/// Validates and replays a phone-v1 sidecar in Rust; the UI only moves
-/// the text. Any failure leaves the demo session and open capture as they were.
+/// Validates and replays a phone-v1 sidecar, or rebuilds a live walk file,
+/// in Rust; the UI only moves the text. Any failure leaves the demo session
+/// and open capture as they were.
 fn open_capture(json: &str) -> Result<Capture, RequestError> {
     use verimap_sim::phone::{self, ReplayError};
+    if json.starts_with("VeriMap-walk/") {
+        return open_walk(json);
+    }
     let mut positions = std::collections::BTreeMap::new();
     let (authority, stats) = phone::replay_with_positions(json.as_bytes(), |tick, point| {
         positions.insert(tick, point);
@@ -567,6 +571,39 @@ fn open_capture(json: &str) -> Result<Capture, RequestError> {
         authority,
         stats,
         view,
+        walk: None,
+    })
+}
+
+/// Rebuilds a live walk (docs/live-ingest.md#walk-export) as a read-only
+/// capture: its committed journal, its phone positions as the camera trail,
+/// and the observation sources the journal names.
+fn open_walk(file: &str) -> Result<Capture, RequestError> {
+    use verimap_sim::live::{WALK_MAX_BYTES, WalkError, import_walk};
+    let walk = import_walk(file).map_err(|e| match e {
+        WalkError::Limit => RequestError::new(
+            ErrorCode::RequestTooLarge,
+            format!("{e} ({} MiB)", WALK_MAX_BYTES / (1024 * 1024)),
+        ),
+        e => RequestError::new(ErrorCode::Rejected, e.to_string()),
+    })?;
+    let dto = WalkCaptureDto {
+        origin: walk.origin,
+        trail_dropped: walk.trail_dropped.into(),
+        sources: walk.sources(),
+    };
+    let stats = IngestStats {
+        poses: u64::try_from(walk.trail.len()).unwrap_or(u64::MAX),
+        ..IngestStats::default()
+    };
+    Ok(Capture {
+        positions: walk.trail.into_iter().collect(),
+        view: Review {
+            store: walk.authority.store().clone(),
+        },
+        authority: walk.authority,
+        stats,
+        walk: Some(dto),
     })
 }
 
@@ -757,6 +794,8 @@ fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto 
                 .map(|(_, point)| point.into()),
             frames: capture.stats.poses.into(),
             known_cells: n(known_cells(view)),
+            trail: trail(&capture.positions, view.tick()),
+            walk: capture.walk.clone(),
         }),
         mode: if reviewing {
             ViewModeDto::Review
@@ -773,6 +812,21 @@ fn timeline(source: &Source, view: &SceneStore, reviewing: bool) -> TimelineDto 
         archive_objects: n(source.archive_objects),
         archive_object_limit: n(verimap_sim::ARCHIVE_OBJECT_LIMIT),
     }
+}
+
+/// The newest [`CAPTURE_TRAIL_POINTS`] positions at or before `tick`, oldest first.
+fn trail(
+    positions: &std::collections::BTreeMap<u64, ScenePoint>,
+    tick: u64,
+) -> Vec<verimap_protocol::scene::PointMmDto> {
+    let mut points: Vec<_> = positions
+        .range(..=tick)
+        .rev()
+        .take(CAPTURE_TRAIL_POINTS)
+        .map(|(_, p)| p.into())
+        .collect();
+    points.reverse();
+    points
 }
 
 /// Distinct observed square metres, observed-empty cells included.
@@ -1651,11 +1705,79 @@ mod tests {
     }
 
     fn capture(cells: u64, east: i64) -> Option<CaptureDto> {
+        let at = |east| (&ScenePoint::new(east, 1500, 4000).unwrap()).into();
         Some(CaptureDto {
-            camera: Some((&ScenePoint::new(east, 1500, 4000).unwrap()).into()),
+            camera: Some(at(east)),
             frames: 3.into(),
             known_cells: cells.into(),
+            // The fixture's camera moves east, so the trail is every
+            // exposure up to the current one.
+            trail: [-500, 500, 1500]
+                .into_iter()
+                .filter(|e| *e <= east)
+                .map(at)
+                .collect(),
+            walk: None,
         })
+    }
+
+    #[test]
+    fn a_live_walk_opens_read_only_with_its_trail_and_hash() {
+        use verimap_sim::live::{AnchorPolicy, LiveSession};
+        let mut live = LiveSession::new(AnchorPolicy::default()).unwrap();
+        let t0 = 5_000_000u64;
+        let mut messages = vec![
+            serde_json::json!({"v":1,"kind":"hello","source":"a1b2c3d4e5f60718293a4b5c6d7e8f90",
+                "clock":"phone-perf","wall_unix_ms":"1765800000000","t_us":t0.to_string(),"ua":"t"})
+            .to_string(),
+        ];
+        for i in 0..3u32 {
+            messages.push(
+                serde_json::json!({"v":1,"kind":"gps","seq":i.to_string(),
+                    "t_us":(t0 + 100_000 + u64::from(i) * 500_000).to_string(),
+                    "fix_unix_ms":"1765800000500","lat_deg":38.75 + f64::from(i) * 1e-5,
+                    "lon_deg":-98.35,"alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":3.0,
+                    "heading_deg":null,"speed_mps":null})
+                .to_string(),
+            );
+        }
+        live.push_batch(&messages);
+        let walk = live.export_walk().unwrap();
+        let expected = live.status().state_hash.unwrap();
+
+        let mut s = ready();
+        let opened = update(open(&mut s, &walk));
+        let capture = opened.timeline.capture.unwrap();
+        assert_eq!(capture.frames.0, 3);
+        assert_eq!(capture.trail.len(), 3);
+        assert_eq!(capture.camera, capture.trail.last().copied());
+        let walked = capture.walk.unwrap();
+        assert_eq!(
+            walked.origin,
+            verimap_protocol::live::LiveAnchorOriginDto::FirstFix
+        );
+        assert_eq!(walked.trail_dropped.0, 0);
+        assert!(walked.sources.is_empty(), "GPS poses are not scene events");
+        assert_eq!(state_hash(&mut s), expected);
+        let first = update(send(&mut s, r#"{"type":"review","tick":"1"}"#));
+        assert_eq!(first.timeline.capture.unwrap().trail.len(), 1);
+        let advance = r#"{"type":"advance","ticks":1}"#;
+        assert_eq!(error_code(send(&mut s, advance)), ErrorCode::WrongMode);
+
+        let mut fresh = ready();
+        let tampered = walk.replacen("sha256=", "sha256=0", 1);
+        assert_eq!(error_code(open(&mut fresh, &tampered)), ErrorCode::Rejected);
+        let oversized = format!("VeriMap-walk/{}", " ".repeat(32 * 1024 * 1024));
+        assert_eq!(
+            error_code(open(&mut fresh, &oversized)),
+            ErrorCode::RequestTooLarge
+        );
+        assert!(
+            update(send(&mut fresh, r#"{"type":"go_live"}"#))
+                .timeline
+                .capture
+                .is_none()
+        );
     }
 
     #[test]

@@ -11,7 +11,13 @@ import type { Pick, ViewMode } from '../map/CesiumMap.ts';
 import { exportCapacity } from '../session/transfer.ts';
 import type { Session } from '../session/useSession.ts';
 import type { CoreStatus } from '../worker/bridge.ts';
-import { CLASS_LABEL, GATEWAY_STATE_LABEL, gatewayDetail, pendingLabel } from './labels.ts';
+import {
+  CLASS_LABEL,
+  GATEWAY_STATE_LABEL,
+  WALK_ORIGIN,
+  gatewayDetail,
+  pendingLabel,
+} from './labels.ts';
 import { ObjectList } from './ObjectList.tsx';
 
 const SITE_PAGES = [
@@ -416,6 +422,22 @@ export function DetailsPanel({
             <h2 id={heading('session')}>Session</h2>
             {connected ? (
               <p>Following the gateway. This browser&apos;s own session is kept unchanged.</p>
+            ) : scene.timeline.capture?.walk ? (
+              <dl data-testid="walk-provenance">
+                <dt>Live walk</dt>
+                <dd>
+                  {scene.timeline.capture.frames}{' '}
+                  {scene.timeline.capture.frames === '1' ? 'phone position' : 'phone positions'}
+                  {scene.timeline.capture.walk.trail_dropped !== '0' &&
+                    ` (${scene.timeline.capture.walk.trail_dropped} earlier ones not kept)`}
+                </dd>
+                <dt>Frame</dt>
+                <dd>{WALK_ORIGIN[scene.timeline.capture.walk.origin]}</dd>
+                <dt>Sources</dt>
+                <dd className="mono">
+                  {scene.timeline.capture.walk.sources.join(', ') || 'None (poses only)'}
+                </dd>
+              </dl>
             ) : scene.timeline.capture ? (
               <p>Recorded phone capture ({scene.timeline.capture.frames} frames)</p>
             ) : (
@@ -437,6 +459,26 @@ export function DetailsPanel({
                 </label>
                 <p className="muted">
                   Local phone-v1 JSON up to 4 MiB. Opens read-only without replacing the demo.
+                </p>
+                <label className="field">
+                  Open live walk
+                  <input
+                    type="file"
+                    accept=".txt,text/plain"
+                    data-testid="open-walk"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file)
+                        void session.openCapture(file, true).then((ok) => {
+                          if (ok) onClearSelection();
+                        });
+                    }}
+                  />
+                </label>
+                <p className="muted">
+                  A walk downloaded from the live viewer, up to 32 MiB. Opens read-only; it is not
+                  saved in this browser.
                 </p>
                 <label>
                   Depth preview{' '}

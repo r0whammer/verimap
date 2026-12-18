@@ -132,6 +132,13 @@ export type ErrorCode =
  */
 export type SourceHealthDto = 'healthy' | 'degraded' | 'missing';
 /**
+ * How the live session's anchor was chosen.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "LiveAnchorOriginDto".
+ */
+export type LiveAnchorOriginDto = 'configured' | 'first_fix' | 'local_nominal';
+/**
  * Whether the view shows the live session or a replayed past state.
  *
  * This interface was referenced by `WorkerBridge`'s JSON-Schema
@@ -719,6 +726,30 @@ export interface CaptureDto {
   camera?: PointMmDto | null;
   frames: U64String;
   known_cells: U64String;
+  /**
+   * Recorded camera or phone positions at or before this tick, oldest
+   * first: the newest 512 (`CAPTURE_TRAIL_POINTS`) of them.
+   */
+  trail?: PointMmDto[];
+  /**
+   * Set when the capture is a live walk exported from the live viewer.
+   */
+  walk?: WalkCaptureDto | null;
+}
+/**
+ * Where an opened live walk came from (docs/live-ingest.md#walk-export).
+ * Its scene frame is drawn at the demo site's anchor, like a phone capture.
+ *
+ * This interface was referenced by `WorkerBridge`'s JSON-Schema
+ * via the `definition` "WalkCaptureDto".
+ */
+export interface WalkCaptureDto {
+  origin: LiveAnchorOriginDto;
+  /**
+   * Distinct observation sources in the journal, sorted. Untrusted text.
+   */
+  sources: string[];
+  trail_dropped: U64String;
 }
 /**
  * Versions and parameters of the running session.
@@ -1027,4 +1058,4 @@ export interface PlacedPointDto {
 }
 
 /** Protocol version of the Rust core these types were generated from. */
-export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 10 };
+export const PROTOCOL_VERSION: ProtocolVersion = { major: 0, minor: 11 };

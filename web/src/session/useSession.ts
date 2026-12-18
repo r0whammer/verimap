@@ -81,9 +81,10 @@ export interface Session {
   readonly transferring: boolean;
   readonly exportSession: () => Promise<void>;
   readonly importSession: (file: File, observations: boolean) => Promise<boolean>;
-  /** Shows a recorded phone-v1 capture instead of the demo; the demo session
-   * and its saved journal are kept. Resolves with whether the core accepted it. */
-  readonly openCapture: (file: File) => Promise<boolean>;
+  /** Shows a recorded phone-v1 capture, or with `walk` a live walk file
+   * (up to 32 MiB), instead of the demo; the demo session and its saved
+   * journal are kept. Resolves with whether the core accepted it. */
+  readonly openCapture: (file: File, walk?: boolean) => Promise<boolean>;
   /** Discards the capture and shows the demo session as it was left. */
   readonly closeCapture: () => Promise<void>;
   readonly computeStateHash: () => void;
@@ -439,13 +440,14 @@ export function useSession(): Session {
         setTransferring(false);
       }
     },
-    openCapture: async (file) => {
+    openCapture: async (file, walk = false) => {
       if (transfer.current) return false;
       transfer.current = true;
       setTransferring(true);
       try {
         await settleTimeline();
-        const read = await readCaptureFile(file);
+        // A walk is a session-sized file; Rust recognizes it by its manifest.
+        const read = await (walk ? readSessionFile(file) : readCaptureFile(file));
         if (!read.ok) {
           setNotice(read.message);
           return false;

@@ -230,8 +230,14 @@
         margin-top: 0.35rem;
         font-size: 0.85rem;
       }
+      #walk-status {
+        display: block;
+        margin-top: 0.35rem;
+        font-size: 0.85rem;
+      }
       #map-status,
-      #map-ingest {
+      #map-ingest,
+      #walk-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
       }
@@ -437,6 +443,13 @@
         <output id="map-ingest" aria-live="polite"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+      <p id="walk-export">
+        <button id="walk-save" type="button">Download walk for the Map app</button>
+        <output id="walk-status" aria-live="polite"
+          >The file holds this walk's positions, its anchor (a real location in GPS mode) and the
+          mapped room layout. No video or depth images.</output
+        >
+      </p>
     </aside>
     <aside id="sensors" hidden></aside>
     <aside id="record-panel" aria-labelledby="record-title">

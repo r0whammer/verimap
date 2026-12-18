@@ -106,7 +106,7 @@ export function MapView({
       m.fitSite();
       shownSite.current = site;
     }
-    m.setCaptureCamera(scene?.timeline.capture?.camera);
+    m.setCaptureCamera(scene?.timeline.capture?.camera, scene?.timeline.capture?.trail);
     if (scene) {
       if (import.meta.env.MODE === 'bench') {
         const detail = { ...scene };
