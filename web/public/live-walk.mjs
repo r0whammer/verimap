@@ -3,7 +3,14 @@
 // earlier page is offered read-only. Until the person keeps or discards it,
 // a new live map is held in memory, unsaved, so nothing replaces the saved
 // walk without an explicit choice.
-import { clearWalk, openWalk, readBatches, readHead, storageReason } from './live-walk-store.mjs';
+import {
+  clearWalk,
+  openWalk,
+  readBatches,
+  readRawHead,
+  storageReason,
+  validHead,
+} from './live-walk-store.mjs';
 
 const SAVE_KEY = 'verimap.live.saveWalk';
 
@@ -83,34 +90,41 @@ export function attachWalkPanel({ onView }) {
   const ready = (async () => {
     await load();
     loaded = true;
-    // A map that started before the slot was read was held; save it now
-    // unless an earlier walk needs a decision.
-    if (held && !pending && !unavailable && !stored?.damaged && toggle.checked) {
-      held.save('save', stored);
-      held = undefined;
-    } else if (held && !pending) {
-      held.save('off', null, unavailable ?? 'Saving is unavailable.');
-      held = undefined;
-    }
+    release();
   })();
   async function load() {
+    let raw;
     try {
       db = await openWalk();
-      stored = await readHead(db);
-      pending = !!stored;
+      raw = await readRawHead(db);
     } catch (error) {
       unavailable = storageReason(error);
-      if (db) {
-        // A damaged slot can still be discarded.
-        stored = { damaged: true, walk: null, batches: 0, bytes: 0 };
-        unavailable = undefined;
-        render('The saved walk is damaged or from an unsupported version: ' + error.message);
-        view.hidden = keep.hidden = download.hidden = true;
-        discard.hidden = false;
-        return;
-      }
+      render();
+      return;
     }
+    if (raw !== undefined && !validHead(raw)) {
+      // A damaged slot can still be discarded, if it is still this value.
+      stored = { damaged: true, raw };
+      render('The saved walk is damaged or from an unsupported version.');
+      view.hidden = keep.hidden = download.hidden = true;
+      discard.hidden = false;
+      return;
+    }
+    stored = raw ?? null;
+    pending = !!stored;
     render();
+  }
+  // A map held only because the slot had not been read, or for a decision
+  // that has been made, gets that decision. Called whenever either changes,
+  // so the order of the slot read and the map's first hold report does not
+  // matter; the worker ignores a repeated decision.
+  function release() {
+    if (!held || !loaded || pending) return;
+    const map = held;
+    held = undefined;
+    const choice = options();
+    if (choice.state === 'save') map.save('save', choice.before);
+    else map.save('off', null, choice.reason);
   }
 
   view.onclick = async () => {
@@ -120,8 +134,7 @@ export function attachWalkPanel({ onView }) {
   keep.onclick = () => {
     pending = false;
     kept = true;
-    held?.save('off', null, 'You kept the earlier saved walk.');
-    held = undefined;
+    release();
     render('Kept. New maps on this page are not saved; discard the walk to save them.');
   };
   discard.onclick = async () => {
@@ -140,7 +153,8 @@ export function attachWalkPanel({ onView }) {
     discard.textContent = 'Discard saved walk';
     await ready;
     try {
-      await clearWalk(db, stored?.damaged ? undefined : stored);
+      if (!db) throw Error(unavailable ?? 'Browser storage is unavailable.');
+      await clearWalk(db, stored);
     } catch (error) {
       render('Not discarded: ' + storageReason(error));
       return;
@@ -148,8 +162,7 @@ export function attachWalkPanel({ onView }) {
     stored = null;
     pending = kept = false;
     // A map held for this decision is saved from its start now.
-    held?.save('save', null);
-    held = undefined;
+    release();
     render('Discarded.');
   };
   download.onclick = async () => {
@@ -158,7 +171,7 @@ export function attachWalkPanel({ onView }) {
       const head = stored;
       const lines = [];
       for (let key = 1; key <= head.batches; key += 32) {
-        for (const batch of await readBatches(db, key, 32))
+        for (const batch of await readBatches(db, key, Math.min(32, head.batches - key + 1)))
           for (const step of batch.steps) lines.push(JSON.stringify(step) + '\n');
       }
       // The map-input recording format (web/scripts/replay-map-inputs.mjs).
@@ -189,23 +202,33 @@ export function attachWalkPanel({ onView }) {
   };
 
   let active; // The current live map's save controls.
+  /** Save options for a new live map; held until the slot has been read. */
+  function options() {
+    if (!toggle.checked) return { state: 'off', reason: 'Saving is off.' };
+    if (!loaded) return { state: 'hold' };
+    if (unavailable) return { state: 'off', reason: unavailable };
+    if (stored?.damaged) return { state: 'off', reason: 'Discard the damaged saved walk first.' };
+    if (kept) return { state: 'off', reason: 'You kept the earlier saved walk.' };
+    if (pending) return { state: 'hold' };
+    return { state: 'save', before: stored };
+  }
   return {
     ready,
-    /** Save options for a new live map; held until the slot has been read. */
-    options() {
-      if (!toggle.checked) return { state: 'off', reason: 'Saving is off.' };
-      if (!loaded) return { state: 'hold' };
-      if (unavailable) return { state: 'off', reason: unavailable };
-      if (stored?.damaged) return { state: 'off', reason: 'Discard the damaged saved walk first.' };
-      if (kept) return { state: 'off', reason: 'You kept the earlier saved walk.' };
-      if (pending) return { state: 'hold' };
-      return { state: 'save', before: stored };
-    },
+    options,
     /** A save report from the current live map. */
     update(report, map) {
       active = ['save', 'saving', 'saved', 'hold'].includes(report.state) ? map : undefined;
       held = report.state === 'hold' ? map : undefined;
+      if (report.conflict) {
+        // Another tab changed the slot: what this page saved may be gone,
+        // and what is there now is unknown until a reload.
+        stored = null;
+        pending = false;
+        render('Not saving: the saved walk changed in another tab. Reload to see what is saved.');
+        return;
+      }
       if (report.head) stored = report.head;
+      release();
       if (!pending) render();
     },
   };

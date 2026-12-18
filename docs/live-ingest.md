@@ -332,21 +332,31 @@ a time; steps drained during a write go into the next one. Every write
 checks, in the same `readwrite` transaction (`durability: 'strict'`), that
 the stored head is the one it last wrote, so another tab cannot interleave.
 The map panel's save line reports only completed transactions:
-`Saved in this browser: N events · up to date`, or `Saving…` with what is
-saved so far. Steps drained after the last completed write, for example in
-the moment before a reload, are not saved; the line never says otherwise.
+`Saved in this browser: N events · up to date` only while every drained step
+is written, and `Saving…` with what is saved so far from the moment a drain
+needs a write (the report is posted before that drain's answer is drawn).
+Steps drained after the last completed write, for example in the moment
+before a reload, are not saved; the line never says otherwise.
 
 Failures are visible and stop saving: an IndexedDB error or a full quota
 shows `NOT SAVED: <reason> Saved: …. Later changes are lost on reload.`,
-and the map keeps running as an explicitly unsaved session. The 32 MiB
-budget (the recording limit) does the same. If storage cannot be opened,
-new maps run labelled `Not saved`.
+since the previous commit is still in the slot, and the map keeps running as
+an explicitly unsaved session. The 32 MiB budget (the recording limit) does
+the same. A write refused because another tab changed the slot is different:
+what this walk wrote may be gone, so the line says `NOT SAVED: The saved walk
+changed in another tab. … Nothing from this map is saved in this browser`,
+and the saved-walk panel stops describing a saved walk until a reload. If
+storage cannot be opened, new maps run labelled `Not saved`.
 
 After a reload a stored walk is offered, never opened or replaced
 automatically. **View saved walk** stops pairing and re-executes every step in a
-fresh worker and `LiveIngest` (no input accepted). Each drain must give the
-saved scene hash and each batch the saved events, byte for byte, or the view
-stops with `Saved walk not restored`. A walk saved by a different core build
+fresh worker and `LiveIngest` (no input accepted). The store must hold
+exactly the batches the head declares (the head's counts are bounded by the
+32 MiB budget), and only those are read. Each batch's shape and string sizes
+are checked before it is serialized or offered. Each drain must give the
+saved scene hash and each batch the saved events, byte for byte, and the
+re-executed drain, event, depth-frame and byte counts and final hash must
+equal the head's, or the view stops with `Saved walk not restored`. A walk saved by a different core build
 is refused, because its depth fusion may differ. The restored map is labelled
 `Saved walk · read-only` with its scene hash. It cannot be continued: a new
 pairing is a new phone source and `phone-perf` clock, which this session
@@ -354,7 +364,11 @@ contract cannot join to the old one (see [contract questions](#contract-question
 Until the person chooses **Keep saved walk** or **Discard saved walk** (asked
 to confirm), a new live map is held in memory, labelled `Not saved yet`.
 Discarding saves the held map from its start; keeping leaves the new map
-unsaved. Changing the map frame or pairing again on the page that saved a
+unsaved. A map that starts before the slot has been read is held too, and
+gets its decision whichever of the slot read and its first report comes
+first. A discard checks, in its transaction, that the slot still holds
+exactly the head this page read (for a damaged or unsupported head, the
+same stored value), so a stale tab cannot discard a newer walk. Changing the map frame or pairing again on the page that saved a
 walk starts a new walk that replaces it. **Download saved inputs** writes the
 steps as a `verimap-map-inputs` v1 file for `replay-map-inputs.mjs`.
 
@@ -368,9 +382,13 @@ until the earlier walk is discarded; with the origin's quota set to one byte
 (CDP `Storage.overrideQuotaForOrigin`, before the page first opens
 IndexedDB, since Chromium does not apply it to storage already in use) the
 first write fails visibly and nothing is offered after a reload; and when
-another tab discards the walk mid-walk, the next write is refused, the save
-line keeps the last durable state and nothing later is claimed. It also
-replays the downloaded saved inputs with `replay-map-inputs.mjs`. Not tested
+another tab discards the walk mid-walk, the next write is refused and both
+panels stop claiming anything is saved. It also holds a write behind another
+IndexedDB transaction to check the line says `Saving…` while new cells are
+drawn, refuses heads with a false batch or depth-frame count, refuses a
+stale tab's discard of a damaged head after another tab saved a new walk,
+starts a map before the slot read completes, and replays the downloaded
+saved inputs with `replay-map-inputs.mjs`. Not tested
 with a phone-paired real walk or in browsers other than Chromium.
 
 ## Depth frames

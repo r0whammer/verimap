@@ -426,6 +426,12 @@ export function saveSummary(report) {
       );
     case 'full':
     case 'failed':
+      if (report.conflict)
+        return (
+          'NOT SAVED: ' +
+          report.reason +
+          ' Nothing from this map is saved in this browser; it is lost on reload.'
+        );
       return (
         'NOT SAVED: ' + report.reason + ' Saved: ' + saved + '. Later changes are lost on reload.'
       );
@@ -700,6 +706,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
         saveLine.textContent = saveSummary(data);
         saveLine.dataset.state = data.state;
         if (data.head) saveLine.dataset.hash = data.head.hash ?? '';
+        else delete saveLine.dataset.hash;
       }
       onSave?.(data, disconnect);
       return;

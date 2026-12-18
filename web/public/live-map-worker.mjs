@@ -5,6 +5,7 @@ import {
   FORMAT,
   VERSION,
   batchBytes,
+  countRecords,
   openWalk,
   readBatches,
   readHead,
@@ -69,8 +70,17 @@ function createSaver(mode, { state, before }) {
   let depthFrames = 0;
   let writing = false;
   let reason;
+  let conflict = false;
   const report = (extra = {}) =>
-    globalThis.postMessage({ type: 'save', state, head, reason, held: steps.length, ...extra });
+    globalThis.postMessage({
+      type: 'save',
+      state,
+      head,
+      reason,
+      held: steps.length,
+      ...(conflict && { conflict }),
+      ...extra,
+    });
   function stop(next, why) {
     state = next;
     reason = why;
@@ -118,6 +128,13 @@ function createSaver(mode, { state, before }) {
       // Saving may have been stopped while this batch was written.
       report(state === 'save' ? { state: steps.length ? 'saving' : 'saved' } : {});
     } catch (error) {
+      // A storage error leaves the previous commit durable. A conflict means
+      // another tab replaced or discarded the slot, so nothing this walk
+      // wrote can be claimed as saved any more.
+      if (error?.conflict) {
+        conflict = true;
+        head = null;
+      }
       stop('failed', storageReason(error));
     } finally {
       writing = false;
@@ -132,8 +149,12 @@ function createSaver(mode, { state, before }) {
       steps.push(step);
       stepBytes += JSON.stringify(step).length;
       if (stepBytes > BUDGET) stop('full', 'The 32 MiB saved-walk limit is reached.');
-      else if (state === 'save') void flush();
-      else report();
+      else if (state === 'save') {
+        // This step is not durable until a later write completes, even if
+        // an earlier one did, so the line stops saying "up to date" now.
+        report({ state: 'saving' });
+        void flush();
+      } else report();
     },
     // From hold: save (replacing `before`). From hold or save: stop saving;
     // what was already written stays saved.
@@ -167,8 +188,10 @@ function drain() {
     if (done && tracing) answer.trace = done;
     answer.acked = acked;
     answer.depthAcked = depthAcked;
-    globalThis.postMessage(answer);
+    // The save report goes first, so the viewer never draws a drain while
+    // still saying the map is saved up to date.
     if (done) saver?.add(done);
+    globalThis.postMessage(answer);
     if (ingest.hasPending()) schedule();
   } catch {
     fail();
@@ -213,32 +236,62 @@ async function restore() {
           coreBuild() +
           '. Download its inputs or discard it.',
       );
+    // Exactly the declared batches are read, never more, so a head cannot
+    // vouch for a prefix of what is stored.
+    const records = await countRecords(db);
+    if (records !== head.batches + 1)
+      throw Error(
+        'The saved walk does not match its summary (' +
+          (records - 1) +
+          ' batches stored, ' +
+          head.batches +
+          ' declared).',
+      );
     ingest = head.mode === 'gps' ? new LiveIngest() : LiveIngest.local();
     globalThis.postMessage({ type: 'ready', mode: head.mode, restoring: head });
     let key = 1;
     let bytes = 0;
     let drains = 0;
     let events = 0;
+    let depthFrames = 0;
     let hash = null;
     let reported = Date.now();
+    const damaged = () => Error('A saved batch is damaged.');
     while (key <= head.batches) {
-      const page = await readBatches(db, key, 32);
+      const page = await readBatches(db, key, Math.min(32, head.batches - key + 1));
       if (!page.length) throw Error('A saved batch is missing.');
       for (const batch of page) {
+        // Shape and size are checked before the batch is serialized or any
+        // of it is offered: string lengths bound its UTF-8 bytes from below.
         if (
           !Array.isArray(batch?.steps) ||
           !batch.steps.length ||
-          typeof batch.events !== 'string' ||
-          (bytes += batchBytes(batch)) > head.bytes
+          batch.steps.length > head.drains - drains ||
+          typeof batch.events !== 'string'
         )
-          throw Error('A saved batch is damaged.');
+          throw damaged();
+        let chars = batch.events.length;
+        for (const saved of batch.steps) {
+          const offers = saved?.offers;
+          if (
+            !Array.isArray(offers) ||
+            offers.length > 4098 ||
+            !offers.every(validOffer) ||
+            !(saved.hash === null || typeof saved.hash === 'string')
+          )
+            throw damaged();
+          for (const offer of offers)
+            chars += typeof offer === 'string' ? offer.length : offer.join('').length;
+          if (bytes + chars > head.bytes) throw damaged();
+        }
+        if ((bytes += batchBytes(batch)) > head.bytes) throw damaged();
         for (const { offers: saved, hash: expected } of batch.steps) {
-          if (!Array.isArray(saved) || saved.length > 4098 || !saved.every(validOffer))
-            throw Error('A saved batch is damaged.');
-          if (!saved.length && !ingest.hasPending()) throw Error('A saved batch is damaged.');
+          if (!saved.length && !ingest.hasPending()) throw damaged();
           for (const offer of saved) {
-            if (typeof offer === 'string') ingest.offerDepth(offer);
-            else ingest.offer(offer);
+            if (typeof offer === 'string') {
+              ingest.offerDepth(offer);
+              depthFrames += 1;
+            } else ingest.offer(offer);
           }
           const answer = JSON.parse(ingest.drain());
           hash = JSON.parse(ingest.status()).state_hash;
@@ -261,6 +314,7 @@ async function restore() {
       bytes !== head.bytes ||
       drains !== head.drains ||
       events !== head.events ||
+      depthFrames !== head.depthFrames ||
       hash !== head.hash
     )
       throw Error('The saved walk does not match its summary.');

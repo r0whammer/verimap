@@ -36,6 +36,10 @@ export function validHead(head) {
     count(head.depthFrames) &&
     count(head.bytes) &&
     head.bytes <= BUDGET &&
+    // Each batch has at least one drain step and each step serializes to
+    // more than one byte, so the budget also bounds the counts.
+    head.batches <= head.drains &&
+    head.drains <= head.bytes &&
     count(head.savedAt) &&
     (head.hash === null || typeof head.hash === 'string')
   );
@@ -70,11 +74,39 @@ export function openWalk() {
   });
 }
 
-function same(head, expected) {
+/** A refused write or discard: the slot no longer holds the expected head. */
+export function conflict() {
+  const error = Error('The saved walk changed in another tab. Reload to continue.');
+  error.conflict = true;
+  return error;
+}
+
+// Structural equality of two stored (structured-clone) values. Used for a
+// damaged head, which has no fields this format can rely on.
+function equal(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const tag = Object.prototype.toString.call(a);
+  if (tag !== Object.prototype.toString.call(b)) return false;
+  if (tag !== '[object Object]' && tag !== '[object Array]') return String(a) === String(b);
+  const keys = Object.keys(a);
   return (
-    (head?.walk ?? null) === (expected?.walk ?? null) &&
-    (head?.batches ?? 0) === (expected?.batches ?? 0) &&
-    (head?.bytes ?? 0) === (expected?.bytes ?? 0)
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && equal(a[key], b[key]))
+  );
+}
+
+// Whether the stored head is the one a writer last saw: null for an empty
+// slot, a valid head (same walk, batch count and bytes), or `{ damaged, raw }`
+// for a head this page could not read, which must be exactly the same value.
+function same(head, expected) {
+  if (expected?.damaged) return head !== undefined && equal(head, expected.raw);
+  if (!expected) return head === undefined;
+  return (
+    validHead(head) &&
+    head.walk === expected.walk &&
+    head.batches === expected.batches &&
+    head.bytes === expected.bytes
   );
 }
 
@@ -100,8 +132,7 @@ export function writeWalk(db, { before, after, batches, replace }) {
     tx.onabort = () => reject(refused ?? tx.error ?? Error('Saving the walk was aborted.'));
     read.onsuccess = () => {
       try {
-        if (!same(read.result, before))
-          throw Error('The saved walk changed in another tab. Reload to continue.');
+        if (!same(read.result, before)) throw conflict();
         if (replace) store.clear();
         let key = replace ? 0 : (before?.batches ?? 0);
         for (const batch of batches) store.add(batch, ++key);
@@ -115,8 +146,8 @@ export function writeWalk(db, { before, after, batches, replace }) {
 }
 
 /**
- * Removes the saved walk if the slot still holds `expected`; with
- * `expected` undefined (a damaged slot), unconditionally.
+ * Removes the saved walk if the slot still holds `expected` (a head, or
+ * `{ damaged, raw }` for a damaged one), checked in the same transaction.
  */
 export function clearWalk(db, expected) {
   return new Promise((resolve, reject) => {
@@ -127,8 +158,8 @@ export function clearWalk(db, expected) {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(refused ?? tx.error ?? Error('Discarding the walk was aborted.'));
     read.onsuccess = () => {
-      if (expected !== undefined && !same(read.result, expected)) {
-        refused = Error('The saved walk changed in another tab. Reload to continue.');
+      if (!same(read.result, expected)) {
+        refused = conflict();
         tx.abort();
       } else store.clear();
     };
@@ -144,9 +175,19 @@ function request(db, run) {
   });
 }
 
+/** The stored head value as it is; undefined when the slot is empty. */
+export function readRawHead(db) {
+  return request(db, (store) => store.get(0));
+}
+
+/** Number of records in the slot: the head and its batches. */
+export function countRecords(db) {
+  return request(db, (store) => store.count());
+}
+
 /** The stored head, or null when the slot is empty. Throws if malformed. */
 export async function readHead(db) {
-  const head = await request(db, (store) => store.get(0));
+  const head = await readRawHead(db);
   if (head === undefined) return null;
   if (!validHead(head)) throw Error('The saved walk has an unsupported or damaged format.');
   return head;
