@@ -14,7 +14,7 @@ pub struct ProtocolVersion {
 /// The protocol this build speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 0,
-    minor: 10,
+    minor: 11,
 };
 
 impl ProtocolVersion {
