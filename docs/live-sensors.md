@@ -43,6 +43,18 @@ be `null`; the desktop rejects missing and extra fields.
 built before it rejects it as `unknown_kind`, so update the Rust ingest and
 the desktop page together.
 
+`relative_pose` (added 2026-12-18, also additive) is not sent by
+`camera.html`. It carries an external relative pose product with its own
+source and sequence; see
+[live ingest](live-ingest.md#relative-pose). The desktop sensor panel does
+not validate or count it (it lists one as an unknown kind); the Rust ingest
+on the map path does. In indoor mode a `lost` report is visible even before
+the first position. Depth placement pauses for captures during loss and
+resumes at the next admitted pose. A refused reset or recovery leaves
+tracking unchanged. Outdoor GPS placement is independent of these reports.
+Relative poses injected on the desktop reach the map worker before any
+depth frame offered after them.
+
 ### hello
 
 Sent first on every stream, once. `source` is 128 random bits from
