@@ -477,6 +477,18 @@ Phone-path tracking: #63. Simulated LiDAR
   headless Chromium (`web/scripts/test-live-depth-map.mjs`). Not verified on
   real phone video; the default field of view is a labelled guess, receive
   latency is assumed, and walking is not tracked.
+- Live depth free space (#101, [live-depth-map.md](live-depth-map.md#pipeline)):
+  each accepted depth ray (at most 1024 per frame, strided) is marched in
+  integer millimetres across the 1 m grid up to the cell before its
+  endpoint. A cell gets a free vote when the ray passes below its fused top,
+  or within 0.25 m of the floor for other cells; at most 16 votes per cell
+  and frame count, none where the same frame sees an elevated point, and
+  they fold in as non-elevated points. A moved obstacle therefore fades to
+  observed empty over a few frames, and unknown cells skimmed near the floor
+  become observed empty. Unit-tested with integer march cases (chunk
+  boundaries, negative coordinates, corners), the ray budget, a never-hit
+  traversed cell and a moved wall in a ray-cast room. Votes are 2D and trust
+  monocular depth along the whole ray; not checked on real phone video.
 - [Bounded live ingestion](live-ingest.md#bounded-inbox) (#19, live phone
   path): the map worker offers every sensor message to a 1024-message Rust
   inbox in `LiveSession` and drains one 256-message batch per task. When
