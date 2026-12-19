@@ -719,13 +719,21 @@ export function attachLiveMap(
       resumedAt = performance.now();
       if (depthHeld !== undefined) depthStalled += 1;
       depthHeld = undefined;
-      try {
-        (vo ?? voStopping)?.visibility(JSON.parse(data));
-      } catch {
-        // The sensor panel already counted a malformed payload.
-      }
+      const notifyVo = () => {
+        try {
+          (vo ?? voStopping)?.visibility(JSON.parse(data));
+        } catch {
+          // The sensor panel already counted a malformed payload.
+        }
+      };
+      // Pause: stop VO before the boundary is queued, so a pose cannot
+      // follow it. Resume: queue the boundary first. Rust refuses a loss
+      // while the session is still paused, even if the loss is stamped
+      // after the upcoming resume time.
+      if (transition === 'paused') notifyVo();
       posted += 1;
       worker.postMessage({ type: 'visibility', messages: [data] });
+      if (transition !== 'paused') notifyVo();
       return;
     }
     batch.push(data);

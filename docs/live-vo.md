@@ -84,10 +84,12 @@ while the last message the map accepted was a pose.
 
 A phone pause interrupts tracking. Relative poses are refused while the
 page is hidden and at or before the resume time, so the closing loss is
-stamped 1 µs after that resume boundary. The next pose starts a new
-segment. Page-side batching is not inbox delivery: the map worker reports
-whether the Rust inbox queued each VO loss, and a refusal is retried the
-same way.
+stamped 1 µs after that resume boundary. The map queues the resume
+boundary before that loss: Rust still treats the session as paused until
+the resume is processed, and a loss offered earlier is `visibility_conflict`.
+The next pose starts a new segment. Page-side batching is not inbox
+delivery: the map worker reports whether the Rust inbox queued each VO
+loss, and a refusal is retried the same way.
 
 ## Tracking states
 

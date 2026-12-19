@@ -582,8 +582,9 @@ Phone-path tracking: #63. Simulated LiDAR
   ≤ 0.25 m; measured 0.4 %) in `test-live-vo-unit.mjs`, and
   `test-live-vo.mjs` (headless Chromium, real workers and WASM core) shows
   the trail moving only while it is on. A refused or inbox-dropped loss is
-  retried with its original timestamp; a phone pause stamps the loss after
-  resume so delayed depth is not placed. ~50–75 ms per frame on WSL2. Not
+  retried with its original timestamp; a phone pause queues resume before
+  the closing loss, stamped after resume so delayed depth is not placed.
+  ~50–75 ms per frame on WSL2. Not
   SLAM: no loop closure, drift grows, scale depends on a flat textured
   floor and the declared height. **Untested on a real phone or real video.**
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):
