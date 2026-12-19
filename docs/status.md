@@ -658,15 +658,29 @@ Phone-path tracking: #63. Simulated LiDAR
   refusals, disconnect/reconnect, a wrong-site checkpoint and every edit
   mapping (conflicting duplicates are covered by the replica and gateway
   tests above, not again in WASM). `e2e/gateway.spec.ts` starts a real
-  gateway behind the Vite proxy. A desktop Chromium page and a Pixel
-  7-emulated context (Playwright device profile, Chromium, touch) follow
+  gateway behind the Vite proxy. A desktop page and a Pixel 7-emulated
+  context (Playwright device profile, touch) in the same engine follow
   one scene: a held
   command stays pending, then both show the marker. When the gateway stops,
   both show Disconnected, the desktop cannot edit, and the phone can still
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
-  leaves for a local session. **No physical phone was used.** Firefox and
-  WebKit were not tested for connected mode.
+  leaves for a local session. **No physical phone was used.** It runs in
+  desktop-chromium (Chromium phone) and desktop-webkit (WebKit phone); the
+  WebKit project has its own preview server and gateway port, so the two
+  engines can run in parallel (#105). On 2026-12-19 each passed three
+  repeats (`--repeat-each=3 --workers=1`, under `verimap-xvfb`).
+  mobile-chromium skips it: the desktop-chromium run already opens the
+  emulated Pixel 7 in Chromium. desktop-firefox skips it because of the
+  pinned Playwright 1.61.1 Firefox driver, not a known app fault: the core
+  worker opens the gateway stream, the driver drops that worker's WebSocket
+  handshake request (it has no page frame), and its
+  `FFPage._onWebSocketOpened` then asserts, so the run ends with
+  `Error: Assertion error` and a closed browser connection. Whether
+  connected mode works in Firefox is therefore untested. Remove the skip
+  when the pinned Playwright handles worker WebSockets.
+  TLS for a LAN phone goes through the live server's gateway proxy (next
+  item).
 - Gateway over LAN HTTPS (#104): `scripts/live-server.mjs --gateway
   http://127.0.0.1:PORT` (`VERIMAP_GATEWAY_URL=… just demo-lan <ip> live`)
   proxies the gateway's documented `/v1` routes and stream on the page's
