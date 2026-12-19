@@ -512,7 +512,10 @@ gets its decision whichever of the slot read and its first report comes
 first. A discard checks, in its transaction, that the slot still holds
 exactly the head this page read (for a damaged or unsupported head, the
 same stored value), so a stale tab cannot discard a newer walk. Changing the map frame or pairing again on the page that saved a
-walk starts a new walk that replaces it. **Download saved inputs** writes the
+walk starts a new walk that replaces it. That replacement waits until the
+previous worker has drained its inbox and finished the matching IndexedDB
+write, so the new walk starts from the durable head rather than racing the
+old saver. **Download saved inputs** writes the
 steps as a `verimap-map-inputs` v1 file for `replay-map-inputs.mjs`.
 
 Limits: restore re-executes the whole walk; there are no checkpoints, so a

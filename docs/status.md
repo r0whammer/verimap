@@ -459,7 +459,10 @@ Phone-path tracking: #63. Simulated LiDAR
   test `web/scripts/test-live-pause.mjs` uses synthetic visibility events,
   a fake camera and synthetic depth through the map worker. It checks a
   refused resume, a simulated inbox error and a cached fix after switching
-  to GPS. Run it by hand against a loopback live server.
+  to GPS. `web/scripts/test-live-pause-regress.mjs` checks that a same-turn
+  pause and GPS switch waits for the previous walk write, and that an
+  escaped visibility kind still stops the map when the inbox is full.
+  Run them by hand against a loopback live server.
   Physical screen lock, OS suspension and connection survival remain
   unverified.
 - [Clock alignment](live-frames.md#frame-clocks) estimates phone time for

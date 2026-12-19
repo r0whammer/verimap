@@ -507,6 +507,7 @@ export function attachLiveMap(
     phone,
     pendingMode,
     saveSettled = true,
+    settlePosted = false,
     boundaryPosted = 0,
     boundaryAt = -Infinity,
     lastFix,
@@ -546,6 +547,8 @@ export function attachLiveMap(
     boundaryPosted = 0;
     posted = acked = dropped = 0;
     inbox = lastAnswer = undefined;
+    settlePosted = false;
+    saveSettled = true;
     ingestLine.textContent = '';
     if (walkStatus) walkStatus.textContent = '';
     path.length = 0;
@@ -613,20 +616,32 @@ export function attachLiveMap(
       'Map unavailable. Build the WASM and Cesium assets and check WebGL. Video can continue.',
     );
   }
-  // Finish draining the old worker before transferring its phone clocks.
-  // Keep messages that arrive during the switch for the new worker, in order.
+  // Finish draining the old worker, then wait for its saved-walk write,
+  // before transferring phone clocks. Keep messages that arrive during the
+  // switch for the new worker, in order.
   function change() {
     flush();
     select.disabled = true;
     pendingMode = [];
-    saveSettled = false;
-    worker?.postMessage({ type: 'save-settle' });
+    saveSettled = !worker;
+    settlePosted = false;
     switchWhenDrained();
   }
   function switchWhenDrained() {
-    if (!pendingMode || posted !== acked || inbox?.queued || !saveSettled) return;
+    if (!pendingMode) return;
+    // Offer acks are not enough: saver.add() runs only after the drain that
+    // reports them, and a stale inbox.queued can still look empty.
+    if (posted !== acked || inbox?.queued) return;
+    if (!saveSettled) {
+      if (!settlePosted && worker) {
+        settlePosted = true;
+        worker.postMessage({ type: 'save-settle' });
+      }
+      return;
+    }
     const held = pendingMode;
     pendingMode = undefined;
+    settlePosted = false;
     select.disabled = false;
     mode = select.value === 'gps' ? 'gps' : 'local';
     saveMode(mode);

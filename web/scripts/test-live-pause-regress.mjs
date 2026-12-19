@@ -43,9 +43,9 @@ const escapedPause =
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
 try {
-  // 1. Mode switch while a save is in flight must not make the new walk
-  // look like another tab replaced the slot.
-  {
+  // 1. A same-turn pause and mode switch must wait for the previous walk
+  // write. Playwright selectOption is slow enough to hide that race.
+  for (let run = 0; run < 8; run++) {
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
     const errors = [];
@@ -73,27 +73,24 @@ try {
     );
     await page.locator('#map-mode').waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('#map-mode').disabled);
-    await page.evaluate(
-      ({ pause }) => {
-        globalThis.channel.dispatchEvent(new MessageEvent('message', { data: pause }));
-      },
-      {
-        pause: JSON.stringify({
-          v: 1,
-          kind: 'visibility',
-          seq: '1',
-          t_us: String(T0 + 200_000),
-          state: 'paused',
-        }),
-      },
+    await page.waitForFunction(
+      () => document.querySelector('#map-save')?.dataset.state === 'saved',
     );
-    await page.selectOption('#map-mode', 'gps');
-    await page.evaluate(() => {
-      const start = performance.now();
-      while (performance.now() - start < 120) {
-        // Keep the main thread busy while the old worker finishes its write.
-      }
-    });
+    await page.evaluate(
+      (pause) => {
+        globalThis.channel.dispatchEvent(new MessageEvent('message', { data: pause }));
+        const select = document.querySelector('#map-mode');
+        select.value = 'gps';
+        select.dispatchEvent(new Event('change'));
+      },
+      JSON.stringify({
+        v: 1,
+        kind: 'visibility',
+        seq: '1',
+        t_us: String(T0 + 200_000),
+        state: 'paused',
+      }),
+    );
     await page.waitForFunction(() => !document.querySelector('#map-mode').disabled);
     await page.evaluate(
       ({ hello, resume }) => {
@@ -128,12 +125,16 @@ try {
       { timeout: 10000 },
     );
     const save = await page.locator('#map-save').textContent();
-    assert.doesNotMatch(save, /changed in another tab/, save);
-    assert.notEqual(await page.locator('#map-save').getAttribute('data-state'), 'failed', save);
+    assert.doesNotMatch(save, /changed in another tab/, `run ${run}: ${save}`);
+    assert.notEqual(
+      await page.locator('#map-save').getAttribute('data-state'),
+      'failed',
+      `run ${run}: ${save}`,
+    );
     assert.deepEqual(errors, []);
     await context.close();
-    console.log('Live pause: mode switch waits for the previous walk write: passed.');
   }
+  console.log('Live pause: mode switch waits for the previous walk write: passed.');
 
   // 2. Fill the Rust inbox with retained poses, then offer an escaped
   // visibility message. The map must stop instead of staying Live.
@@ -182,13 +183,13 @@ try {
       },
     );
     release();
-    await page.context().unroute('**/verimap_core_bg.wasm');
     await page.waitForFunction(
       () => /stopped|refused by full inbox/.test(document.querySelector('#map-status').textContent),
       null,
       { timeout: 10000 },
     );
     assert.match(await page.locator('#map-status').textContent(), /refused by full inbox/);
+    await page.context().unroute('**/verimap_core_bg.wasm');
     await context.close();
     console.log('Live pause: escaped visibility on a full inbox stops the map: passed.');
   }

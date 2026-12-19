@@ -213,8 +213,10 @@ function drain() {
     if (done) saver?.add(done);
     globalThis.postMessage(answer);
     if (ingest.hasPending()) schedule();
+    return true;
   } catch {
     fail();
+    return false;
   }
 }
 
@@ -390,6 +392,11 @@ globalThis.onmessage = ({ data }) => {
         return;
       }
       if (data?.type === 'save-settle') {
+        // Drain first: saver.add() runs only after a drain, so settle would
+        // otherwise return before the latest step was queued for IndexedDB.
+        while (ingest.hasPending() && drain()) {
+          // Keep draining until the inbox is empty or the core failed.
+        }
         await saver?.settle();
         saver?.report();
         globalThis.postMessage({ type: 'save-settled' });
