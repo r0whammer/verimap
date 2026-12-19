@@ -55,12 +55,12 @@ export function describeWalk(head, now = Date.now()) {
  */
 export function attachWalkPanel({ onView }) {
   const get = (selector) => document.querySelector(selector);
-  const toggle = get('#walk-save');
+  const toggle = get('#saved-walk-save');
   const view = get('#walk-view');
   const keep = get('#walk-keep');
   const discard = get('#walk-discard');
   const download = get('#walk-download');
-  const status = get('#walk-status');
+  const status = get('#saved-walk-status');
   let db;
   let unavailable;
   let stored = null; // The head this page believes is in the slot.

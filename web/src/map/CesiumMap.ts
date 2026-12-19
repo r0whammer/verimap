@@ -154,6 +154,7 @@ export class CesiumMap {
   // and go, so stable IDs keep stable render objects.
   readonly #depthPoints = new PointPrimitiveCollection();
   readonly #cameraPoint = new PointPrimitiveCollection();
+  readonly #cameraTrail = new PolylineCollection();
   readonly #truthLines = new PolylineCollection();
   readonly #truthPoints = new PointPrimitiveCollection();
   readonly #entityPoints = new PointPrimitiveCollection();
@@ -212,6 +213,7 @@ export class CesiumMap {
     for (const collection of [
       this.#rings,
       this.#depthPoints,
+      this.#cameraTrail,
       this.#cameraPoint,
       this.#truthLines,
       this.#truthPoints,
@@ -554,7 +556,16 @@ export class CesiumMap {
     );
   }
 
-  setCaptureCamera(point?: PointMmDto | null): void {
+  /** The capture's current camera and the recorded trail up to it. */
+  setCaptureCamera(point?: PointMmDto | null, trail: readonly PointMmDto[] = []): void {
+    this.#cameraTrail.removeAll();
+    if (trail.length > 1) {
+      this.#cameraTrail.add({
+        positions: trail.map((p) => this.#position(p)),
+        width: 3,
+        material: Material.fromType('Color', { color: Color.CYAN.withAlpha(0.8) }),
+      });
+    }
     this.#cameraPoint.removeAll();
     if (point) {
       this.#cameraPoint.add({

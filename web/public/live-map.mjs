@@ -486,6 +486,8 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   const select = document.querySelector('#map-mode');
   const ingestLine = document.querySelector('#map-ingest');
   const heightInput = document.querySelector('#map-height');
+  const walkSave = document.querySelector('#walk-save');
+  const walkStatus = document.querySelector('#walk-status');
   panel.hidden = false;
   try {
     const saved = Number(globalThis.localStorage?.getItem(HEIGHT_KEY));
@@ -546,6 +548,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     posted = acked = dropped = 0;
     inbox = lastAnswer = undefined;
     ingestLine.textContent = '';
+    if (walkStatus) walkStatus.textContent = '';
     path.length = 0;
     lastFix = lastOrientation = -Infinity;
     heading = anchor = georeference = tracking = spacing = undefined;
@@ -577,6 +580,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       ? { state: 'off', reason: 'Replays are not saved.' }
       : (save?.() ?? { state: 'off' });
     worker.postMessage({ type: 'init', mode, trace: !!trace, save: options });
+    if (walkSave) walkSave.disabled = false;
     flush();
   }
   function flush() {
@@ -592,6 +596,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     stopWorker();
     select.disabled = true;
     if (restore && saveLine && !error) saveLine.textContent = '';
+    if (walkSave) walkSave.disabled = true;
     select.removeEventListener('change', change);
     heightInput?.removeEventListener('change', saveHeight);
     channel.removeEventListener('message', receive);
@@ -727,7 +732,35 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       (fit.fov_assumed ? ' · FOV assumed' : '');
     if (site && data.chunks.length) site.chunks(data.chunks, floorMm());
   }
+  // The core writes the file; the page only names and saves it.
+  function saveWalk(data) {
+    walkSave.disabled = false;
+    if (data.error) {
+      walkStatus.textContent = 'Walk not exported: ' + data.error;
+      return;
+    }
+    const link = document.createElement('a');
+    link.download = 'verimap-walk-' + Date.now() + '.txt';
+    link.href = URL.createObjectURL(new Blob([data.archive], { type: 'text/plain' }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    walkStatus.textContent =
+      `Walk saved: ${data.chunks} ${data.chunks === 1 ? 'chunk' : 'chunks'} · scene hash ${data.hash}` +
+      ` · ${(data.archive.length / 1048576).toFixed(2)} MiB. Open it under Session in the Map app.`;
+  }
+  if (walkSave) {
+    walkSave.disabled = false;
+    walkSave.onclick = () => {
+      if (!worker) return;
+      walkSave.disabled = true;
+      worker.postMessage({ type: 'export-walk' });
+    };
+  }
   function handle(data) {
+    if (data.type === 'walk') {
+      saveWalk(data);
+      return;
+    }
     if (data.trace) trace?.add(data.trace);
     if (data.type === 'error') {
       detach('Map stopped: ' + data.code);

@@ -24,7 +24,7 @@
   ],
   "x-verimap-protocol-version": {
     "major": 0,
-    "minor": 10
+    "minor": 11
   },
   "$defs": {
     "AnnotationDto": {
@@ -121,6 +121,24 @@
         "known_cells": {
           "description": "Distinct observed one-metre cells in the current view, including\nobserved-empty cells.",
           "$ref": "#/$defs/U64String"
+        },
+        "trail": {
+          "description": "Recorded camera or phone positions at or before this tick, oldest\nfirst: the newest 512 (`CAPTURE_TRAIL_POINTS`) of them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PointMmDto"
+          }
+        },
+        "walk": {
+          "description": "Set when the capture is a live walk exported from the live viewer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkCaptureDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1237,6 +1255,26 @@
         "duplicates",
         "late",
         "poses"
+      ]
+    },
+    "LiveAnchorOriginDto": {
+      "description": "How the live session's anchor was chosen.",
+      "oneOf": [
+        {
+          "description": "Supplied when the session was created.",
+          "type": "string",
+          "const": "configured"
+        },
+        {
+          "description": "The first GPS fix that met the accuracy threshold.",
+          "type": "string",
+          "const": "first_fix"
+        },
+        {
+          "description": "Local (indoor) mode: a nominal placeholder at 0°, 0°, 0 m that only\ngives the renderer a frame. Scene coordinates are metres from where\nthe phone started; they are not geographic positions.",
+          "type": "string",
+          "const": "local_nominal"
+        }
       ]
     },
     "PathTargetDto": {
@@ -2385,6 +2423,33 @@
           "type": "string",
           "const": "review"
         }
+      ]
+    },
+    "WalkCaptureDto": {
+      "description": "Where an opened live walk came from (docs/live-ingest.md#walk-export).\nIts scene frame is drawn at the demo site's anchor, like a phone capture.",
+      "type": "object",
+      "properties": {
+        "origin": {
+          "description": "How the walk's own scene frame was anchored.",
+          "$ref": "#/$defs/LiveAnchorOriginDto"
+        },
+        "sources": {
+          "description": "Distinct observation sources in the journal, sorted. Untrusted text.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trail_dropped": {
+          "description": "Earlier phone positions the recorder no longer held.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "trail_dropped",
+        "sources"
       ]
     }
   }

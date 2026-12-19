@@ -230,8 +230,16 @@
         margin-top: 0.35rem;
         font-size: 0.85rem;
       }
+      #walk-warning,
+      #walk-status {
+        display: block;
+        margin-top: 0.35rem;
+        font-size: 0.85rem;
+      }
       #map-status,
-      #map-ingest {
+      #map-ingest,
+      #walk-warning,
+      #walk-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
       }
@@ -309,7 +317,7 @@
         color: #ffb4a8;
         font-weight: 600;
       }
-      #walk-status,
+      #saved-walk-status,
       #record-status,
       #replay-status {
         color: var(--muted);
@@ -455,20 +463,30 @@
         <output id="map-save" aria-live="polite"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+      <p id="walk-export">
+        <button id="walk-save" type="button" aria-describedby="walk-warning">
+          Download walk for the Map app
+        </button>
+        <span id="walk-warning"
+          >The file holds this walk's positions, its anchor (a real location in GPS mode) and the
+          mapped room layout. No video or depth images.</span
+        >
+        <output id="walk-status" aria-live="polite"></output>
+      </p>
     </aside>
     <aside id="sensors" hidden></aside>
     <aside id="walk-panel" aria-labelledby="walk-title">
       <strong id="walk-title">Saved walk</strong>
       <div class="row">
         <label
-          ><input id="walk-save" type="checkbox" checked autocomplete="off" /> Save the live map in
-          this browser</label
+          ><input id="saved-walk-save" type="checkbox" checked autocomplete="off" /> Save the live
+          map in this browser</label
         >
         <button id="walk-view" hidden>View saved walk</button>
         <button id="walk-keep" hidden>Keep saved walk</button>
         <button id="walk-discard" hidden>Discard saved walk</button>
         <button id="walk-download" hidden>Download saved inputs</button>
-        <output id="walk-status" aria-live="polite">Checking browser storage…</output>
+        <output id="saved-walk-status" aria-live="polite">Checking browser storage…</output>
       </div>
       <p>
         Keeps the latest live map's sensor readings and depth grids (no video) in this browser, up

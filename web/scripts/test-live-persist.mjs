@@ -184,9 +184,9 @@ async function discard(page) {
   await page.locator('#walk-discard').click();
   await page.locator('#walk-discard').click();
   await page.waitForFunction(() =>
-    /^(Discarded|Not discarded)/.test(document.querySelector('#walk-status').textContent),
+    /^(Discarded|Not discarded)/.test(document.querySelector('#saved-walk-status').textContent),
   );
-  return page.locator('#walk-status').textContent();
+  return page.locator('#saved-walk-status').textContent();
 }
 
 try {
@@ -194,7 +194,7 @@ try {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   let page = await open(context);
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
+    document.querySelector('#saved-walk-status').textContent.includes('Nothing saved yet'),
   );
   await page.getByText('Record map inputs for verification').click();
   await page.locator('#trace-arm').check();
@@ -242,7 +242,9 @@ try {
   // 2. Reload: the walk is offered, not opened, and opens read-only.
   await page.reload();
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('A walk from earlier is saved'),
+    document
+      .querySelector('#saved-walk-status')
+      .textContent.includes('A walk from earlier is saved'),
   );
   assert.ok(await page.locator('#map-panel').isHidden());
   await page.locator('#walk-view').click();
@@ -307,7 +309,9 @@ try {
   const replacement = await savedHash(page);
   await page.reload();
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('A walk from earlier is saved'),
+    document
+      .querySelector('#saved-walk-status')
+      .textContent.includes('A walk from earlier is saved'),
   );
   await page.locator('#walk-view').click();
   await page.waitForFunction(
@@ -334,7 +338,7 @@ try {
     await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1 });
   });
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
+    document.querySelector('#saved-walk-status').textContent.includes('Nothing saved yet'),
   );
   await startMap(page);
   await step(page, 1);
@@ -346,10 +350,10 @@ try {
   assert.equal(await savedHash(page), null);
   await step(page, 2);
   assert.equal(await saveState(page), 'failed', 'no later save is claimed');
-  assert.match(await page.locator('#walk-status').textContent(), /Nothing saved yet/);
+  assert.match(await page.locator('#saved-walk-status').textContent(), /Nothing saved yet/);
   await page.reload();
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
+    document.querySelector('#saved-walk-status').textContent.includes('Nothing saved yet'),
   );
   assert.ok(await page.locator('#walk-view').isHidden());
   await broken.close();
@@ -360,14 +364,16 @@ try {
   const shared = await browser.newContext({ ignoreHTTPSErrors: true });
   page = await open(shared);
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
+    document.querySelector('#saved-walk-status').textContent.includes('Nothing saved yet'),
   );
   await startMap(page);
   await step(page, 1);
   assert.equal(await settled(page), 'saved');
   const other = await open(shared);
   await other.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('A walk from earlier is saved'),
+    document
+      .querySelector('#saved-walk-status')
+      .textContent.includes('A walk from earlier is saved'),
   );
   assert.equal(await discard(other), 'Discarded.');
   await step(page, 2);
@@ -377,11 +383,11 @@ try {
   assert.match(changed, /^NOT SAVED: The saved walk changed in another tab\./);
   assert.doesNotMatch(changed, /Saved: \d/);
   assert.equal(await savedHash(page), null);
-  assert.match(await page.locator('#walk-status').textContent(), /changed in another tab/);
+  assert.match(await page.locator('#saved-walk-status').textContent(), /changed in another tab/);
   assert.ok(await page.locator('#walk-view').isHidden());
   await page.reload();
   await page.waitForFunction(() =>
-    document.querySelector('#walk-status').textContent.includes('Nothing saved yet'),
+    document.querySelector('#saved-walk-status').textContent.includes('Nothing saved yet'),
   );
   await shared.close();
 
