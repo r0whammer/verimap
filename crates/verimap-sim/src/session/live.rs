@@ -40,9 +40,11 @@ pub use depth::{
     MAX_RELATIVE_RMS, MIN_GROUND_RAYS,
 };
 mod inbox;
+mod walk;
 
 pub use inbox::INBOX_CAPACITY;
 use inbox::Inbox;
+pub use walk::{WALK_MAX_BYTES, WALK_TRAIL_LIMIT, Walk, WalkError, import_walk};
 
 /// Most messages one batch may carry; a larger batch is refused whole.
 pub const MAX_BATCH: usize = 256;
@@ -295,6 +297,9 @@ pub struct LiveSession {
     poses: VecDeque<LivePoseDto>,
     /// The relative pose producer, once one has been accepted.
     relative: Option<Relative>,
+    /// Admitted pose positions for a walk export, and how many fell off.
+    trail: VecDeque<(u64, PointMmDto)>,
+    trail_dropped: u64,
     /// Depth evidence per 1 m cell, fused across frames.
     depth_evidence: BTreeMap<(i64, i64), depth::Evidence>,
     counts: Counts,
@@ -375,6 +380,8 @@ impl LiveSession {
             screen: VecDeque::new(),
             poses: VecDeque::new(),
             relative: None,
+            trail: VecDeque::new(),
+            trail_dropped: 0,
             depth_evidence: BTreeMap::new(),
             counts: Counts::default(),
             stopped: None,
@@ -912,6 +919,7 @@ impl LiveSession {
             relative: relative.map(|(dto, _)| dto),
         };
         self.counts.poses += 1;
+        self.record_trail(tick, position);
         if self.poses.len() == POSE_LOG_LIMIT {
             self.poses.pop_front();
         }
@@ -1096,10 +1104,15 @@ fn normalize_pose(
     }
 }
 
+/// Fixed extent for both newly anchored sessions and imported walks.
+fn live_bounds() -> Result<SceneBounds, DomainError> {
+    let h = LIVE_HALF_EXTENT_MM;
+    SceneBounds::new((-h, h), (-h, h), LIVE_Z_BOUNDS_MM)
+}
+
 /// The live site at `anchor`, its ENU frame, normalizer and authority.
 fn anchor_scene(dto: LiveAnchorDto, journal_limit: usize) -> Result<Anchored, DomainError> {
-    let h = LIVE_HALF_EXTENT_MM;
-    let bounds = SceneBounds::new((-h, h), (-h, h), LIVE_Z_BOUNDS_MM)?;
+    let bounds = live_bounds()?;
     let origin = Wgs84Position::new(
         dto.longitude_deg,
         dto.latitude_deg,

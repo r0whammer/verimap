@@ -441,6 +441,59 @@ processes one frame directly and returns a `depth` event. See
 To capture a walk once and replay it without a phone, see
 [live-recording.md](live-recording.md).
 
+## Walk export
+
+**Download walk for the Map app** under the live map asks the worker for
+`LiveIngest.exportWalk()`. The Rust session writes the file
+(`verimap_sim::live::LiveSession::export_walk`); the page only saves it,
+as `verimap-walk-<time>.txt`, and shows the chunk count and scene hash
+(`state_hash`) it was written at. It follows the
+[demo session file](protocol.md) layout: one manifest line,
+`VeriMap-walk/1 site=live-phone schema=<event schema> camera_transform=<n>
+asset=walk.jsonl bytes=<n> sha256=<hex>`, then the asset, one JSON record per
+line:
+
+1. `{"Walk":{...}}`: the scene frame (`SiteDto`: the nominal 0°, 0° anchor
+   indoors, the first accurate fix outdoors), how it was anchored, and how many
+   earlier poses were dropped.
+2. `{"Pose":["<tick>",x_mm,y_mm,z_mm]}`: admitted phone positions in order,
+   the newest 4,096 (`WALK_TRAIL_LIMIT`). Poses are not scene events, so they
+   are kept beside the journal.
+3. `{"Event":{...}}`: every committed event in sequence, in the strict
+   `CommittedEventDto` encoding the gateway journal uses (protocol.md).
+
+Nothing is regenerated on import, because a live walk has no pinned
+simulator. The file holds no video, depth image, raw GPS, motion or
+orientation sample, and no indoor georeference. It does hold the walk's
+positions, the anchor (a real location in GPS mode) and the mapped room
+layout. The warning stays beside the button even if export fails. A session
+that is not anchored yet cannot be exported.
+
+In the Map app, **Open live walk** (Session panel) reads the file as strict
+UTF-8 up to 32 MiB and sends it to the core as a capture. The core checks the
+size, the manifest digest, a 256 KiB line bound, that the header comes first
+and once, the fixed live site bounds and every pose's position and order.
+Before building checkpoints it accepts at most 200,000 events, limited to
+clock advances and `phone-live-depth` observations of at most 4,096 distinct
+in-site chunks. Replacements of the same chunk use one slot. The core then
+rebuilds the journal with `Authority::restore`, so every event passes the
+shared reducer in sequence. Poses must be reachable by the restored clock.
+Fixes in the same tick retain admission order, with the last fix giving the
+camera position. A failed **Open live walk** leaves the current capture and
+its state hash unchanged. The walk opens
+read-only like a [phone capture](phone-replay.md): scrub, step, inspect and
+compute the state hash. It is in memory only. The Session panel names the
+frame and the observation sources in the journal (`phone-live-depth`
+chunks), and the map draws the trail up to the shown tick as a cyan line
+(the newest 512 points per update). The walk's scene coordinates are drawn at
+the Map app's own site anchor; the walk's GPS anchor is not used to place it.
+
+`node web/scripts/test-live-walk-export.mjs` (with the live server as
+above) maps a synthetic room in `live.html`, downloads the walk, opens it in
+the Map app on the same server and checks the same chunk count, the same
+state hash, the provenance, the warning after an export failure and that
+changing one byte leaves the previously opened walk intact on refusal.
+
 ## Contract questions
 
 - Re-hello: a reconnect or page reload cannot continue a session, because
