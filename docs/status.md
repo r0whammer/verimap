@@ -362,6 +362,20 @@ Phone-path tracking: #63. Simulated LiDAR
 
 ## Resilience and recorded replay
 
+- **Interrupted offline update (#93): cause still unknown.** CI failed
+  three times when `offline.spec.ts` still saw the partial bundle cache
+  after an interrupted update. The failures predate #95, which polls for
+  up to 10 s, and the test has not failed since. Locally, 90 runs under
+  CPU load were clean (WSL2, Nix Chromium). A probe found that this
+  Chromium build does not recreate a deleted cache when a write lands
+  late, so the late-write explanation given in #94 is not confirmed. The
+  check added in #98, meant to cut the download only after a partial
+  cache exists, passed at once because `page.waitForFunction` does not
+  await an async predicate. It now uses `expect.poll`. The test attaches
+  a DevTools-protocol log of worker states, cache-list changes and the
+  browser's own cache names, so a future CI failure records which step
+  went wrong ([offline](offline.md#tests)).
+
 - In the desktop Session panel, **Open phone capture** accepts a local
   [phone-v1 file](phone-replay.md) up to 4 MiB (#76). The read-only scene
   starts at the end. Play restarts from the beginning. The cyan dot
