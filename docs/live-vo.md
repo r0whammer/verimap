@@ -9,7 +9,8 @@ rendered frames in Node and headless Chromium. **It has not been tested
 with a real phone or real video.**
 
 It is off by default. Check **Visual odometry (experimental)** in the map
-panel to start it. It runs only in the indoor (local) map. Unchecking it
+panel to start it. It runs only in the indoor (local) map with live video,
+not in a replay or a restored read-only saved walk. Unchecking it
 reports tracking `lost` once, so the trail holds still and depth frames
 from after that point are refused instead of being placed at a position
 nobody measures. Checking it again starts a new segment (`reset: true`).
@@ -73,10 +74,13 @@ The final `lost` report when the spike is switched off is not handed back:
 if the map refuses it, the controller retries it every 200 ms, up to 25
 times, before the spike counts as stopped (and before it can be switched
 on again). If it never gets through, the status line says `loss not
-delivered: the map may hold the last pose`. If the estimator worker
-crashes after a delivered pose, the controller sends that `lost` report
-itself (same retries), stops asking the frame tap for frames, and shows
-`error — estimator worker failed`.
+delivered: the map may hold the last pose`, including after the spike is
+switched off. If the estimator worker crashes after a delivered pose, the
+controller sends that `lost` report itself (same retries), stops asking
+the frame tap for frames, and shows `error — estimator worker failed`. It
+does the same when the estimator stops with nothing to report while the
+last message the map accepted was a pose: the estimator's own loss was
+refused just before the stop, and its notice of that came too late.
 
 ## Tracking states
 
@@ -90,17 +94,23 @@ itself (same retries), stops asking the frame tap for frames, and shows
 so the Rust session starts a new segment at the last placed position.
 Motion during the loss is lost, not invented. Frames more than 1 s apart,
 or with a different size, camera model or camera height, are not
-compared: that is a loss, and the newer frame becomes the reference. The
-Rust session therefore never sees one tracking interval across the gap,
-and depth captured in it is not placed.
+compared: that is a loss, and the newer frame becomes the reference.
+
+A loss is stamped 1 µs after the previous frame's capture time, not at
+the frame that revealed it: no motion was measured after the previous
+frame. The Rust session closes the tracking interval there, so it never
+sees one interval across a gap, and depth captured inside it is refused
+as `tracking_lost` instead of being placed at the last pose. Depth that
+was already placed before the loss report arrived (a frame captured in
+the gap but processed earlier) is not retracted.
 
 ## Bounded CPU
 
 - The frame tap hands the spike its own copy of each sampled frame (5
   frames/s cap, 320 × 240) only while the checkbox is on, even while the
   depth processor is busy. With the box off, no pixels are copied.
-- The controller also caps at 5 frames/s (with 25 % slack for the tap's
-  timing jitter). At most one frame is in the worker and
+- The controller also caps at 5 frames/s (with 10 % slack for the tap's
+  timing jitter: at most 5.5 frames/s). At most one frame is in the worker and
   at most one waits for its orientation. A newer frame replaces the waiting
   one, and the replacement is counted as `dropped (busy)`. Nothing queues.
 - The status line under the map shows the state, the reason, agreeing

@@ -616,7 +616,9 @@ const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
  * and returns { message (JSON text or null), state, reason, ... }.
  * Messages: a `lost` report when evidence fails or two consecutive frames
  * cannot be compared (a gap over `maxGapUs`, or a changed size, camera model
- * or height), once per loss, and a pose after every successful pair. The first pose after a loss starts a new
+ * or height), once per loss, and a pose after every successful pair. A loss
+ * is stamped 1 µs after the previous frame (if any), so the map's tracking
+ * interval ends where measurement ended. The first pose after a loss starts a new
  * segment (`reset: true`): motion during the loss is lost, not invented.
  */
 export function createEstimator(options = {}) {
@@ -697,6 +699,11 @@ export function createEstimator(options = {}) {
         return { message: null, state, reason: 'capture time missing or not increasing' };
       lastTUs = tUs;
       stats.frames += 1;
+      // A loss is stamped just after the last frame that was compared, not
+      // at this frame: nothing measured the motion in between, so the map
+      // must not place depth captured there at the last pose. Every earlier
+      // message is at or before that frame's time.
+      const lossUs = previous ? previous.tUs + 1 : tUs;
       const valid =
         Number.isInteger(width) &&
         Number.isInteger(height) &&
@@ -710,11 +717,11 @@ export function createEstimator(options = {}) {
         heightM <= 3;
       if (!valid) {
         previous = undefined;
-        return lose(tUs, 'invalid frame or camera model');
+        return lose(lossUs, 'invalid frame or camera model');
       }
       if (!Array.isArray(quat) || quat.length !== 4 || !quat.every(Number.isFinite)) {
         previous = undefined;
-        return lose(tUs, 'no orientation near the frame time');
+        return lose(lossUs, 'no orientation near the frame time');
       }
       const R = quatMatrix(quat);
       const K = { fx: camera.fx, fy: camera.fy, cx: camera.cx - 0.5, cy: camera.cy - 0.5 };
@@ -737,7 +744,7 @@ export function createEstimator(options = {}) {
         const reason = sameCamera
           ? `${((tUs - prev.tUs) / 1e6).toFixed(1)} s since the last frame`
           : 'frame size, camera model or height changed';
-        return lose(tUs, reason, extra);
+        return lose(lossUs, reason, extra);
       }
       // Track the previous corners, seeded by the rotation-only prediction.
       const matches = [];
@@ -767,7 +774,7 @@ export function createEstimator(options = {}) {
           heightM,
           points: seed(pyramid, R, K, heightM),
         };
-        return lose(tUs, reason, { tracks: matches.length, ...extra });
+        return lose(lossUs, reason, { tracks: matches.length, ...extra });
       };
       if (matches.length < o.minTracks)
         return fail(`few floor features (${matches.length} < ${o.minTracks})`, { inliers: 0 });

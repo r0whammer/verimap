@@ -1,4 +1,4 @@
-/* global document, ImageData */
+/* global document, ImageData, MutationObserver */
 // Experimental visual odometry → live map, end to end in Chromium without a
 // phone (docs/live-vo.md): a fake sensor channel feeds the real map worker
 // and WASM core, the estimator runs in its real worker, and ray-cast frames
@@ -8,7 +8,10 @@
 // assumed at the start; on, the trail moves north; off again, tracking is
 // reported lost and the trail holds still.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
+import { depthFrame } from '../public/live-map.mjs';
+import { createEstimator, matrixQuat } from '../public/live-vo.mjs';
 import { cameraRotation, pinhole, renderFrame } from './live-vo-synth.mjs';
 
 const W = 320;
@@ -38,6 +41,116 @@ const orientation = (seq, tUs) =>
     absolute: false,
     quat_xyzw: deviceQuat,
   });
+
+// A gap between frames, through the real WASM core (the map worker's
+// LiveIngest): the estimator tracks frames at 0.2–0.4 s, then sees frames
+// at 1.7 and 1.8 s. Its loss is stamped just after 0.4 s, so a depth frame
+// captured inside the gap (1.0 s) is refused as tracking_lost instead of
+// being placed at the last pose; one captured while tracking is placed.
+// Depth committed before a late loss report arrives is not retracted.
+{
+  const { initSync, LiveIngest } = await import('../src/wasm/verimap_core.js');
+  initSync({
+    module: await readFile(new URL('../src/wasm/verimap_core_bg.wasm', import.meta.url)),
+  });
+  const session = LiveIngest.local();
+  const offer = (messages) => {
+    session.offer(messages);
+    return JSON.parse(session.drain());
+  };
+  const offerDepth = (tUs, counter) => {
+    session.offerDepth(
+      depthFrame(
+        { grid: depthGrid() },
+        { width: 32, height: 24, camera: { fx: 24, fy: 24 }, time: { phoneCaptureUs: tUs } },
+        { counter, cameraHeightM: 1.4 },
+      ).json,
+    );
+    return JSON.parse(session.drain());
+  };
+  try {
+    offer([
+      JSON.stringify({
+        v: 1,
+        kind: 'hello',
+        source: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        clock: 'phone-perf',
+        wall_unix_ms: '1765800000000',
+        t_us: String(T0),
+        ua: 'test',
+      }),
+      ...Array.from({ length: 19 }, (_, i) => orientation(i, T0 + 100_000 * (i + 1))),
+    ]);
+    const estimator = createEstimator();
+    const messages = [
+      [0, 0.2],
+      [1, 0.3],
+      [2, 0.4],
+      [3, 1.7],
+      [4, 1.8],
+    ]
+      .map(([i, t]) =>
+        estimator.step({
+          image: renderFrame({ width: W, height: H, camera, R, C: [0, STEP_M * i, 1.4] }),
+          width: W,
+          height: H,
+          camera,
+          tUs: T0 + Math.round(t * 1e6),
+          quat: matrixQuat(R),
+          heightM: 1.4,
+        }),
+      )
+      .map((r) => r.message)
+      .filter(Boolean);
+    assert.deepEqual(
+      messages.map((m) => [JSON.parse(m).tracking, JSON.parse(m).t_us]),
+      [
+        ['tracking', String(T0 + 300_000)],
+        ['tracking', String(T0 + 400_000)],
+        ['lost', String(T0 + 400_001)],
+        ['tracking', String(T0 + 1_800_000)],
+      ],
+    );
+    for (const m of messages) {
+      const answer = offer([m]);
+      assert.equal(answer.rejected?.length ?? 0, 0, JSON.stringify(answer));
+    }
+    const status = JSON.parse(session.status());
+    assert.deepEqual(
+      [status.relative.poses, status.relative.lost, status.relative.resets],
+      ['3', '1', '1'],
+      JSON.stringify(status.relative),
+    );
+    const inGap = offerDepth(T0 + 1_000_000, 1);
+    assert.equal(inGap.reject?.code, 'tracking_lost', JSON.stringify(inGap.reject));
+    assert.equal(inGap.cells, 0);
+    const tracked = offerDepth(T0 + 350_000, 2);
+    assert.equal(tracked.reject, null, JSON.stringify(tracked.reject));
+    assert.ok(tracked.cells > 0);
+    console.log('Live VO: depth inside a frame gap is refused as tracking_lost: passed.');
+  } finally {
+    session.free();
+  }
+}
+// The depth model's pooled grid for the camera at PITCH_DEG: floor 1.4 m
+// below, a wall 4.5 m north (as in test-live-depth-map.mjs).
+function depthGrid() {
+  const beta = -((90 + PITCH_DEG) * Math.PI) / 180;
+  const values = new Float32Array(32 * 24);
+  for (let i = 0; i < values.length; i++) {
+    const y0 = (Math.floor(i / 32) + 0.5 - 12) / 24;
+    const y = y0 * Math.cos(beta) - Math.sin(beta);
+    const z = y0 * Math.sin(beta) + Math.cos(beta);
+    let depth = Infinity;
+    if (z < 0) depth = 1.4 / -z;
+    if (y > 0) {
+      const wall = 4.5 / y;
+      if (wall < depth && wall * z >= -1.4 && wall * z <= 1.1) depth = wall;
+    }
+    values[i] = 2 / depth + 0.1;
+  }
+  return { width: 32, height: 24, values };
+}
 
 const base = process.env.LIVE_URL ?? 'https://127.0.0.1:4417';
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
@@ -82,13 +195,13 @@ try {
 
   let seq = 1;
   // One orientation just after the frame's capture time, then the frame,
-  // with its phone capture time; spaced above the 5 frames/s cap.
+  // with its phone capture time; spaced at least 200 ms apart (5 frames/s).
   async function offer(i) {
     page.evaluate(
       (data) => globalThis.channel.dispatchEvent(new MessageEvent('message', { data })),
       orientation(seq++, frameUs(i) + 20_000),
     );
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(200);
     return page.evaluate(
       ({ pixels, W, H, camera, tUs }) => {
         const bytes = Uint8ClampedArray.from(atob(pixels), (c) => c.charCodeAt(0));
@@ -170,8 +283,99 @@ try {
   assert.equal(await offer(FRAMES - 1), false);
   await page.waitForTimeout(400);
   assert.equal(await status(), held);
-  assert.deepEqual(failures, []);
   console.log('Live VO: off by default, trail moves when on, holds when off: passed.');
+
+  // A new map whose transport refuses everything once told to: the final
+  // loss report is retried while stopping (the line says so), and when it
+  // never gets through the line says so instead of claiming the trail holds.
+  await page.evaluate(
+    async (messages) => {
+      const { attachLiveMap } = await import('/live-map.mjs');
+      const { createVoController } = await import('/live-vo-client.mjs');
+      globalThis.map();
+      const channel = new EventTarget();
+      globalThis.channel = channel;
+      globalThis.lines = [];
+      new MutationObserver((records) =>
+        records.forEach((r) => r.addedNodes.forEach((n) => globalThis.lines.push(n.textContent))),
+      ).observe(document.querySelector('#map-vo-status'), { childList: true });
+      globalThis.map = attachLiveMap(channel, {
+        createVo: (options) =>
+          createVoController({
+            ...options,
+            retries: 3,
+            retryMs: 100,
+            inject: (text) => !globalThis.refuseVo && options.inject(text),
+          }),
+      });
+      for (const data of messages) channel.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    [hello, orientation(seq++, T0 + 100_000)],
+  );
+  await page.waitForFunction(() =>
+    document.querySelector('#map-status').textContent.includes('Local frame'),
+  );
+  await page.locator('#map-vo').check();
+  for (let i = 3; i < 7; i++) {
+    assert.equal(await offer(i), true);
+    await page.waitForFunction(
+      (n) => {
+        const m = /(\d+) frames/.exec(document.querySelector('#map-vo-status').textContent);
+        return m && Number(m[1]) >= n;
+      },
+      i - 2,
+      { timeout: 10_000 },
+    );
+  }
+  await page.waitForFunction(
+    () => document.querySelector('#map-status').textContent.includes('Visual tracking'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.evaluate(() => (globalThis.refuseVo = true));
+  await page.locator('#map-vo').uncheck();
+  await page.waitForFunction(
+    () => document.querySelector('#map-vo-status').textContent.startsWith('Visual odometry off;'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(
+    await voLine(),
+    'Visual odometry off; loss not delivered: the map may hold the last pose.',
+  );
+  const lines = await page.evaluate(() => globalThis.lines);
+  assert.ok(
+    lines.some((line) => line.includes('retrying the loss report')),
+    lines.join('\n'),
+  );
+  assert.doesNotMatch(await status(), /Tracking lost/);
+  console.log('Live VO: an undelivered final loss is retried and reported: passed.');
+
+  // A read-only saved walk has no live video: VO stays off and disabled.
+  const restored = await page.evaluate(async () => {
+    const { attachLiveMap } = await import('/live-map.mjs');
+    globalThis.map();
+    const box = document.querySelector('#map-vo');
+    globalThis.map = attachLiveMap(new EventTarget(), { restore: true });
+    const disabled = box.disabled;
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    const result = {
+      disabled,
+      wantsFrames: globalThis.map.wantsFrames(),
+      line: document.querySelector('#map-vo-status').textContent,
+    };
+    box.checked = false;
+    globalThis.map();
+    return result;
+  });
+  assert.deepEqual(restored, {
+    disabled: true,
+    wantsFrames: false,
+    line: 'Visual odometry needs live video.',
+  });
+  assert.deepEqual(failures, []);
+  console.log('Live VO: disabled for a restored saved walk: passed.');
 } finally {
   await browser.close();
 }

@@ -231,7 +231,7 @@ function frameAt(i, pose, extra = {}) {
     kind: 'relative_pose',
     source: VO_SOURCE,
     seq: '2',
-    t_us: '7300000',
+    t_us: '7200001',
     tracking: 'lost',
     reset: false,
     position_m: null,
@@ -250,10 +250,12 @@ function frameAt(i, pose, extra = {}) {
   const noQuat = e.step(frameAt(7, { ...still, t: 0.7 }, { quat: null }));
   assert.equal(JSON.parse(noQuat.message).tracking, 'lost');
   assert.match(noQuat.reason, /no orientation/);
+  assert.equal(JSON.parse(noQuat.message).t_us, '7600001', 'just after the last compared frame');
   e.notDelivered();
   const badCamera = e.step(frameAt(8, { ...still, t: 0.8 }, { heightM: 5 }));
   assert.equal(JSON.parse(badCamera.message).seq, '5', 'undelivered loss is reported again');
   assert.match(badCamera.reason, /invalid/);
+  assert.equal(JSON.parse(badCamera.message).t_us, '7800000', 'no frame to compare with');
   const sky = createEstimator();
   sky.step(frameAt(0, { ...still, pitch: -20 }));
   const level = sky.step(frameAt(1, { ...still, t: 0.1, pitch: -20 }));
@@ -270,6 +272,7 @@ function frameAt(i, pose, extra = {}) {
   const gapLost = gap.step(frameAt(1, { ...still, t: 1.5 }));
   assert.equal(JSON.parse(gapLost.message).tracking, 'lost');
   assert.equal(gapLost.reason, '1.5 s since the last frame');
+  assert.equal(JSON.parse(gapLost.message).t_us, '7000001', 'the gap is not tracked');
   const gapPose = JSON.parse(gap.step(frameAt(2, { ...still, t: 1.6, C: [0, 0.05, 1.4] })).message);
   assert.deepEqual([gapPose.tracking, gapPose.reset], ['tracking', true]);
   // A changed camera height (or size or camera model) likewise.
@@ -303,7 +306,9 @@ function frameAt(i, pose, extra = {}) {
       ['tracking', true],
     ],
   );
-  assert.equal(m[2].t_us, String(T0 + 1_400_000));
+  // Stamped just after the last compared frame (0.2 s), not at 1.4 s: the
+  // map must not place depth captured inside the gap.
+  assert.equal(m[2].t_us, String(T0 + 200_001));
   close(m[1].position_m[1], 0.1, 0.01, 'before the gap');
   close(m[3].position_m[1], 0.05, 0.01, 'after the gap: a new segment origin');
   assert.equal(e.stats().resets, 2);
@@ -696,6 +701,59 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
     assert.equal(c.injected.length, 0);
     assert.equal(dead.alive(), false);
     await dead.stop();
+  }
+  // Review race: stop() is queued while the worker steps a frame that ends
+  // in a loss (a 3 s gap). The map refuses that loss; the worker's estimator
+  // then believes tracking is already lost and stops with nothing to say,
+  // and the 'undelivered' notice arrives after it has gone. The segment the
+  // map heard is still open, so the controller sends the loss itself, just
+  // after the last delivered pose, and retries it.
+  {
+    const c = await tracked({ retries: 3 });
+    c.vo.orientation(orient(31, 50_000));
+    clock += 1000;
+    c.vo.frame(input(31));
+    assert.equal(c.worker.posted.at(-1).type, 'frame');
+    c.accept = false;
+    const done = settled(c.vo.stop());
+    await flush();
+    const refused = c.injected[1];
+    assert.deepEqual(
+      [refused.seq, refused.t_us, refused.tracking],
+      ['1', String(T0 + 100_001), 'lost'],
+    );
+    const closing = c.injected.at(-1);
+    assert.deepEqual(
+      [c.injected.length, closing.seq, closing.t_us, closing.tracking],
+      [3, '2', String(T0 + 100_001), 'lost'],
+    );
+    assert.equal(c.vo.summary().lossPending, true);
+    assert.equal(done(), false, 'the loss is owed');
+    c.accept = true;
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(done(), true);
+    assert.deepEqual(
+      [c.injected.at(-1).seq, c.vo.summary().lossPending, c.vo.summary().lossUndelivered],
+      ['2', false, false],
+    );
+    assert.equal(c.vo.summary().nextSeq, 3);
+  }
+  // The same race when nothing was delivered after a loss: no extra report.
+  {
+    const c = await tracked();
+    c.vo.orientation(orient(31, 50_000));
+    clock += 1000;
+    c.vo.frame(input(31));
+    await c.vo.stop();
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [
+        ['0', 'tracking'],
+        ['1', 'lost'],
+      ],
+    );
   }
 }
 console.log(

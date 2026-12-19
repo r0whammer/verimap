@@ -490,9 +490,13 @@ export function saveSummary(report) {
  * Attaches the map to a sensor channel. `save()` gives the worker's save
  * options for each new map and `onSave(report, map)` receives its save
  * reports (live-walk.mjs). With `restore`, the saved walk is re-executed
- * read-only instead and `channel` is ignored.
+ * read-only instead and `channel` is ignored. `createVo` makes the visual
+ * odometry controller (tests wrap it).
  */
-export function attachLiveMap(channel, { replay = false, restore = false, save, onSave } = {}) {
+export function attachLiveMap(
+  channel,
+  { replay = false, restore = false, save, onSave, createVo = createVoController } = {},
+) {
   const panel = document.querySelector('#map-panel');
   const saveLine = document.querySelector('#map-save');
   const status = document.querySelector('#map-status');
@@ -550,7 +554,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   let vo,
     voStopping,
     voSeq = 0;
-  if (voBox) voBox.disabled = replay;
+  if (voBox) voBox.disabled = replay || restore;
   function stopWorker() {
     trace?.end();
     trace = undefined;
@@ -612,7 +616,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   // checked. Its relative poses join the sensor stream like any producer's.
   function startVo() {
     if (closed || vo || !voBox?.checked) return;
-    if (replay) {
+    if (replay || restore) {
       voLine.textContent = 'Visual odometry needs live video.';
       return;
     }
@@ -620,11 +624,12 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       voLine.textContent = 'Visual odometry (experimental) works only in the indoor map.';
       return;
     }
-    const own = createVoController({
+    const own = createVo({
       firstSeq: voSeq,
       inject: relativePose,
       onUpdate(summary) {
-        if (vo !== own) return;
+        // While stopping, its retries and their outcome still show.
+        if (vo !== own && voStopping !== own) return;
         voSeq = summary.nextSeq;
         voLine.textContent = voSummary(summary);
       },
@@ -646,8 +651,11 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       if (voStopping !== own) return;
       voStopping = undefined;
       if (current !== generation) return;
-      voSeq = Math.max(voSeq, own.summary().nextSeq);
-      voLine.textContent = 'Visual odometry off; the trail holds still.';
+      const last = own.summary();
+      voSeq = Math.max(voSeq, last.nextSeq);
+      voLine.textContent = last.lossUndelivered
+        ? 'Visual odometry off; loss not delivered: the map may hold the last pose.'
+        : 'Visual odometry off; the trail holds still.';
       startVo();
     });
   }

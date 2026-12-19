@@ -12,7 +12,8 @@
 // counted as dropped. Nothing queues.
 //
 // The map must hear that tracking ended: a final `lost` report (from stop(),
-// or made here when the worker crashes after a delivered pose) that the map
+// or made here when the worker crashes after a delivered pose, or when the
+// estimator's own loss was refused just before it stopped) that the map
 // refuses is retried every `retryMs`, up to `retries` times, before stop()
 // resolves; the status line says so if it never got through.
 import { VO_SOURCE, orientationAt } from './live-vo.mjs';
@@ -84,22 +85,7 @@ export function createVoController(options) {
     pending = undefined;
     // The map would keep placing depth at the last pose: tell it tracking
     // ended, as the estimator's stop() would have.
-    if (segmentOpen)
-      deliver(
-        JSON.stringify({
-          v: 1,
-          kind: 'relative_pose',
-          source: VO_SOURCE,
-          seq: String(nextSeq),
-          t_us: String(lastTUs + 1),
-          tracking: 'lost',
-          reset: false,
-          position_m: null,
-          quat_xyzw: null,
-          sigma_m: null,
-        }),
-        true,
-      );
+    if (segmentOpen) deliver(closingLoss(), true);
     settle();
     update();
   };
@@ -121,6 +107,24 @@ export function createVoController(options) {
     travelledM: last.travelledM ?? 0,
   });
   const update = () => onUpdate?.(summary());
+
+  // A loss just after the last delivered message, made here when the
+  // estimator cannot (crashed) or did not (its own loss was refused) close
+  // the segment the map still believes open.
+  function closingLoss() {
+    return JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: VO_SOURCE,
+      seq: String(nextSeq),
+      t_us: String(lastTUs + 1),
+      tracking: 'lost',
+      reset: false,
+      position_m: null,
+      quat_xyzw: null,
+      sigma_m: null,
+    });
+  }
 
   function sent(parsed) {
     counts.sent += 1;
@@ -173,7 +177,11 @@ export function createVoController(options) {
     if (data?.type === 'stopped') {
       worker?.terminate();
       worker = undefined;
-      deliver(data.message, true);
+      // The estimator reports nothing when it believes tracking is already
+      // lost, but that loss may have been refused just before the stop (its
+      // 'undelivered' notice then arrives too late). What the map heard
+      // decides: a segment still open from delivered messages gets a loss.
+      deliver(data.message ?? (segmentOpen ? closingLoss() : null), true);
       settle();
       update();
       return;
@@ -246,8 +254,9 @@ export function createVoController(options) {
       if (!worker || stopping) return;
       counts.offered += 1;
       const at = now();
-      // The frame tap already paces frames near maxFps: allow its jitter.
-      if (at - lastAccepted < 750 / maxFps) {
+      // The frame tap already paces frames near maxFps: allow its jitter,
+      // but at most 10 % over the cap.
+      if (at - lastAccepted < 1000 / (maxFps * 1.1)) {
         counts.rateSkipped += 1;
         return;
       }
