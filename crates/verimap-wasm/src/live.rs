@@ -93,9 +93,45 @@ impl LiveIngest {
         to_json(&self.session.push_depth(frame))
     }
 
+    /// Committed events in the live scene journal; 0 before anchoring.
+    #[wasm_bindgen(js_name = journalLen)]
+    pub fn journal_len(&self) -> usize {
+        self.journal().len()
+    }
+
+    /// Committed events from `offset` on, as a JSON array in the local
+    /// storage v1 record encoding (`storage.rs`), so a saved walk can be
+    /// compared byte for byte when its inputs are re-executed.
+    #[wasm_bindgen(js_name = journalSince)]
+    pub fn journal_since(&self, offset: usize) -> String {
+        let events = self.journal().get(offset..).unwrap_or_default();
+        serde_json::Value::Array(events.iter().map(crate::storage::record).collect()).to_string()
+    }
+
+    fn journal(&self) -> &[verimap_domain::CommittedEvent] {
+        self.session.authority().map_or(&[], |a| a.journal())
+    }
+
     /// The current `LiveStatusDto` as JSON.
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
+    }
+
+    /// The walk so far as a session file for the Map app
+    /// (docs/live-ingest.md#walk-export), or why it cannot be exported.
+    #[wasm_bindgen(js_name = exportWalk)]
+    pub fn export_walk(&self) -> Result<String, String> {
+        self.session.export_walk().map_err(|e| e.to_string())
+    }
+
+    /// Surface chunks in the live scene, 0 before the anchor.
+    #[wasm_bindgen(js_name = chunkCount)]
+    pub fn chunk_count(&self) -> u32 {
+        let chunks = self
+            .session
+            .authority()
+            .map_or(0, |a| a.store().chunks().count());
+        u32::try_from(chunks).unwrap_or(u32::MAX)
     }
 }
 
@@ -148,5 +184,34 @@ mod tests {
         let depth: Value = serde_json::from_str(&live.push_depth("{}")).unwrap();
         assert_eq!(depth["type"], "depth");
         assert_eq!(depth["reject"]["code"], "malformed");
+    }
+
+    #[test]
+    fn journal_records_match_the_storage_encoding() {
+        let gps = LiveIngest::new().unwrap();
+        assert_eq!((gps.journal_len(), gps.journal_since(0)), (0, "[]".into()));
+        let mut live = LiveIngest::local().unwrap();
+        let hello = r#"{"v":1,"kind":"hello","source":"a1b2c3d4e5f60718293a4b5c6d7e8f90","clock":"phone-perf","wall_unix_ms":"1765800000000","t_us":"5000000","ua":"test"}"#;
+        let motion = r#"{"v":1,"kind":"motion","seq":"0","t_us":"5300000","accel_mps2":[0,0,0],"accel_incl_gravity_mps2":[0,9.8,0],"gyro_rps":[0,0,0],"interval_ms":16}"#;
+        live.push(vec![hello.into(), motion.into()]);
+        let len = live.journal_len();
+        assert!(len > 0);
+        let all: Vec<Value> = serde_json::from_str(&live.journal_since(0)).unwrap();
+        assert_eq!(all.len(), len);
+        assert_eq!((&all[0][0], &all[0][1]), (&Value::from(1), &Value::from(1)));
+        let tail: Vec<Value> = serde_json::from_str(&live.journal_since(len - 1)).unwrap();
+        assert_eq!(tail, all[len - 1..]);
+        assert_eq!(live.journal_since(len + 5), "[]");
+    }
+
+    #[test]
+    fn exports_a_walk_once_anchored() {
+        let waiting = LiveIngest::new().unwrap();
+        assert!(waiting.export_walk().unwrap_err().contains("anchor"));
+        assert_eq!(waiting.chunk_count(), 0);
+        let local = LiveIngest::local().unwrap();
+        assert_eq!(local.chunk_count(), 0);
+        let walk = local.export_walk().unwrap();
+        assert!(walk.starts_with("VeriMap-walk/1 "), "{walk}");
     }
 }

@@ -10,6 +10,9 @@ const port = Number(process.env['VERIMAP_E2E_PORT'] ?? 4173);
 // start, so they inherit it.
 process.env['VERIMAP_E2E_GATEWAY_PORT'] ??= String(port + 1);
 const gatewayPort = Number(process.env['VERIMAP_E2E_GATEWAY_PORT']);
+// The same test file serves the app through scripts/live-server.mjs over TLS
+// here, with its gateway proxy on.
+process.env['VERIMAP_E2E_LIVE_PORT'] ??= String(port + 2);
 const chromium = {
   launchOptions: {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],

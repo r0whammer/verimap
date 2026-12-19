@@ -50,6 +50,7 @@ export function Timeline({
   const reviewing = timeline?.mode === 'review';
   // A recorded capture is always a read-only journal prefix; its end stands in for live.
   const capture = timeline?.capture != null;
+  const walk = timeline?.capture?.walk != null;
   const atLive = timeline !== null && timeline.tick === timeline.live_tick;
   const value = timeline ? sliderValue(timeline.tick) : null;
   const max = timeline ? sliderValue(timeline.live_tick) : null;
@@ -104,7 +105,13 @@ export function Timeline({
             className={`mode-badge mode-${capture ? 'capture' : (timeline?.mode ?? 'live')}`}
             data-testid="timeline-mode"
           >
-            {capture ? 'Phone capture' : reviewing ? 'Reviewing history' : 'Live'}
+            {walk
+              ? 'Live walk'
+              : capture
+                ? 'Phone capture'
+                : reviewing
+                  ? 'Reviewing history'
+                  : 'Live'}
           </span>
         )}
         {reviewing && (
@@ -147,7 +154,9 @@ export function Timeline({
               {timeline.capture.known_cells} observed{' '}
               {timeline.capture.known_cells === '1' ? 'cell' : 'cells'}
             </strong>{' '}
-            at local origin, no surveyed or GPS alignment. Cyan dot marks camera.
+            {walk
+              ? 'in the walk’s own frame, drawn at this site’s anchor. Cyan line and dot mark the phone.'
+              : 'at local origin, no surveyed or GPS alignment. Cyan dot marks camera.'}
           </p>
           <button type="button" disabled={frozen} onClick={onCloseCapture}>
             Back to demo session

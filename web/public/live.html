@@ -231,9 +231,17 @@
         margin-top: 0.35rem;
         font-size: 0.85rem;
       }
+      #walk-warning,
+      #walk-status {
+        display: block;
+        margin-top: 0.35rem;
+        font-size: 0.85rem;
+      }
       #map-status,
       #map-ingest,
-      #map-vo-status {
+      #map-vo-status,
+      #walk-warning,
+      #walk-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
       }
@@ -258,13 +266,15 @@
       details p {
         font-size: 0.95rem;
       }
-      #record-panel {
+      #record-panel,
+      #walk-panel {
         margin-top: 1rem;
         padding: 1rem;
         border: 1px solid #284351;
         border-radius: 1rem;
         background: #102533;
       }
+      #walk-panel .row,
       #record-panel .row {
         display: flex;
         flex-wrap: wrap;
@@ -272,6 +282,7 @@
         gap: 0.75rem;
         margin: 0.65rem 0;
       }
+      #walk-panel label,
       #record-panel label {
         display: inline-flex;
         align-items: center;
@@ -296,12 +307,26 @@
         opacity: 0.5;
         cursor: not-allowed;
       }
+      #map-save {
+        display: block;
+        margin-top: 0.35rem;
+        font-size: 0.85rem;
+        overflow-wrap: anywhere;
+      }
+      #map-save[data-state='failed'],
+      #map-save[data-state='full'],
+      #map-save[data-state='restore-failed'] {
+        color: #ffb4a8;
+        font-weight: 600;
+      }
+      #saved-walk-status,
       #record-status,
       #replay-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
         overflow-wrap: anywhere;
       }
+      #walk-panel p,
       #record-panel p {
         font-size: 0.9rem;
       }
@@ -442,10 +467,40 @@
         <output id="map-status"></output>
         <output id="map-ingest" aria-live="polite"></output>
         <output id="map-vo-status" aria-live="polite"></output>
+        <output id="map-save" aria-live="polite"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
+      <p id="walk-export">
+        <button id="walk-save" type="button" aria-describedby="walk-warning">
+          Download walk for the Map app
+        </button>
+        <span id="walk-warning"
+          >The file holds this walk's positions, its anchor (a real location in GPS mode) and the
+          mapped room layout. No video or depth images.</span
+        >
+        <output id="walk-status" aria-live="polite"></output>
+      </p>
     </aside>
     <aside id="sensors" hidden></aside>
+    <aside id="walk-panel" aria-labelledby="walk-title">
+      <strong id="walk-title">Saved walk</strong>
+      <div class="row">
+        <label
+          ><input id="saved-walk-save" type="checkbox" checked autocomplete="off" /> Save the live
+          map in this browser</label
+        >
+        <button id="walk-view" hidden>View saved walk</button>
+        <button id="walk-keep" hidden>Keep saved walk</button>
+        <button id="walk-discard" hidden>Discard saved walk</button>
+        <button id="walk-download" hidden>Download saved inputs</button>
+        <output id="saved-walk-status" aria-live="polite">Checking browser storage…</output>
+      </div>
+      <p>
+        Keeps the latest live map's sensor readings and depth grids (no video) in this browser, up
+        to 32 MiB, so a reload can show it again read-only. It may reveal your location and room
+        layout: discard it when you are done. Replays are never saved.
+      </p>
+    </aside>
     <aside id="record-panel" aria-labelledby="record-title">
       <strong id="record-title">Sensor recording</strong>
       <div class="row">
@@ -493,7 +548,7 @@
     <footer>
       <output id="status">Starting pairing…</output>
       <div id="frame-tap"></div>
-      <span>Local video · No audio · Sensors recorded only when asked</span>
+      <span>Local video · No audio · Latest map saved in this browser unless turned off</span>
     </footer>
   </body>
 </html>

@@ -4,9 +4,18 @@ import {
   CLASS_LABEL,
   FRESHNESS_LABEL,
   GATEWAY_STATE_LABEL,
+  WALK_ORIGIN,
   gatewayDetail,
   pendingLabel,
 } from './labels.ts';
+
+describe('walk origin labels', () => {
+  it('says whether a walk is indoor or GPS anchored', () => {
+    expect(Object.keys(WALK_ORIGIN).sort()).toEqual(['configured', 'first_fix', 'local_nominal']);
+    expect(WALK_ORIGIN.local_nominal).toMatch(/^Indoor/);
+    expect(WALK_ORIGIN.first_fix).toMatch(/^GPS/);
+  });
+});
 
 describe('freshness labels', () => {
   it('names every freshness in words', () => {

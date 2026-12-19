@@ -1,6 +1,6 @@
 # Worker bridge protocol
 
-The messages between the UI thread and the core worker. Version **0.10**.
+The messages between the UI thread and the core worker. Version **0.11**.
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -23,7 +23,7 @@ and first answer, and then between two progress events. A long recovery
 can therefore take longer than 15 s in total, but a stalled one cannot
 hang startup. `recovering` after the handshake fails the session.
 
-The `recovering` event introduced in 0.4 remains part of the 0.10 bridge.
+The `recovering` event introduced in 0.4 remains part of the 0.11 bridge.
 The `gateway` event (0.10, below) is the second unsolicited event.
 
 After the handshake, an `error` with code `internal` stops the writer. The
@@ -78,7 +78,7 @@ select about one in four envelopes independently of sensor randomness.
 including withheld and dropped reports. Ingest outcomes count deliveries
 that reach normalization. The simulator adapter health remains independent.
 
-## Messages (0.10)
+## Messages (0.11)
 
 `open_capture` carries a phone-v1 JSON string in `capture` through the
 bulk WASM entry point (4 MiB maximum). On success the scene is replaced
@@ -87,6 +87,14 @@ frames, observed cells in this prefix and the latest camera centre.
 Positive review steps skip gaps to reach at least the next exposure.
 `go_live` shows the recording end. `close_capture` restores the demo
 view and its original review position. Neither operation writes storage.
+
+Since 0.11, `open_capture` also accepts a live walk file (it starts with
+`VeriMap-walk/`; up to 32 MiB, see
+[walk export](live-ingest.md#walk-export)). Its committed journal is rebuilt
+instead of replayed from observations. `timeline.capture.trail` lists
+camera or phone positions up to the shown tick (newest 512), for phone
+captures too, and `timeline.capture.walk` names a walk's anchor origin,
+dropped poses and the observation sources in its journal.
 
 Requests (UI → core):
 
@@ -137,9 +145,10 @@ the Rust replica (`verimap_domain::Replica` with
 its actions with `fetch` and a `WebSocket` on the page's own origin
 (`/v1/checkpoint`, `/v1/events`, `/v1/stream`, `/v1/commands`). The
 gateway sends no CORS headers, so it must be served from the same origin,
-for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or a TLS
-reverse proxy. Rust decides what to fetch and when to retry. TypeScript
-only moves bytes and reports a monotonic time (`Core.gateway_input`,
+for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or, for a LAN
+phone over TLS, the live server's gateway proxy (docs/demo-lan.md). Rust
+decides what to fetch and when to retry. TypeScript only moves bytes and
+reports a monotonic time (`Core.gateway_input`,
 `Core.gateway_tick`, `Core.gateway_outbox`).
 
 Browsers cannot read the HTTP refusal of a WebSocket upgrade. A stream
@@ -306,7 +315,7 @@ session.
 
 `ProtocolVersion { major, minor }` is defined in `verimap-protocol`
 (`PROTOCOL_VERSION`) and is generated into TypeScript, so the UI and the
-core are built from the same constant. This build speaks **0.10**. The
+core are built from the same constant. This build speaks **0.11**. The
 `recovering` event documented above is part of that version.
 
 - **While `major` is 0**, any change may be incompatible. The core serves

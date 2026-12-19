@@ -310,6 +310,29 @@ pub struct CaptureDto {
     /// Distinct observed one-metre cells in the current view, including
     /// observed-empty cells.
     pub known_cells: U64String,
+    /// Recorded camera or phone positions at or before this tick, oldest
+    /// first: the newest 512 (`CAPTURE_TRAIL_POINTS`) of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trail: Vec<PointMmDto>,
+    /// Set when the capture is a live walk exported from the live viewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walk: Option<WalkCaptureDto>,
+}
+
+/// Most trail positions one scene update carries.
+pub const CAPTURE_TRAIL_POINTS: usize = 512;
+
+/// Where an opened live walk came from (docs/live-ingest.md#walk-export).
+/// Its scene frame is drawn at the demo site's anchor, like a phone capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WalkCaptureDto {
+    /// How the walk's own scene frame was anchored.
+    pub origin: crate::live::LiveAnchorOriginDto,
+    /// Earlier phone positions the recorder no longer held.
+    pub trail_dropped: U64String,
+    /// Distinct observation sources in the journal, sorted. Untrusted text.
+    pub sources: Vec<String>,
 }
 
 /// Where the view is in the session.

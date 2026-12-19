@@ -20,7 +20,9 @@ up to 16 exact browser origins. Explicit entries replace the defaults
 requests with other origins get 403. Non-browser clients can omit Origin.
 **Reads are public to anyone who can reach the port.** Origin filtering
 does not authenticate a client. Commands always require the bearer token,
-even locally. Use a same-origin TLS reverse proxy for browser access.
+even locally. Use a same-origin TLS reverse proxy for browser access, such
+as the live server's loopback-only gateway proxy
+([demo-lan.md](demo-lan.md#connected-mode-on-a-phone-gateway-proxy)).
 The server itself speaks plain HTTP/WS and does not grant cross-origin
 fetch permissions. Keep its direct port private.
 

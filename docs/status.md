@@ -93,7 +93,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.10: scene deltas, edits, review, state hash, gateway following, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.11: scene deltas, edits, review, state hash, gateway following, live walk captures, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -362,6 +362,20 @@ Phone-path tracking: #63. Simulated LiDAR
 
 ## Resilience and recorded replay
 
+- **Interrupted offline update (#93): cause still unknown.** CI failed
+  three times when `offline.spec.ts` still saw the partial bundle cache
+  after an interrupted update. The failures predate #95, which polls for
+  up to 10 s, and the test has not failed since. Locally, 90 runs under
+  CPU load were clean (WSL2, Nix Chromium). A probe found that this
+  Chromium build does not recreate a deleted cache when a write lands
+  late, so the late-write explanation given in #94 is not confirmed. The
+  check added in #98, meant to cut the download only after a partial
+  cache exists, passed at once because `page.waitForFunction` does not
+  await an async predicate. It now uses `expect.poll`. The test attaches
+  a DevTools-protocol log of worker states, cache-list changes and the
+  browser's own cache names, so a future CI failure records which step
+  went wrong ([offline](offline.md#tests)).
+
 - In the desktop Session panel, **Open phone capture** accepts a local
   [phone-v1 file](phone-replay.md) up to 4 MiB (#76). The read-only scene
   starts at the end. Play restarts from the beginning. The cyan dot
@@ -507,6 +521,20 @@ Phone-path tracking: #63. Simulated LiDAR
   phone video. The desktop frame tap still drops frames while the depth
   model is busy and counts them. The simulated-session path keeps its #74
   admission bounds.
+- [Live walk export](live-ingest.md#walk-export) (#103): **Download walk for
+  the Map app** on `live.html` saves the live session as a manifest-checked
+  file written in Rust from the committed journal (strict event encoding) plus
+  the newest 4,096 admitted poses, with a location and room-layout warning and
+  no video. **Open live walk** in the Map app rebuilds it through the shared
+  reducer as a read-only, in-memory capture. Import accepts only clock and
+  live depth events within the scene limits and preserves same-tick poses
+  in admission order. Verified by Rust unit tests (round trip, every refusal,
+  bounds) and `web/scripts/test-live-walk-export.mjs` in headless Chromium on
+  WSL2: a synthetic room scan exported 2 chunks and the Map app showed 2
+  chunks and the same state hash. Limits: the walk is drawn at the Map app's
+  site anchor, not its GPS anchor; it is not saved in IndexedDB; a long
+  depth walk can exceed the 32 MiB file budget (each chunk event is about
+  50 KB) and is then refused; not tried with a real phone walk.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and
@@ -563,6 +591,19 @@ Phone-path tracking: #63. Simulated LiDAR
   with a real phone walk, so #30's Pixel 7 capture record (hardware,
   browser, duration, depth quality, scene hash) is still a manual step;
   no video recording. Recordings contain location: keep them off GitHub.
+- [Saved live walk](live-ingest.md#saved-walk) (#102): `live.html` saves
+  the latest live map in IndexedDB (`verimap-live`) as drain steps plus the
+  committed events Rust produced (`LiveIngest.journalSince`), one checked
+  transaction per batch, up to 32 MiB. After a reload the walk is offered
+  read-only and re-executed with a check of every drain's scene hash and
+  every batch's events; a new map stays unsaved in memory until the earlier
+  walk is kept or discarded. Storage errors and a full quota are shown as
+  `NOT SAVED` and stop saving; the save line names only completed writes.
+  `web/scripts/test-live-persist.mjs` passed in headless Chromium (reload to
+  the same scene hash, a one-byte quota, another tab discarding mid-walk). Limits: no checkpoints (restore
+  re-executes the whole walk), a restored walk cannot be continued with new
+  phone data, steps drained after the last write are lost on reload, and it
+  is untested with a real phone walk and outside Chromium.
 - Desktop [frame tap](live-frames.md) (spike, [ADR 0004](adr/0004-live-video-depth.md)):
   `/live.html` samples decoded frames at a capped rate and size, attaches
   timestamps from the desktop's frame callbacks, drops frames while the
@@ -630,8 +671,23 @@ Phone-path tracking: #63. Simulated LiDAR
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
   leaves for a local session. **No physical phone was used.** Firefox and
-  WebKit were not tested for connected mode. TLS for a LAN phone still needs
-  a same-origin reverse proxy; this was not tried.
+  WebKit were not tested for connected mode.
+- Gateway over LAN HTTPS (#104): `scripts/live-server.mjs --gateway
+  http://127.0.0.1:PORT` (`VERIMAP_GATEWAY_URL=… just demo-lan <ip> live`)
+  proxies the gateway's documented `/v1` routes and stream on the page's
+  own origin ([demo-lan.md](demo-lan.md#connected-mode-on-a-phone-gateway-proxy)).
+  It forwards only to that loopback target and only to exact paths. It uses
+  allow-listed headers, a 64 KiB command body, 4 KiB browser and 16 MiB
+  gateway WebSocket frames, and at most 32 streams. The gateway's Origin and
+  token checks still apply. `web/scripts/test-gateway-proxy-unit.mjs` covers
+  the route, origin, header and frame rules. A second test in
+  `e2e/gateway.spec.ts` serves the built app through the live server over TLS
+  on loopback with a throwaway self-signed certificate. It is skipped without
+  OpenSSL. A Pixel 7-emulated Chromium context connects with the token, adds a
+  marker by touch, sees Disconnected while the gateway is stopped, and
+  reconnects after a restart. **No physical phone and no real LAN address were
+  used.** Wi-Fi, certificate trust on a device, suspension and mobile
+  browsers other than emulated Chromium are untested.
 
 ### Debug truth (#9)
 
