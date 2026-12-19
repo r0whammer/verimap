@@ -108,10 +108,11 @@ accepted orientation or GPS fix advances it with an ordinary
 ## Relative pose
 
 `relative_pose` carries a pose from an external relative pose product: the
-desktop visual odometry estimator planned in #106, or a future VIO app on
-the phone. No estimator exists in this repository yet; the only producer
-today is the synthetic fixture
-[`fixtures/live-relative-pose-v1`](../fixtures/live-relative-pose-v1/README.md).
+experimental [desktop visual odometry spike](live-vo.md) (#106, off by
+default, untested on a real phone), or a future VIO app on the phone. The
+synthetic fixture
+[`fixtures/live-relative-pose-v1`](../fixtures/live-relative-pose-v1/README.md)
+is the other producer.
 
 ```json
 {"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap","seq":"0","t_us":"7300000","tracking":"tracking","reset":false,"position_m":[0.2,0,0],"quat_xyzw":[0,0,0,1],"sigma_m":0.05}

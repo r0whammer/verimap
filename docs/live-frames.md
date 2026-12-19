@@ -15,6 +15,10 @@ rate-skipped frames, processor latency and the latest timestamps.
   frame-difference motion, which proves the pipeline but is not a spatial
   measurement. **Depth (experimental, local model)** loads only when
   selected.
+- **Sampler:** an optional second consumer (`sampler: { wants(), take(frame) }`)
+  gets its own copy of every sampled frame while `wants()` is true, even
+  while the processor is busy. The experimental
+  [visual odometry](live-vo.md) uses it. **Frame stats** counts these frames.
 
 ## Frame clocks
 

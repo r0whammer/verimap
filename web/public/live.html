@@ -225,13 +225,15 @@
         font: 600 0.95rem system-ui;
         border-radius: 0.55rem;
       }
-      #map-ingest {
+      #map-ingest,
+      #map-vo-status {
         display: block;
         margin-top: 0.35rem;
         font-size: 0.85rem;
       }
       #map-status,
-      #map-ingest {
+      #map-ingest,
+      #map-vo-status {
         color: var(--muted);
         font-variant-numeric: tabular-nums;
       }
@@ -432,9 +434,14 @@
           m</label
         >
         <button id="map-depth" type="button">Map with depth</button>
+        <label style="min-height: 44px"
+          ><input id="map-vo" type="checkbox" autocomplete="off" /> Visual odometry
+          (experimental)</label
+        >
         <output id="depth-notice" aria-live="polite"></output>
         <output id="map-status"></output>
         <output id="map-ingest" aria-live="polite"></output>
+        <output id="map-vo-status" aria-live="polite"></output>
       </header>
       <div id="map" hidden aria-label="Live phone trail and horizontal uncertainty"></div>
     </aside>

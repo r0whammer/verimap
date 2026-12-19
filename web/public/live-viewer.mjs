@@ -32,6 +32,11 @@ const frames = attachLiveFrames(video, undefined, {
   onResult(result, frame) {
     if (result?.grid) current?.detachMap?.depth?.(result, frame);
   },
+  // Frames for the experimental visual odometry, only while it is on.
+  sampler: {
+    wants: () => current?.detachMap?.wantsFrames?.() === true,
+    take: (frame) => current?.detachMap?.videoFrame?.(frame),
+  },
 });
 if (depthButton && frames) {
   depthButton.onclick = () => frames.enableDepth(!depthActive);
