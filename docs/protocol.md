@@ -145,9 +145,10 @@ the Rust replica (`verimap_domain::Replica` with
 its actions with `fetch` and a `WebSocket` on the page's own origin
 (`/v1/checkpoint`, `/v1/events`, `/v1/stream`, `/v1/commands`). The
 gateway sends no CORS headers, so it must be served from the same origin,
-for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or a TLS
-reverse proxy. Rust decides what to fetch and when to retry. TypeScript
-only moves bytes and reports a monotonic time (`Core.gateway_input`,
+for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or, for a LAN
+phone over TLS, the live server's gateway proxy (docs/demo-lan.md). Rust
+decides what to fetch and when to retry. TypeScript only moves bytes and
+reports a monotonic time (`Core.gateway_input`,
 `Core.gateway_tick`, `Core.gateway_outbox`).
 
 Browsers cannot read the HTTP refusal of a WebSocket upgrade. A stream

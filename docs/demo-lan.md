@@ -55,6 +55,89 @@ Substitute the address of the interface the phone can reach.
   are refused. Without `just build`, `/` explains how to build the app. In
   `app` mode (`vite preview`) the navigation links work except Docs.
 
+## Connected mode on a phone (gateway proxy)
+
+A phone can follow, and with the session token edit, a scene served by the
+[native gateway](gateway.md). The gateway speaks plain HTTP/WS and sends no
+CORS headers, so the browser must reach it on the page's own HTTPS origin.
+In `live` mode, the live server can forward the gateway's API under `/v1`
+on that origin. It is off unless you ask for it.
+
+1. Start the gateway on loopback, allowing exactly the LAN page's origin
+   (inside the dev shell):
+
+   ```sh
+   cargo run --locked -p verimap-gateway -- --db verimap.sqlite3 \
+     --allow-origin https://192.168.1.42:4173
+   ```
+
+   It binds `127.0.0.1:8740` by default; leave it there. Keep the printed
+   session token private.
+2. Start the live server with the proxy:
+
+   ```sh
+   VERIMAP_GATEWAY_URL=http://127.0.0.1:8740 just demo-lan 192.168.1.42 live
+   ```
+
+   The script refuses `VERIMAP_GATEWAY_URL` in `app` mode and any target
+   other than `http://127.0.0.1:PORT`. Directly:
+   `node scripts/live-server.mjs 192.168.1.42 4173 ~/.config/verimap --gateway http://127.0.0.1:8740`.
+3. On the phone, trust the certificate (below), open
+   `https://192.168.1.42:4173/`, and choose **Connect to gateway** in the
+   Shared scene panel. Paste the token into "Session token" first to edit;
+   without it the phone is a read-only viewer.
+
+What the proxy (`scripts/gateway-proxy.mjs`) does and does not do:
+
+- **Only the gateway's documented routes:** `GET /v1/health`, `/v1/snapshot`,
+  `/v1/checkpoint`, `/v1/events?after=N&limit=M`, `POST /v1/commands`, and
+  the WebSocket upgrade of `GET /v1/stream?after=N`. Paths are matched
+  exactly and queries must be decimal cursors. The upstream path is rebuilt
+  from the checked parts. Anything else under `/v1` gets 404, 405 or 400.
+  Other WebSocket upgrades are refused.
+- **Only the configured loopback target.** The proxy never takes a host
+  from the request. It is not an open proxy.
+- **Same origin.** The live server's exact `Host` check still applies. A
+  request may carry only `Origin: https://<ip>:<port>`, and commands and
+  streams must carry it. The Origin is passed on unchanged, so the gateway's
+  own `--allow-origin` check still decides. The bearer token is checked by
+  the gateway, not the proxy. The Origin check only stops other web pages
+  from using a visitor's browser; it is not access control. **Reads and the
+  event stream are open to anyone on the network:** any device on the Wi-Fi
+  can fetch `/v1/snapshot`, `/v1/events` and `/v1/checkpoint`, and a non-browser
+  client can open `/v1/stream` by sending a forged Origin. Only commands need
+  the session token.
+- **Headers are allow-listed** in both directions (`accept`,
+  `authorization`, `content-type`, `origin` up; `content-type`,
+  `retry-after`, `www-authenticate` down). Hop-by-hop headers, cookies and
+  `Sec-WebSocket-Extensions` are dropped, so WebSocket frames are never
+  compressed.
+- **Bounded.** Command bodies are limited to 64 KiB, the gateway's own
+  limit, and must be `application/json`. WebSocket frames are limited to
+  4 KiB from the browser and 16 MiB from the gateway; a larger frame closes
+  both sides. This is a per-frame limit: a fragmented message can be larger,
+  and the gateway enforces its own 4 KiB message limit. At most 32 streams
+  are proxied, matching the gateway's subscriber limit. An open stream has
+  no idle timeout and needs no token, so one device on the network can hold
+  all 32 slots and lock the phone out (503). Use the proxy only on a trusted
+  network. Upstream requests time out after 10 s, and a slow phone
+  applies backpressure to the gateway connection. The gateway then
+  disconnects a stalled stream (docs/gateway.md).
+- **Unreachable gateway:** HTTP requests get 502 and stream upgrades fail.
+  The page shows Disconnected and reconnects with backoff when the gateway
+  returns.
+
+`web/e2e/gateway.spec.ts` checks this path on loopback. It creates a
+throwaway self-signed certificate with OpenSSL; the test is skipped without
+OpenSSL on `PATH`. It starts the gateway and the live server with the
+proxy, then runs the route, origin and size refusals listed above. A
+Chromium Pixel 7-emulated context (certificate accepted, not trusted as a
+CA) connects with the token, adds a marker by touch, and sees it come back
+from the gateway. It shows Disconnected and read-only while the gateway is
+stopped, then reconnects after a restart on the same journal. **No physical
+phone has joined a gateway this way yet.** Record such a run in
+[status](status.md).
+
 ## Trusting the certificate
 
 `just demo-lan-cert <ip>` uses mkcert when it is on `PATH`. Otherwise it
@@ -179,6 +262,16 @@ Capture (`live` mode, and `/pixel.html` where WebXR exists)
 - [ ] Rotation updates the `screen` angle on the desktop.
 - [ ] Suspend or lock the phone: the desktop shows the stream as stale or
       disconnected, never as current.
+
+Connected mode (`live` mode with `VERIMAP_GATEWAY_URL`)
+
+- [ ] **Connect to gateway** reaches Current over `https://<ip>:<port>/`.
+- [ ] With the token, a marker added by touch appears on the phone and on
+      a desktop viewer of the same gateway.
+- [ ] Stopping the gateway shows Disconnected and disables editing; a
+      restart reconnects.
+- [ ] Suspend or lock the phone for 30 s: the link recovers or shows that
+      it is behind, never a stale Current.
 - [ ] `/pixel.html` (Chrome with ARCore only): immersive AR session, CPU
       depth availability, tracking loss and recording export.
 
