@@ -27,8 +27,8 @@ use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
     LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
     LivePoseRejectDto, LivePoseRelativeDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto,
-    LiveRelativeStatusDto, LiveSample, LiveStatusDto, OrientationSample, RelativePoseSample,
-    parse_live_message,
+    LiveRelativeStatusDto, LiveSample, LiveStatusDto, OrientationSample, PhoneState,
+    RelativePoseSample, parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -175,6 +175,7 @@ struct Counts {
     orientation: u64,
     motion: u64,
     screen: u64,
+    visibility: u64,
     poses: u64,
     unresolved: u64,
     pose_rejected: u64,
@@ -294,6 +295,13 @@ pub struct LiveSession {
     orientation: VecDeque<Retained>,
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
+    /// Most recent visibility boundary in source sequence and phone time.
+    visibility: Option<(u64, u64, PhoneState)>,
+    /// Newest accepted `fix_unix_ms`, and its value at the latest pause. A
+    /// fix stamped at or before that fence is a cached pre-pause position,
+    /// even when the phone delivers it after resume.
+    newest_fix_ms: Option<u64>,
+    fix_fence_ms: Option<u64>,
     poses: VecDeque<LivePoseDto>,
     /// The relative pose producer, once one has been accepted.
     relative: Option<Relative>,
@@ -378,6 +386,9 @@ impl LiveSession {
             orientation: VecDeque::new(),
             motion: VecDeque::new(),
             screen: VecDeque::new(),
+            visibility: None,
+            newest_fix_ms: None,
+            fix_fence_ms: None,
             poses: VecDeque::new(),
             relative: None,
             trail: VecDeque::new(),
@@ -547,13 +558,53 @@ impl LiveSession {
             self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
             return Ok(());
         };
+        // A visibility boundary must follow every accepted sequence. A late
+        // sample must belong to the current visible interval on both axes.
+        let paused = matches!(self.visibility, Some((_, _, PhoneState::Paused)));
+        let invalid = match sample {
+            LiveSample::Visibility(state) => {
+                (state == PhoneState::Paused) == paused || highest.is_some_and(|h| seq <= h)
+            }
+            // Phone wall clock against phone wall clock: one clock domain.
+            LiveSample::Gps(g) => paused || self.fix_fence_ms.is_some_and(|f| g.fix_unix_ms <= f),
+            _ => paused,
+        };
+        // Transitions may share a timestamp. A measurement stamped at the
+        // boundary itself is refused, as depth is: it could predate it.
+        let transition = matches!(sample, LiveSample::Visibility(_));
+        if invalid
+            || self
+                .visibility
+                .is_some_and(|(s, t, _)| seq <= s || t_us < t || (t_us == t && !transition))
+        {
+            self.reject(batch, index, LiveRejectCode::VisibilityConflict, None);
+            return Ok(());
+        }
         self.recent.insert(seq, (t_us, sample));
         let top = highest.map_or(seq, |h| h.max(seq));
         self.recent = self.recent.split_off(&top.saturating_sub(SEQ_WINDOW));
         self.accept(batch);
         let tick = since_hello / TICK_US;
-        self.place_origin(seq, t_us, tick, batch)?;
+        if !transition {
+            self.place_origin(seq, t_us, tick, batch)?;
+        }
         match sample {
+            LiveSample::Visibility(state) => {
+                if state == PhoneState::Paused {
+                    self.fix_fence_ms = self.newest_fix_ms;
+                }
+                self.retain(seq, t_us, false, sample, batch);
+                self.counts.visibility += 1;
+                // Keep the scene, path and anchor. Start sensor pairing and
+                // rate estimation afresh, even for a sub-250 ms pause.
+                self.newest_orientation = None;
+                self.newest_screen = None;
+                self.newest_motion_us = None;
+                self.orientation.clear();
+                self.screen.clear();
+                self.motion.clear();
+                batch.orientation = None;
+            }
             LiveSample::Motion(_) => {
                 self.counts.motion += 1;
                 let late = newer(&mut self.newest_motion_us, t_us);
@@ -583,6 +634,7 @@ impl LiveSession {
             }
             LiveSample::Gps(g) => {
                 self.counts.gps += 1;
+                self.newest_fix_ms = self.newest_fix_ms.max(Some(g.fix_unix_ms));
                 let late = newer(&mut self.newest_gps_us, t_us);
                 self.retain(seq, t_us, late, sample, batch);
                 if !late {
@@ -625,6 +677,21 @@ impl LiveSession {
             self.reject(batch, index, LiveRejectCode::BeforeHello, Some("t_us"));
             return Ok(());
         };
+        // Relative poses measure camera frames on the same `phone-perf`
+        // clock. None is captured while the page is hidden, and one stamped
+        // at or before the latest boundary could predate the pause.
+        if self
+            .visibility
+            .is_some_and(|(_, t, state)| state == PhoneState::Paused || r.t_us <= t)
+        {
+            self.reject(
+                batch,
+                index,
+                LiveRejectCode::VisibilityConflict,
+                Some("t_us"),
+            );
+            return Ok(());
+        }
         let tick = since_hello / TICK_US;
         // Stage the producer's next state; nothing changes until the pose,
         // if any, has passed the normalizer.
@@ -724,6 +791,10 @@ impl LiveSession {
             LiveSample::Orientation(_) => &mut self.orientation,
             LiveSample::Motion(_) => &mut self.motion,
             LiveSample::Screen(_) => &mut self.screen,
+            LiveSample::Visibility(state) => {
+                self.visibility = Some((seq, t_us, state));
+                return;
+            }
         };
         if deque.len() == HISTORY_LIMIT {
             deque.pop_front();
@@ -973,6 +1044,7 @@ impl LiveSession {
                 orientation: n(c.orientation),
                 motion: n(c.motion),
                 screen: n(c.screen),
+                visibility: n(c.visibility),
                 poses: n(c.poses),
                 unresolved: n(c.unresolved),
                 pose_rejected: n(c.pose_rejected),
@@ -1162,7 +1234,7 @@ mod tests {
 
     fn gps(seq: u64, t_us: u64, lat: f64, lon: f64, alt: Option<f64>, h_acc: f64) -> String {
         json!({"v":1,"kind":"gps","seq":seq.to_string(),"t_us":t_us.to_string(),
-           "fix_unix_ms":"1765800000500","lat_deg":lat,"lon_deg":lon,
+           "fix_unix_ms":(1_765_800_000_000u64 + t_us).to_string(),"lat_deg":lat,"lon_deg":lon,
            "alt_ellipsoid_m":alt,"h_acc_m":h_acc,"v_acc_m":3.92,
            "heading_deg":null,"speed_mps":null})
         .to_string()
@@ -1192,6 +1264,78 @@ mod tests {
         }
     }
 
+    pub(super) fn visibility(seq: u64, t_us: u64, state: &str) -> String {
+        json!({"v":1,"kind":"visibility","seq":seq.to_string(),"t_us":t_us.to_string(),"state":state}).to_string()
+    }
+
+    #[test]
+    fn pause_keeps_the_anchor_but_separates_sensor_intervals() {
+        let mut s = first_fix();
+        let pause = visibility(5, T0 + 50, "paused");
+        let resume = visibility(8, T0 + 100, "resumed");
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                site_fix(0, T0),
+                screen(1, T0 + 1, 90),
+                orientation(3, T0 + 3, true, [0., 0., 0., 1.]),
+                motion(4, T0 + 4),
+                visibility(2, T0 + 5, "paused"),
+                resume.clone(),
+                pause.clone(),
+                pause,
+                site_fix(6, T0 + 60),
+                visibility(7, T0 + 49, "resumed"),
+                resume,
+                site_fix(7, T0 + 105),
+                gps(9, T0 + 99, 38.751, -98.35, Some(0.), 4.),
+                site_fix(10, T0 + 110),
+            ],
+        );
+        assert_eq!(
+            codes(&b),
+            [5, 6, 9, 10, 12, 13].map(|i| (i, "visibility_conflict"))
+        );
+        assert_eq!(b.duplicates, 1);
+        assert_eq!(b.status.counts.visibility.0, 2);
+        assert_eq!(b.poses.len(), 2);
+        assert_eq!(b.poses[0].position, b.poses[1].position);
+        assert!(b.poses[1].orientation.is_none() && b.orientation.is_none());
+        assert!(s.newest_screen.is_none() && s.motion.is_empty());
+        balanced(&b.status);
+    }
+
+    #[test]
+    fn resume_refuses_samples_at_the_boundary_and_cached_fixes() {
+        let mut s = first_fix();
+        // Fresh callback time and sequence, but the pre-pause fix time.
+        let mut cached: Value = serde_json::from_str(&site_fix(5, T0 + 300)).unwrap();
+        cached["fix_unix_ms"] = json!((1_765_800_000_000u64 + T0 + 10).to_string());
+        cached["lat_deg"] = json!(38.751);
+        let b = batch(
+            &mut s,
+            &[
+                hello(),
+                site_fix(0, T0),
+                site_fix(1, T0 + 10),
+                visibility(2, T0 + 100, "paused"),
+                visibility(3, T0 + 200, "resumed"),
+                // Stamped at the resume instant: it could predate it.
+                orientation(4, T0 + 200, true, [0., 0., 0., 1.]),
+                cached.to_string(),
+                site_fix(6, T0 + 400),
+            ],
+        );
+        assert_eq!(
+            codes(&b),
+            [(5, "visibility_conflict"), (6, "visibility_conflict")]
+        );
+        assert_eq!(b.poses.len(), 3);
+        assert!(b.poses.iter().all(|p| p.position == b.poses[0].position));
+        balanced(&b.status);
+    }
+
     fn first_fix() -> LiveSession {
         LiveSession::new(AnchorPolicy::default()).unwrap()
     }
@@ -1209,7 +1353,7 @@ mod tests {
         let relative = status.relative.as_ref().map_or(0, |r| r.samples.0);
         assert_eq!(
             c.accepted.0,
-            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0 + relative
+            1 + c.gps.0 + c.orientation.0 + c.motion.0 + c.screen.0 + c.visibility.0 + relative
         );
     }
 

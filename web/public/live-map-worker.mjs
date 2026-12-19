@@ -381,7 +381,14 @@ globalThis.onmessage = ({ data }) => {
       } else {
         const messages = Array.isArray(data?.messages) ? data.messages : [];
         offers?.push(messages);
-        ingest.offer(messages);
+        const queued = ingest.offer(messages);
+        if (data.type === 'visibility' && !queued) {
+          globalThis.postMessage({
+            type: 'error',
+            code: 'visibility change refused by full inbox',
+          });
+          return;
+        }
         acked += messages.length;
       }
       schedule();

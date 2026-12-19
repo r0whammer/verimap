@@ -38,7 +38,9 @@ use verimap_domain::{
 };
 use verimap_geometry::{GeometryError, Quaternion};
 use verimap_protocol::U64String;
-use verimap_protocol::live::{LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample};
+use verimap_protocol::live::{
+    LiveIngestEventDto, LivePoseSourceDto, LiveRejectCode, LiveSample, PhoneState,
+};
 use verimap_protocol::live_depth::{
     LiveCellDto, LiveChunkDto, LiveDepthFitDto, LiveDepthFrame, LiveDepthParseError,
     LiveDepthRejectCode, LiveDepthRejectDto, LiveDepthResultDto, parse_live_depth,
@@ -529,6 +531,14 @@ impl LiveSession {
         let Some(since_hello) = frame.t_us.checked_sub(hello_us) else {
             return reject(C::BeforeHello, Some("t_us"));
         };
+        // This covers both the queued slot and inference that only finishes
+        // after resume. Reject even an uncertainty interval touching the gap.
+        if let Some((_, boundary, state)) = self.visibility
+            && (state == PhoneState::Paused
+                || frame.t_us.saturating_sub(frame.t_uncertainty_us) <= boundary)
+        {
+            return reject(C::VisibilityConflict, Some("t_us"));
+        }
         let tick = since_hello / TICK_US;
         let local = matches!(self.policy, AnchorPolicy::Local { .. });
         // Local positions come from relative tracking: a pose only holds
@@ -550,6 +560,10 @@ impl LiveSession {
             LiveSample::Screen(s) if !r.late && r.t_us <= frame.t_us => Some((r.t_us, s.angle_deg)),
             _ => None,
         });
+        let visibility = self.visibility;
+        // The assumed origin stands for every capture time only until a
+        // relative pose has moved the trail.
+        let moved = self.relative.as_ref().is_some_and(|r| r.poses > 0);
         // Disjoint borrows: the scene is written while poses and history
         // are read.
         let Self {
@@ -566,6 +580,17 @@ impl LiveSession {
             poses
                 .iter()
                 .filter(|p| in_window(p.t_us.0))
+                // Skip poses from before the latest pause or resume. Phone
+                // poses compare in the phone's sequence; a relative pose has
+                // its producer's own sequence, so it compares capture times
+                // on the same `phone-perf` clock.
+                .filter(|p| {
+                    visibility.is_none_or(|(seq, t_us, _)| match p.source {
+                        LivePoseSourceDto::AssumedOrigin => !moved,
+                        LivePoseSourceDto::RelativePose => p.t_us.0 > t_us,
+                        LivePoseSourceDto::Gps => p.seq.0 > seq,
+                    })
+                })
                 .min_by_key(|p| p.t_us.0.abs_diff(frame.t_us))
                 .filter(|p| {
                     p.source == LivePoseSourceDto::AssumedOrigin
@@ -748,7 +773,7 @@ mod tests {
     use super::*;
     use crate::live::{ANCHOR_MAX_H_ACC_M, AnchorPolicy, LiveSession};
     use serde_json::json;
-    use verimap_protocol::live::{LiveIngestEventDto, LiveTrackingDto};
+    use verimap_protocol::live::{LiveIngestEventDto, LiveRejectCode, LiveTrackingDto};
     use verimap_protocol::live_depth::LiveDepthResultDto;
 
     const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -773,7 +798,7 @@ mod tests {
 
     fn gps(seq: u64, t_us: u64) -> String {
         json!({"v":1,"kind":"gps","seq":seq.to_string(),"t_us":t_us.to_string(),
-           "fix_unix_ms":"1765800000500","lat_deg":38.75,"lon_deg":-98.35,
+           "fix_unix_ms":(1_765_800_000_000u64 + t_us).to_string(),"lat_deg":38.75,"lon_deg":-98.35,
            "alt_ellipsoid_m":0.0,"h_acc_m":4.0,"v_acc_m":3.92,
            "heading_deg":null,"speed_mps":null})
         .to_string()
@@ -903,6 +928,45 @@ mod tests {
         let out = s.push_batch(&[hello(), orientation(0, T0 + 100_000, absolute, q)]);
         assert!(matches!(out, LiveIngestEventDto::Batch(_)));
         s
+    }
+
+    #[test]
+    fn pause_fences_queued_and_delayed_frames_and_requires_fresh_pairing() {
+        use super::super::tests::visibility;
+        use LiveDepthRejectCode as C;
+        let pitch = 30f64.to_radians();
+        let q = device(0., pitch);
+        let values = scene(0., pitch, 4.5);
+        let old = frame_json(1, T0 + 110_000, &values);
+        let fresh = frame_json(2, T0 + 200_000, &values);
+        for policy in [AnchorPolicy::local(), AnchorPolicy::default()] {
+            let mut s = LiveSession::new(policy).unwrap();
+            s.push_batch(&[hello(), gps(0, T0), orientation(1, T0 + 100_000, true, q)]);
+            let before = s.status().state_hash;
+            s.offer_depth(&old);
+            assert!(s.offer(&visibility(2, T0 + 120_000, "paused")));
+            s.drain();
+            assert_eq!(code(&depth(&mut s, &fresh)), Some(C::VisibilityConflict));
+            assert!(s.offer(&visibility(3, T0 + 150_000, "resumed")));
+            s.drain();
+            let LiveIngestEventDto::Depth(queued) = s.drain() else {
+                panic!()
+            };
+            assert_eq!(code(&queued), Some(C::VisibilityConflict));
+            assert_eq!(
+                code(&depth(&mut s, &frame_json(3, T0 + 170_000, &values))),
+                Some(C::VisibilityConflict)
+            );
+            assert_eq!(s.status().state_hash, before);
+            if policy == AnchorPolicy::default() {
+                assert_eq!(code(&depth(&mut s, &fresh)), Some(C::NoPose));
+                s.push_batch(&[gps(4, T0 + 175_000)]);
+            }
+            assert_eq!(code(&depth(&mut s, &fresh)), Some(C::NoOrientation));
+            s.push_batch(&[orientation(5, T0 + 180_000, true, q)]);
+            assert_eq!(code(&depth(&mut s, &old)), Some(C::VisibilityConflict));
+            assert_eq!(code(&depth(&mut s, &fresh)), None);
+        }
     }
 
     #[test]
@@ -1677,5 +1741,58 @@ mod tests {
         let r = depth(&mut s, &frame_json(4, T0 + 170_000, &values));
         assert_eq!(code(&r), None, "{r:?}");
         assert_eq!(s.status().counts.depth_rejected, U64String(1));
+    }
+
+    #[test]
+    fn a_pause_fences_relative_poses_and_depth_skips_pre_pause_ones() {
+        use super::super::tests::visibility;
+        use LiveDepthRejectCode as C;
+        let pitch = 30f64.to_radians();
+        let q = device(0.0, pitch);
+        let values = scene(0.0, pitch, 4.5);
+        let mut s = local_session(q, false);
+        s.push_batch(&[
+            relative(0, T0 + 110_000, "tracking", false, Some(1.0)),
+            visibility(1, T0 + 120_000, "paused"),
+        ]);
+        let rejected = |s: &mut LiveSession, line: String| {
+            let before = s.status();
+            let LiveIngestEventDto::Batch(b) = s.push_batch(&[line]) else {
+                panic!()
+            };
+            assert_eq!(b.rejects.len(), 1, "{b:?}");
+            assert_eq!(b.rejects[0].code, LiveRejectCode::VisibilityConflict);
+            assert_eq!(b.rejects[0].field.as_deref(), Some("t_us"));
+            let after = s.status();
+            assert_eq!(after.state_hash, before.state_hash);
+            assert_eq!(after.relative, before.relative);
+        };
+        // While hidden no frame is captured, so no pose can measure one.
+        rejected(
+            &mut s,
+            relative(1, T0 + 130_000, "tracking", false, Some(1.1)),
+        );
+        s.push_batch(&[
+            visibility(2, T0 + 150_000, "resumed"),
+            orientation(3, T0 + 160_000, false, q),
+        ]);
+        // Stamped at or before resume: possibly from before the pause.
+        rejected(
+            &mut s,
+            relative(1, T0 + 140_000, "tracking", false, Some(1.1)),
+        );
+        rejected(
+            &mut s,
+            relative(1, T0 + 150_000, "tracking", false, Some(1.1)),
+        );
+        // Neither the pre-pause relative pose nor the assumed origin it
+        // moved away from places a frame captured after resume.
+        let frame = frame_json(1, T0 + 180_000, &values);
+        assert_eq!(code(&depth(&mut s, &frame)), Some(C::NoPose));
+        s.push_batch(&[relative(1, T0 + 175_000, "tracking", false, Some(1.5))]);
+        assert_eq!(s.status().relative.unwrap().poses, U64String(2));
+        let r = depth(&mut s, &frame);
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(r.cells > 0);
     }
 }

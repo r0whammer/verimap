@@ -12,7 +12,7 @@
 //!    would only have been rejected);
 //! 3. the oldest queued orientation, if a newer orientation (queued or
 //!    incoming) supersedes it;
-//! 4. otherwise the incoming message is refused. Queued hello, GPS and
+//! 4. otherwise the incoming message is refused. Queued hello, GPS, visibility and
 //!    screen messages are never removed.
 //!
 //! Each case has its own counter, so nothing leaves the inbox uncounted.
@@ -45,7 +45,7 @@ enum Class {
     Motion,
     Orientation,
     Invalid,
-    /// Hello, GPS and screen: never shed once queued.
+    /// Hello, GPS, visibility and screen: never shed once queued.
     Kept,
 }
 
@@ -83,7 +83,9 @@ fn classify(text: &str) -> (Class, Option<u64>) {
             let class = match sample {
                 LiveSample::Motion(_) => Class::Motion,
                 LiveSample::Orientation(_) => Class::Orientation,
-                LiveSample::Gps(_) | LiveSample::Screen(_) => Class::Kept,
+                LiveSample::Gps(_) | LiveSample::Screen(_) | LiveSample::Visibility(_) => {
+                    Class::Kept
+                }
             };
             (class, Some(t_us))
         }

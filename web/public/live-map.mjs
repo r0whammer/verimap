@@ -1,4 +1,5 @@
-﻿/* global document, Worker */
+/* global document, Worker */
+import { createSensorSetup } from './live-sensors-view.mjs';
 // The live server serves the local Cesium distribution. Defer loading it
 // until a pose is admitted, so video still works without map assets.
 let bundle;
@@ -315,6 +316,7 @@ export const DEFAULT_CAMERA_HEIGHT_M = 1.4;
 const DEPTH_REASONS = {
   no_hello: 'waiting for sensors',
   before_hello: 'frame from before the sensors started',
+  visibility_conflict: 'frame overlaps a phone pause',
   no_pose: 'no position yet',
   no_orientation: 'no orientation near the frame time',
   tracking_lost: 'visual tracking lost at the frame time',
@@ -343,17 +345,6 @@ function saveMode(mode) {
     globalThis.localStorage?.setItem(MODE_KEY, mode);
   } catch {
     // Storage can be unavailable (private mode); the choice lasts this page.
-  }
-}
-
-// The sender sends hello once and screen only on rotation. Remember the
-// latest of each so a mode switch can start a fresh ingest mid-stream.
-function kind(text) {
-  if (!text.includes('"hello"') && !text.includes('"screen"')) return null;
-  try {
-    return JSON.parse(text).kind;
-  } catch {
-    return null;
   }
 }
 
@@ -510,8 +501,9 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     site,
     batch = [],
     timer,
-    hello,
-    screen,
+    paused = false,
+    resumedAt = -Infinity,
+    visibilityCount = '0',
     lastFix,
     lastOrientation,
     heading,
@@ -527,6 +519,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     depthCounter = 0,
     depthStatus = '',
     generation = 0;
+  const setup = createSensorSetup();
   const path = [];
   const chunks = new Map();
   let trace;
@@ -544,7 +537,8 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
     stopWorker();
     generation += 1;
     const current = generation;
-    batch = [hello, screen].filter(Boolean);
+    batch = setup.messages();
+    visibilityCount = '0';
     posted = acked = dropped = 0;
     inbox = lastAnswer = undefined;
     ingestLine.textContent = '';
@@ -621,11 +615,22 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   function receive({ data }) {
     // The sensor panel counts invalid and oversized wire payloads.
     if (typeof data !== 'string' || data.length > 2048) return;
-    const k = kind(data);
-    if (k === 'hello') hello ??= data;
-    else if (k === 'screen') screen = data;
+    const transition = setup.receive(data);
     if (posted - acked + batch.length >= TRANSIT_LIMIT) {
+      if (transition) detach('Map stopped: worker stalled during a phone visibility change.');
       dropped += 1;
+      return;
+    }
+    if (transition) {
+      // Do not let a depth post overtake a buffered pause. Send the
+      // boundary on its own so the worker can detect a refused offer.
+      flush();
+      paused = transition === 'paused';
+      resumedAt = performance.now();
+      if (depthHeld !== undefined) depthStalled += 1;
+      depthHeld = undefined;
+      posted += 1;
+      worker.postMessage({ type: 'visibility', messages: [data] });
       return;
     }
     batch.push(data);
@@ -826,6 +831,12 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
       detach('Map stopped: ' + data.stopped);
       return;
     }
+    if (visibilityCount !== data.status.counts.visibility) {
+      visibilityCount = data.status.counts.visibility;
+      lastFix = lastOrientation = -Infinity;
+      heading = undefined;
+      depthStatus = '';
+    }
     if (data.georeference) georeference = data.georeference;
     if (data.status?.relative) tracking = data.status.relative;
     if (data.orientation) {
@@ -876,7 +887,7 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   // the worker is stalled the viewer holds only the latest frame and counts
   // the ones it replaces.
   disconnect.depth = (result, frame) => {
-    if (closed || !worker) return false;
+    if (closed || !worker || paused || frame?.time?.sampledAt < resumedAt) return false;
     const built = depthFrame(result, frame, {
       counter: ++depthCounter,
       cameraHeightM: cameraHeight(heightInput),

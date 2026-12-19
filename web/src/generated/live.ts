@@ -159,6 +159,7 @@ export type LiveRejectCode =
   | 'conflicting_duplicate'
   | 'outside_window'
   | 'before_hello'
+  | 'visibility_conflict'
   | 'pose_rejected'
   | 'journal_full'
   | 'scene_refused';
@@ -196,6 +197,7 @@ export type LiveDepthRejectCode =
   | 'out_of_range'
   | 'no_hello'
   | 'before_hello'
+  | 'visibility_conflict'
   | 'no_pose'
   | 'no_orientation'
   | 'tracking_lost'
@@ -334,6 +336,16 @@ export type LiveMessageDto =
       v: number;
     }
   | {
+      kind: 'visibility';
+      seq: U64String;
+      state: PhoneState;
+      t_us: U64String;
+      /**
+       * Contract major version; must be 1.
+       */
+      v: number;
+    }
+  | {
       /**
        * Degrees: one of 0, 90, 180 or 270.
        */
@@ -387,6 +399,13 @@ export type LiveMessageDto =
        */
       v: number;
     };
+/**
+ * Explicit phone page transitions, independent of transport health.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "PhoneState".
+ */
+export type PhoneState = 'paused' | 'resumed';
 
 /**
  * Root type for `schemas/live-sensors-v1.schema.json`.
@@ -731,6 +750,7 @@ export interface LiveCountsDto {
   rejected: U64String;
   screen: U64String;
   unresolved: U64String;
+  visibility: U64String;
 }
 /**
  * The bound relative pose producer's state.
