@@ -596,7 +596,10 @@ Phone-path tracking: #63. Simulated LiDAR
   walk is kept or discarded. Storage errors and a full quota are shown as
   `NOT SAVED` and stop saving; the save line names only completed writes.
   `web/scripts/test-live-persist.mjs` passed in headless Chromium (reload to
-  the same scene hash, a one-byte quota, another tab discarding mid-walk). Limits: no checkpoints (restore
+  the same scene hash, a one-byte quota, another tab discarding mid-walk,
+  a same-tab discard, a relative-pose walk restore). The status line re-reads
+  IndexedDB after a discard in this tab or another, so it does not keep
+  saying a walk is saved after it is gone (#117). Limits: no checkpoints (restore
   re-executes the whole walk), a restored walk cannot be continued with new
   phone data, steps drained after the last write are lost on reload, and it
   is untested with a real phone walk and outside Chromium.
