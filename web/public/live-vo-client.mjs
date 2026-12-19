@@ -95,6 +95,9 @@ export function createVoController(options) {
     worker?.terminate();
     worker = undefined;
     busy = false;
+    // No in-flight answer will arrive. Resume must not wait on dropInFlight.
+    dropInFlight = false;
+    closeWhenIdle = false;
     clearTimer(pendingTimer);
     pending = undefined;
     // The map would keep placing depth at the last pose: tell it tracking
@@ -215,6 +218,7 @@ export function createVoController(options) {
   }
 
   function markLost(reason) {
+    if (last.state === 'error') return;
     last = { ...last, state: 'lost', reason };
   }
 
@@ -399,11 +403,14 @@ export function createVoController(options) {
       if (dto?.state !== 'resumed') return;
       phonePaused = false;
       worker?.postMessage({ type: 'interrupt' });
-      if (busy || dropInFlight) {
+      // A dead worker cannot answer the in-flight frame. Close or retry now.
+      if (worker && (busy || dropInFlight)) {
         closeWhenIdle = true;
         update();
         return;
       }
+      dropInFlight = false;
+      closeWhenIdle = false;
       closeOpenSegment();
       trySend();
       update();
