@@ -132,6 +132,174 @@ const orientation = (seq, tUs) =>
     session.free();
   }
 }
+// Pause 5.5 s, resume 6.5 s: a backdated loss is visibility_conflict. A loss
+// stamped after resume closes tracking, so delayed depth at 6.7 s is refused.
+{
+  const { initSync, LiveIngest } = await import('../src/wasm/verimap_core.js');
+  initSync({
+    module: await readFile(new URL('../src/wasm/verimap_core_bg.wasm', import.meta.url)),
+  });
+  const session = LiveIngest.local();
+  const offer = (messages) => {
+    session.offer(messages);
+    return JSON.parse(session.drain());
+  };
+  const offerDepth = (tUs, counter) => {
+    session.offerDepth(
+      depthFrame(
+        { grid: depthGrid() },
+        { width: 32, height: 24, camera: { fx: 24, fy: 24 }, time: { phoneCaptureUs: tUs } },
+        { counter, cameraHeightM: 1.4 },
+      ).json,
+    );
+    return JSON.parse(session.drain());
+  };
+  const pose = (seq, tUs, reset) =>
+    JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: 'desktop-vio:frame-tap',
+      seq: String(seq),
+      t_us: String(tUs),
+      tracking: 'tracking',
+      reset,
+      position_m: [0, 0.05, 0],
+      quat_xyzw: matrixQuat(R),
+      sigma_m: 0.05,
+    });
+  const lost = (seq, tUs) =>
+    JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: 'desktop-vio:frame-tap',
+      seq: String(seq),
+      t_us: String(tUs),
+      tracking: 'lost',
+      reset: false,
+      position_m: null,
+      quat_xyzw: null,
+      sigma_m: null,
+    });
+  try {
+    offer([
+      JSON.stringify({
+        v: 1,
+        kind: 'hello',
+        source: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        clock: 'phone-perf',
+        wall_unix_ms: '1765800000000',
+        t_us: String(T0),
+        ua: 'test',
+      }),
+      ...Array.from({ length: 19 }, (_, i) => orientation(i, T0 + 100_000 * (i + 1))),
+    ]);
+    assert.equal(offer([pose(0, T0 + 400_000, true)]).rejects?.length ?? 0, 0);
+    assert.equal(
+      offer([
+        JSON.stringify({
+          v: 1,
+          kind: 'visibility',
+          seq: '19',
+          t_us: String(T0 + 500_000),
+          state: 'paused',
+        }),
+      ]).rejects?.length ?? 0,
+      0,
+    );
+    assert.equal(
+      offer([
+        JSON.stringify({
+          v: 1,
+          kind: 'visibility',
+          seq: '20',
+          t_us: String(T0 + 1_500_000),
+          state: 'resumed',
+        }),
+      ]).rejects?.length ?? 0,
+      0,
+    );
+    const backdated = offer([lost(1, T0 + 400_001)]);
+    assert.equal(backdated.rejects?.[0]?.code, 'visibility_conflict', JSON.stringify(backdated));
+    const closed = offer([lost(1, T0 + 1_500_001)]);
+    assert.equal(closed.rejects?.length ?? 0, 0, JSON.stringify(closed));
+    const delayed = offerDepth(T0 + 1_700_000, 1);
+    assert.equal(delayed.reject?.code, 'tracking_lost', JSON.stringify(delayed.reject));
+    assert.equal(delayed.cells, 0);
+    console.log('Live VO: a loss after phone resume refuses delayed depth: passed.');
+  } finally {
+    session.free();
+  }
+}
+// A full inbox refuses a kept relative-pose loss instead of queuing it.
+{
+  const { initSync, LiveIngest } = await import('../src/wasm/verimap_core.js');
+  initSync({
+    module: await readFile(new URL('../src/wasm/verimap_core_bg.wasm', import.meta.url)),
+  });
+  const session = LiveIngest.local();
+  try {
+    session.offer([
+      JSON.stringify({
+        v: 1,
+        kind: 'hello',
+        source: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+        clock: 'phone-perf',
+        wall_unix_ms: '1765800000000',
+        t_us: String(T0),
+        ua: 'test',
+      }),
+    ]);
+    JSON.parse(session.drain());
+    session.offer([
+      JSON.stringify({
+        v: 1,
+        kind: 'relative_pose',
+        source: 'desktop-vio:frame-tap',
+        seq: '0',
+        t_us: String(T0 + 400_000),
+        tracking: 'tracking',
+        reset: true,
+        position_m: [0, 0.05, 0],
+        quat_xyzw: matrixQuat(R),
+        sigma_m: 0.05,
+      }),
+    ]);
+    JSON.parse(session.drain());
+    const fillers = Array.from({ length: 1024 }, (_, i) =>
+      JSON.stringify({
+        v: 1,
+        kind: 'relative_pose',
+        source: 'desktop-vio:frame-tap',
+        seq: String(i + 1),
+        t_us: String(T0 + 500_000 + i),
+        tracking: 'tracking',
+        reset: false,
+        position_m: [0, 0.05, 0],
+        quat_xyzw: matrixQuat(R),
+        sigma_m: 0.05,
+      }),
+    );
+    assert.equal(session.offer(fillers), 1024);
+    const queued = session.offer([
+      JSON.stringify({
+        v: 1,
+        kind: 'relative_pose',
+        source: 'desktop-vio:frame-tap',
+        seq: '2000',
+        t_us: String(T0 + 2_000_000),
+        tracking: 'lost',
+        reset: false,
+        position_m: null,
+        quat_xyzw: null,
+        sigma_m: null,
+      }),
+    ]);
+    assert.equal(queued, 0, 'a full inbox refuses the loss');
+    console.log('Live VO: a full inbox refuses a tracking loss: passed.');
+  } finally {
+    session.free();
+  }
+}
 // The depth model's pooled grid for the camera at PITCH_DEG: floor 1.4 m
 // below, a wall 4.5 m north (as in test-live-depth-map.mjs).
 function depthGrid() {

@@ -693,6 +693,15 @@ export function createEstimator(options = {}) {
       needReset = true;
       if (state === 'lost') state = 'idle';
     },
+    /**
+     * A phone pause ended measurement. Drop the previous frame so the next
+     * pair is not compared across the pause; the controller reports the loss.
+     */
+    interrupt() {
+      previous = undefined;
+      needReset = true;
+      if (stats.poses > 0) state = 'lost';
+    },
     step(frame) {
       const { image, width, height, camera, tUs, quat, held = false, heightM } = frame;
       if (!Number.isSafeInteger(tUs) || tUs <= lastTUs)

@@ -415,6 +415,7 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
         queueMicrotask(() => {
           if (message.type === 'start') estimator = createEstimator({ firstSeq: message.firstSeq });
           else if (message.type === 'undelivered') estimator.notDelivered();
+          else if (message.type === 'interrupt') estimator.interrupt();
           else if (message.type === 'stop')
             w.onmessage({ data: { type: 'stopped', message: estimator.stop() } });
           else if (message.type === 'frame') {
@@ -722,11 +723,7 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
       [refused.seq, refused.t_us, refused.tracking],
       ['1', String(T0 + 100_001), 'lost'],
     );
-    const closing = c.injected.at(-1);
-    assert.deepEqual(
-      [c.injected.length, closing.seq, closing.t_us, closing.tracking],
-      [3, '2', String(T0 + 100_001), 'lost'],
-    );
+    assert.equal(c.injected.length, 2, 'the original refused loss is kept');
     assert.equal(c.vo.summary().lossPending, true);
     assert.equal(done(), false, 'the loss is owed');
     c.accept = true;
@@ -735,10 +732,10 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
     await flush();
     assert.equal(done(), true);
     assert.deepEqual(
-      [c.injected.at(-1).seq, c.vo.summary().lossPending, c.vo.summary().lossUndelivered],
-      ['2', false, false],
+      [c.injected.at(-1).seq, c.injected.at(-1).t_us, c.vo.summary().lossPending],
+      ['1', String(T0 + 100_001), false],
     );
-    assert.equal(c.vo.summary().nextSeq, 3);
+    assert.equal(c.vo.summary().nextSeq, 2);
   }
   // The same race when nothing was delivered after a loss: no extra report.
   {
@@ -754,6 +751,68 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
         ['1', 'lost'],
       ],
     );
+  }
+  // A refused gap loss keeps its original timestamp through undelivered
+  // handling and stop: a later frame must not restamp it.
+  {
+    const c = await tracked({ retries: 3 });
+    c.accept = false;
+    c.vo.orientation(orient(31, 50_000));
+    clock += 1000;
+    c.vo.frame(input(31));
+    await flush();
+    const refused = c.injected.at(-1);
+    assert.deepEqual(
+      [refused.seq, refused.t_us, refused.tracking],
+      ['1', String(T0 + 100_001), 'lost'],
+    );
+    assert.equal(
+      c.worker.posted.some((m) => m.type === 'undelivered'),
+      false,
+      'a refused loss is not handed back to the estimator',
+    );
+    const done = settled(c.vo.stop());
+    await flush();
+    assert.equal(c.injected.at(-1).t_us, String(T0 + 100_001));
+    assert.equal(done(), false);
+    c.accept = true;
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(done(), true);
+    assert.equal(c.injected.at(-1).t_us, String(T0 + 100_001));
+    assert.ok(c.injected.slice(1).every((m) => m.seq === '1' && m.tracking === 'lost'));
+  }
+  // Pause at 5.5 s and resume at 6.5 s: the closing loss is after the
+  // resume boundary, not backdated into the pause.
+  {
+    const c = await tracked();
+    c.vo.visibility({ state: 'paused', t_us: String(T0 + 500_000) });
+    c.vo.visibility({ state: 'resumed', t_us: String(T0 + 1_500_000) });
+    const lost = c.injected.at(-1);
+    assert.deepEqual([lost.tracking, lost.t_us, lost.seq], ['lost', String(T0 + 1_500_001), '1']);
+    assert.equal(c.vo.summary().lossPending, false);
+  }
+  // Page-side batching is not inbox delivery: a later refusal retries the
+  // same loss, and confirm() is what marks it sent.
+  {
+    const c = await tracked({ holdLosses: true });
+    c.vo.orientation(orient(31, 50_000));
+    clock += 1000;
+    c.vo.frame(input(31));
+    await flush();
+    assert.equal(c.injected.at(-1).tracking, 'lost');
+    assert.equal(c.vo.summary().lossPending, true);
+    assert.equal(c.vo.summary().sent, 1, 'the pose, not the unconfirmed loss');
+    c.vo.refused(JSON.stringify(c.injected.at(-1)));
+    assert.equal(c.vo.summary().lossPending, true);
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(c.injected.filter((m) => m.tracking === 'lost').length, 2);
+    c.vo.confirm();
+    assert.equal(c.vo.summary().lossPending, false);
+    assert.equal(c.vo.summary().sent, 2);
   }
 }
 console.log(

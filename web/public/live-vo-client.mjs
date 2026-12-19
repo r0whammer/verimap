@@ -11,11 +11,13 @@
 // capture time, at most `holdMs`). A newer frame replaces the waiting one,
 // counted as dropped. Nothing queues.
 //
-// The map must hear that tracking ended: a final `lost` report (from stop(),
-// or made here when the worker crashes after a delivered pose, or when the
-// estimator's own loss was refused just before it stopped) that the map
-// refuses is retried every `retryMs`, up to `retries` times, before stop()
-// resolves; the status line says so if it never got through.
+// The map must hear that tracking ended. A refused `lost` report is kept
+// with its original timestamp and retried every `retryMs`, up to `retries`
+// times, including across recovery and shutdown. Recovery poses wait until
+// that loss is delivered. A phone pause interrupts tracking; after resume
+// the loss is stamped after the visibility boundary so Rust accepts it.
+// With `holdLosses`, a page-side inject is not delivery: the map confirms
+// once the Rust inbox has queued the loss, or reports a refusal.
 import { VO_SOURCE, orientationAt } from './live-vo.mjs';
 
 export const VO_MAX_FPS = 5;
@@ -29,7 +31,7 @@ const KEEP_ORIENTATIONS = 64;
  *   createWorker?: () => Worker, now?: () => number,
  *   setTimer?: (fn: () => void, ms: number) => unknown, clearTimer?: (handle: unknown) => void,
  *   maxFps?: number, holdMs?: number, retryMs?: number, retries?: number, firstSeq?: number,
- *   onUpdate?: (summary: object) => void }} options
+ *   holdLosses?: boolean, onUpdate?: (summary: object) => void }} options
  */
 export function createVoController(options) {
   const {
@@ -43,6 +45,7 @@ export function createVoController(options) {
     holdMs = VO_HOLD_MS,
     retryMs = VO_RETRY_MS,
     retries = VO_RETRIES,
+    holdLosses = false,
     onUpdate,
   } = options;
   const samples = [];
@@ -70,11 +73,15 @@ export function createVoController(options) {
   // producer is still tracking, at or after `lastTUs`.
   let segmentOpen = false;
   let lastTUs = 0;
-  // The final loss report the map refused, waiting for a retry.
+  // The loss report the map has not yet accepted, waiting for a retry.
   let owed;
   let owedTimer;
   let owedTries = 0;
   let lossUndelivered = false;
+  // Page accepted the loss; waiting for the Rust inbox to queue it.
+  let unconfirmed;
+  let phonePaused = false;
+  let visBoundUs = 0;
   worker.onmessage = ({ data }) => answer(data);
   worker.onerror = () => {
     last = { state: 'error', reason: 'estimator worker failed' };
@@ -85,7 +92,7 @@ export function createVoController(options) {
     pending = undefined;
     // The map would keep placing depth at the last pose: tell it tracking
     // ended, as the estimator's stop() would have.
-    if (segmentOpen) deliver(closingLoss(), true);
+    if (segmentOpen && !owed && !unconfirmed) deliver(closingLoss(), true);
     settle();
     update();
   };
@@ -102,11 +109,28 @@ export function createVoController(options) {
     nextSeq,
     alive: !!worker && !stopping,
     lossUndelivered,
-    lossPending: !!owed,
+    lossPending: !!owed || !!unconfirmed,
     poses: last.poses ?? 0,
     travelledM: last.travelledM ?? 0,
   });
   const update = () => onUpdate?.(summary());
+
+  const isLoss = (parsed) => parsed?.tracking === 'lost';
+
+  // Losses must land after the last delivered sample and after the latest
+  // phone visibility boundary, or Rust refuses them as visibility_conflict.
+  function lossStamp(tUs) {
+    return Math.max(Number(tUs) || 0, lastTUs + 1, visBoundUs + 1);
+  }
+
+  function restamp(message) {
+    const parsed = JSON.parse(message);
+    if (!isLoss(parsed)) return message;
+    const tUs = lossStamp(parsed.t_us);
+    if (String(tUs) === String(parsed.t_us)) return message;
+    parsed.t_us = String(tUs);
+    return JSON.stringify(parsed);
+  }
 
   // A loss just after the last delivered message, made here when the
   // estimator cannot (crashed) or did not (its own loss was refused) close
@@ -117,7 +141,7 @@ export function createVoController(options) {
       kind: 'relative_pose',
       source: VO_SOURCE,
       seq: String(nextSeq),
-      t_us: String(lastTUs + 1),
+      t_us: String(lossStamp(lastTUs + 1)),
       tracking: 'lost',
       reset: false,
       position_m: null,
@@ -132,27 +156,61 @@ export function createVoController(options) {
     lastTUs = Math.max(lastTUs, Number(parsed.t_us));
   }
 
+  function holdLoss(message) {
+    owed = restamp(message);
+    owedTries = 0;
+    clearTimer(owedTimer);
+    if (!phonePaused) owedTimer = setTimer(retryOwed, retryMs);
+  }
+
+  function offer(message) {
+    if (inject(message)) {
+      const parsed = JSON.parse(message);
+      if (holdLosses && isLoss(parsed)) unconfirmed = message;
+      else sent(parsed);
+      return true;
+    }
+    return false;
+  }
+
   // `final`: the last report this producer makes (stop or crash), retried
   // instead of handed back to the estimator.
   function deliver(message, final = false) {
     if (!message) return;
     const parsed = JSON.parse(message);
     nextSeq = Math.max(nextSeq, Number(parsed.seq) + 1);
+    if (isLoss(parsed)) {
+      message = restamp(message);
+      if (owed || unconfirmed) return;
+      if (phonePaused) {
+        counts.undelivered += 1;
+        holdLoss(message);
+        return;
+      }
+      if (offer(message)) return;
+      counts.undelivered += 1;
+      holdLoss(message);
+      return;
+    }
+    // Recovery waits until the map has the original loss.
+    if (owed || unconfirmed) return;
+    if (phonePaused) {
+      counts.undelivered += 1;
+      worker?.postMessage({ type: 'undelivered' });
+      return;
+    }
     if (inject(message)) sent(parsed);
     else {
       counts.undelivered += 1;
-      if (final) {
-        owed = message;
-        owedTries = 0;
-        owedTimer = setTimer(retryOwed, retryMs);
-      } else worker?.postMessage({ type: 'undelivered' });
+      if (final) holdLoss(message);
+      else worker?.postMessage({ type: 'undelivered' });
     }
   }
 
   function retryOwed() {
-    if (!owed) return;
-    if (inject(owed)) {
-      sent(JSON.parse(owed));
+    if (!owed || phonePaused) return;
+    owed = restamp(owed);
+    if (offer(owed)) {
       owed = undefined;
     } else if (++owedTries >= retries) {
       owed = undefined;
@@ -162,12 +220,13 @@ export function createVoController(options) {
       return;
     }
     settle();
+    trySend();
     update();
   }
 
-  // Resolves stop() once the worker is gone and no final report is owed.
+  // Resolves stop() once the worker is gone and no loss is still owed.
   function settle() {
-    if (worker || owed || !stopping) return;
+    if (worker || owed || unconfirmed || !stopping) return;
     const done = stopping;
     stopping = () => {};
     done();
@@ -177,11 +236,10 @@ export function createVoController(options) {
     if (data?.type === 'stopped') {
       worker?.terminate();
       worker = undefined;
-      // The estimator reports nothing when it believes tracking is already
-      // lost, but that loss may have been refused just before the stop (its
-      // 'undelivered' notice then arrives too late). What the map heard
-      // decides: a segment still open from delivered messages gets a loss.
-      deliver(data.message ?? (segmentOpen ? closingLoss() : null), true);
+      // Keep a refused original loss. Otherwise close a segment the map
+      // still believes open.
+      if (!owed && !unconfirmed)
+        deliver(data.message ?? (segmentOpen ? closingLoss() : null), true);
       settle();
       update();
       return;
@@ -205,7 +263,7 @@ export function createVoController(options) {
   // Sends the waiting frame when the worker is free and the frame's
   // orientation is known (bracketed by samples) or can no longer improve.
   function trySend() {
-    if (!pending || busy || !worker || stopping) return;
+    if (!pending || busy || !worker || stopping || phonePaused || owed || unconfirmed) return;
     const found = orientationAt(samples, pending.tUs);
     const newest = samples.at(-1)?.tUs ?? -Infinity;
     const mayImprove = newest < pending.tUs && now() - pending.at < holdMs;
@@ -251,7 +309,7 @@ export function createVoController(options) {
      * undefined), heightM }`.
      */
     frame(frame) {
-      if (!worker || stopping) return;
+      if (!worker || stopping || phonePaused) return;
       counts.offered += 1;
       const at = now();
       // The frame tap already paces frames near maxFps: allow its jitter,
@@ -270,6 +328,50 @@ export function createVoController(options) {
       if (pending) counts.dropped += 1;
       pending = { ...frame, at };
       trySend();
+    },
+    /**
+     * Phone pause/resume (`visibility` wire message). Tracking does not
+     * continue across a pause; after resume an open segment is closed with
+     * a loss stamped after the boundary.
+     */
+    visibility(dto) {
+      const tUs = Number(dto?.t_us);
+      if (!Number.isSafeInteger(tUs) || tUs < 0) return;
+      visBoundUs = Math.max(visBoundUs, tUs);
+      if (dto?.state === 'paused') {
+        phonePaused = true;
+        clearTimer(pendingTimer);
+        pending = undefined;
+        worker?.postMessage({ type: 'interrupt' });
+        return;
+      }
+      if (dto?.state !== 'resumed') return;
+      phonePaused = false;
+      worker?.postMessage({ type: 'interrupt' });
+      if (unconfirmed) return;
+      if (owed) retryOwed();
+      else if (segmentOpen) deliver(closingLoss(), true);
+      trySend();
+      update();
+    },
+    /** The Rust inbox queued the loss the page had accepted. */
+    confirm() {
+      if (!unconfirmed) return;
+      sent(JSON.parse(unconfirmed));
+      unconfirmed = undefined;
+      owed = undefined;
+      settle();
+      trySend();
+      update();
+    },
+    /** The Rust inbox refused a VO loss; keep the original report. */
+    refused(message) {
+      const kept = unconfirmed ?? owed ?? message;
+      unconfirmed = undefined;
+      if (!kept) return;
+      counts.undelivered += 1;
+      holdLoss(kept);
+      update();
     },
     /** False once stopping, stopped, disposed or crashed: frames are ignored. */
     alive: () => !!worker && !stopping,
@@ -294,6 +396,7 @@ export function createVoController(options) {
       clearTimer(owedTimer);
       pending = undefined;
       owed = undefined;
+      unconfirmed = undefined;
       worker?.terminate();
       worker = undefined;
       stopping?.();

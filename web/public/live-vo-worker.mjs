@@ -3,7 +3,8 @@
 // next frame only after this worker answers, and drops frames meanwhile.
 //
 // In:  { type: 'start', firstSeq } (a fresh estimator), { type: 'frame', frame }
-//      (createEstimator().step input), { type: 'undelivered' }, { type: 'stop' }.
+//      (createEstimator().step input), { type: 'undelivered' },
+//      { type: 'interrupt' }, { type: 'stop' }.
 // Out: { type: 'step', result, stats, ms } for each frame,
 //      { type: 'stopped', message } for stop.
 import { createEstimator } from './live-vo.mjs';
@@ -17,6 +18,7 @@ globalThis.onmessage = ({ data }) => {
   }
   if (!estimator) return;
   if (data.type === 'undelivered') estimator.notDelivered();
+  else if (data.type === 'interrupt') estimator.interrupt();
   else if (data.type === 'stop') {
     globalThis.postMessage({ type: 'stopped', message: estimator.stop() });
     estimator = undefined;

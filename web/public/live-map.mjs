@@ -620,6 +620,7 @@ export function attachLiveMap(
     }
     const own = createVo({
       firstSeq: voSeq,
+      holdLosses: true,
       inject: relativePose,
       onUpdate(summary) {
         // While stopping, its retries and their outcome still show.
@@ -718,6 +719,11 @@ export function attachLiveMap(
       resumedAt = performance.now();
       if (depthHeld !== undefined) depthStalled += 1;
       depthHeld = undefined;
+      try {
+        (vo ?? voStopping)?.visibility(JSON.parse(data));
+      } catch {
+        // The sensor panel already counted a malformed payload.
+      }
       posted += 1;
       worker.postMessage({ type: 'visibility', messages: [data] });
       return;
@@ -858,6 +864,12 @@ export function attachLiveMap(
     if (data.trace) trace?.add(data.trace);
     if (data.type === 'error') {
       detach('Map stopped: ' + data.code);
+      return;
+    }
+    if (data.type === 'vo-offered') {
+      const target = vo ?? voStopping;
+      if (data.refused?.length) for (const message of data.refused) target?.refused(message);
+      else target?.confirm();
       return;
     }
     if (data.type === 'save') {
@@ -1003,7 +1015,9 @@ export function attachLiveMap(
       return false;
     }
     batch.push(text);
-    if (batch.length >= POST_BATCH) flush();
+    // Losses must reach the inbox before a later depth frame, and the
+    // controller waits for the worker's offer result.
+    flush();
     return true;
   }
   disconnect.relativePose = relativePose;

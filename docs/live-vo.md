@@ -70,17 +70,24 @@ within one map session, and restarts with a new map session (mode change
 or new pairing). A pose the map's transport refuses counts as `not
 delivered`, and the next pose starts a new segment.
 
-The final `lost` report when the spike is switched off is not handed back:
-if the map refuses it, the controller retries it every 200 ms, up to 25
-times, before the spike counts as stopped (and before it can be switched
-on again). If it never gets through, the status line says `loss not
-delivered: the map may hold the last pose`, including after the spike is
-switched off. If the estimator worker crashes after a delivered pose, the
-controller sends that `lost` report itself (same retries), stops asking
-the frame tap for frames, and shows `error — estimator worker failed`. It
-does the same when the estimator stops with nothing to report while the
-last message the map accepted was a pose: the estimator's own loss was
-refused just before the stop, and its notice of that came too late.
+A `lost` report the map refuses is kept with its original timestamp and
+retried every 200 ms, up to 25 times, including a mid-session gap loss,
+recovery, and shutdown. The estimator is not told to forget that loss, so
+stop cannot restamp it at a later frame. Recovery poses wait until the
+loss is delivered. If it never gets through, the status line says `loss
+not delivered: the map may hold the last pose`, including after the spike
+is switched off. If the estimator worker crashes after a delivered pose,
+the controller sends that `lost` report itself (same retries), stops
+asking the frame tap for frames, and shows `error — estimator worker
+failed`. It does the same when the estimator stops with nothing to report
+while the last message the map accepted was a pose.
+
+A phone pause interrupts tracking. Relative poses are refused while the
+page is hidden and at or before the resume time, so the closing loss is
+stamped 1 µs after that resume boundary. The next pose starts a new
+segment. Page-side batching is not inbox delivery: the map worker reports
+whether the Rust inbox queued each VO loss, and a refusal is retried the
+same way.
 
 ## Tracking states
 
@@ -98,11 +105,13 @@ compared: that is a loss, and the newer frame becomes the reference.
 
 A loss is stamped 1 µs after the previous frame's capture time, not at
 the frame that revealed it: no motion was measured after the previous
-frame. The Rust session closes the tracking interval there, so it never
-sees one interval across a gap, and depth captured inside it is refused
-as `tracking_lost` instead of being placed at the last pose. Depth that
-was already placed before the loss report arrived (a frame captured in
-the gap but processed earlier) is not retracted.
+frame. After a phone pause it is stamped after the resume time instead,
+because Rust refuses relative poses at or before that boundary. The Rust
+session closes the tracking interval there, so it never sees one interval
+across a gap, and depth captured inside it is refused as `tracking_lost`
+instead of being placed at the last pose. Depth that was already placed
+before the loss report arrived (a frame captured in the gap but processed
+earlier) is not retracted.
 
 ## Bounded CPU
 
