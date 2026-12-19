@@ -69,25 +69,38 @@ within one map session, and restarts with a new map session (mode change
 or new pairing). A pose the map's transport refuses counts as `not
 delivered`, and the next pose starts a new segment.
 
+The final `lost` report when the spike is switched off is not handed back:
+if the map refuses it, the controller retries it every 200 ms, up to 25
+times, before the spike counts as stopped (and before it can be switched
+on again). If it never gets through, the status line says `loss not
+delivered: the map may hold the last pose`. If the estimator worker
+crashes after a delivered pose, the controller sends that `lost` report
+itself (same retries), stops asking the frame tap for frames, and shows
+`error — estimator worker failed`.
+
 ## Tracking states
 
-| State | When |
-| --- | --- |
-| `tracking` | At least 30 floor tracks agree, orientation interpolated |
-| `limited` | 12–29 agree, or the orientation was a held nearby sample |
-| `lost` | Fewer than 12 floor tracks, under 50 % agreement, a correction over 4°, a speed over 3 m/s, no orientation, an invalid frame or camera height, or the spike was switched off |
+| State      | When                                                                                                                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tracking` | At least 30 floor tracks agree, orientation interpolated                                                                                                                                                                                                                                          |
+| `limited`  | 12–29 agree, or the orientation was a held nearby sample                                                                                                                                                                                                                                          |
+| `lost`     | Fewer than 12 floor tracks, under 50 % agreement, a correction over 4°, a speed over 3 m/s, no orientation, an invalid frame or camera height, consecutive frames more than 1 s apart or with a changed size, camera model or height, the estimator worker crashed, or the spike was switched off |
 
 `lost` is sent once per loss. The next pose after a loss has `reset: true`,
 so the Rust session starts a new segment at the last placed position.
-Motion during the loss is lost, not invented. Frames more than 1 s apart
-are not compared; the newer frame becomes the reference.
+Motion during the loss is lost, not invented. Frames more than 1 s apart,
+or with a different size, camera model or camera height, are not
+compared: that is a loss, and the newer frame becomes the reference. The
+Rust session therefore never sees one tracking interval across the gap,
+and depth captured in it is not placed.
 
 ## Bounded CPU
 
 - The frame tap hands the spike its own copy of each sampled frame (5
   frames/s cap, 320 × 240) only while the checkbox is on, even while the
   depth processor is busy. With the box off, no pixels are copied.
-- The controller caps at 5 frames/s. At most one frame is in the worker and
+- The controller also caps at 5 frames/s (with 25 % slack for the tap's
+  timing jitter). At most one frame is in the worker and
   at most one waits for its orientation. A newer frame replaces the waiting
   one, and the replacement is counted as `dropped (busy)`. Nothing queues.
 - The status line under the map shows the state, the reason, agreeing
@@ -95,13 +108,19 @@ are not compared; the newer frame becomes the reference.
 
 ## Performance (measured)
 
-| Where | Frame | Median step |
-| --- | --- | --- |
-| Node 24, WSL2 (`test-live-vo-unit.mjs`) | 320 × 240 | 57–75 ms |
-| Headless Chromium worker, WSL2 (`test-live-vo.mjs`) | 320 × 240 | 46 ms mean |
+| Where                                               | Frame     | Step time       |
+| --------------------------------------------------- | --------- | --------------- |
+| Node 24, WSL2 (`test-live-vo-unit.mjs`)             | 320 × 240 | 40–75 ms median |
+| Headless Chromium worker, WSL2 (`test-live-vo.mjs`) | 320 × 240 | 46–142 ms mean  |
 
-At the 5 frames/s cap this is about a quarter to a third of one core. Not
-yet measured on any other machine or on real video.
+Step time depends heavily on the machine and on the browser's rendering
+backend: the 142 ms mean was a reviewer's run in headless Chromium with
+SwiftShader under WSL2, the 46 ms one ours. At the 5 frames/s cap this is
+roughly a quarter of one core to most of one. Not yet measured on any other
+machine, in a headed desktop browser or on real video.
+
+The synthetic walks in `test-live-vo-unit.mjs` make `just test` about
+43 s slower.
 
 ## Accuracy (synthetic only)
 
@@ -148,6 +167,12 @@ lost and the trail holds still.
 - Rolling shutter, motion blur, video compression artefacts, exposure
   changes and lens distortion are not modelled.
 - The σ is an assumed drift rate, not a covariance.
+- The Rust session may refuse a pose (for example out of sequence, or
+  outside its checks) without telling the estimator: the estimator keeps
+  integrating as if it had been placed. Only a transport refusal is fed
+  back (`not delivered`).
+- The checkbox keeps its state across re-pairing in the same page: a new
+  pairing starts visual odometry again (with a new sequence) if it was on.
 
 ## Run
 

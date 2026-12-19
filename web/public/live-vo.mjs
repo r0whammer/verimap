@@ -614,8 +614,9 @@ const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
  *     held: true when quat is a nearby sample rather than interpolated,
  *     heightM: camera height above the floor }
  * and returns { message (JSON text or null), state, reason, ... }.
- * Messages: a `lost` report when evidence fails (once per loss), and a pose
- * after every successful pair. The first pose after a loss starts a new
+ * Messages: a `lost` report when evidence fails or two consecutive frames
+ * cannot be compared (a gap over `maxGapUs`, or a changed size, camera model
+ * or height), once per loss, and a pose after every successful pair. The first pose after a loss starts a new
  * segment (`reset: true`): motion during the loss is lost, not invented.
  */
 export function createEstimator(options = {}) {
@@ -719,18 +720,24 @@ export function createEstimator(options = {}) {
       const K = { fx: camera.fx, fy: camera.fy, cx: camera.cx - 0.5, cy: camera.cy - 0.5 };
       const pyramid = buildPyramid(grayFrom(image, width, height), o.levels);
       const prev = previous;
-      const comparable =
+      const sameCamera =
         prev &&
         prev.width === width &&
         prev.height === height &&
         prev.heightM === heightM &&
-        ['fx', 'fy', 'cx', 'cy'].every((k) => prev.K[k] === K[k]) &&
-        tUs - prev.tUs <= o.maxGapUs;
-      if (!comparable) {
+        ['fx', 'fy', 'cx', 'cy'].every((k) => prev.K[k] === K[k]);
+      if (!sameCamera || tUs - prev.tUs > o.maxGapUs) {
+        // Nothing to compare with: a new reference frame. With a previous
+        // frame this is a loss (reported once), so motion between the two
+        // frames is not silently dropped and the next pose starts a segment.
         const points = seed(pyramid, R, K, heightM);
         previous = { pyramid, R, K, tUs, width, height, heightM, points };
-        const reason = prev ? 'reference frame replaced' : 'first frame';
-        return { message: null, state, reason, tracks: 0, floor: points.length, inliers: 0 };
+        const extra = { tracks: 0, floor: points.length, inliers: 0 };
+        if (!prev) return { message: null, state, reason: 'first frame', ...extra };
+        const reason = sameCamera
+          ? `${((tUs - prev.tUs) / 1e6).toFixed(1)} s since the last frame`
+          : 'frame size, camera model or height changed';
+        return lose(tUs, reason, extra);
       }
       // Track the previous corners, seeded by the rotation-only prediction.
       const matches = [];

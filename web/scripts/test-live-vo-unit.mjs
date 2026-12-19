@@ -263,10 +263,50 @@ function frameAt(i, pose, extra = {}) {
   jump.step(frameAt(0, still));
   const far = jump.step(frameAt(1, { ...still, t: 0.1, C: [0.6, 0.4, 1.4] }));
   assert.equal(JSON.parse(far.message).tracking, 'lost', far.reason);
-  // A long gap between frames replaces the reference instead of comparing.
+  // A long gap between frames is a loss (reported once), not a comparison;
+  // the next pose starts a new segment.
   const gap = createEstimator();
   gap.step(frameAt(0, still));
-  assert.equal(gap.step(frameAt(1, { ...still, t: 1.5 })).reason, 'reference frame replaced');
+  const gapLost = gap.step(frameAt(1, { ...still, t: 1.5 }));
+  assert.equal(JSON.parse(gapLost.message).tracking, 'lost');
+  assert.equal(gapLost.reason, '1.5 s since the last frame');
+  const gapPose = JSON.parse(gap.step(frameAt(2, { ...still, t: 1.6, C: [0, 0.05, 1.4] })).message);
+  assert.deepEqual([gapPose.tracking, gapPose.reset], ['tracking', true]);
+  // A changed camera height (or size or camera model) likewise.
+  const taller = gap.step(frameAt(3, { ...still, t: 1.7, C: [0, 0.1, 1.4] }, { heightM: 1.5 }));
+  assert.equal(JSON.parse(taller.message).tracking, 'lost');
+  assert.equal(taller.reason, 'frame size, camera model or height changed');
+  // Two frames after a lost one with no pose between: one report only.
+  assert.equal(gap.step(frameAt(4, { ...still, t: 3 }, { heightM: 1.5 })).message, null);
+}
+// Review repro: frames at 0, 0.1, 0.2, 1.4 and 1.5 s, truth 0 → 0.05 → 0.1
+// → 1.0 → 1.05 m north. The 1.2 s gap must not continue the old segment
+// (which reported 0.15 m with reset false): it is a loss, then a new one.
+{
+  const e = createEstimator();
+  const at = (t, y) => frameAt(0, { t, C: [0, y, 1.4], heading: 0, pitch: 45, roll: 0 });
+  const out = [
+    [0, 0],
+    [0.1, 0.05],
+    [0.2, 0.1],
+    [1.4, 1.0],
+    [1.5, 1.05],
+  ].map(([t, y]) => e.step(at(t, y)));
+  assert.equal(out[0].message, null);
+  const m = out.slice(1).map((r) => JSON.parse(r.message));
+  assert.deepEqual(
+    m.map((x) => [x.tracking, x.reset]),
+    [
+      ['tracking', true],
+      ['tracking', false],
+      ['lost', false],
+      ['tracking', true],
+    ],
+  );
+  assert.equal(m[2].t_us, String(T0 + 1_400_000));
+  close(m[1].position_m[1], 0.1, 0.01, 'before the gap');
+  close(m[3].position_m[1], 0.05, 0.01, 'after the gap: a new segment origin');
+  assert.equal(e.stats().resets, 2);
 }
 
 // The synthetic walk: 2 m north, a 90° turn on a 1 m arc, 1.5 m east, at
@@ -509,6 +549,154 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
       `${vo.summary().travelledM.toFixed(2)} m estimated · ` +
       `${vo.summary().processed} frames · 4 ms mean · 2 dropped (busy) · 1 without phone clock · 1 not delivered`,
   );
+
+  // A controller with its own map stand-in, fed frames 0 and 1 so that one
+  // pose (seq 0) is delivered.
+  async function tracked(options = {}) {
+    const c = { injected: [], accept: true, worker: undefined };
+    clock = 10_000;
+    timers = [];
+    c.vo = createVoController({
+      inject: (text) => {
+        c.injected.push(JSON.parse(text));
+        return c.accept;
+      },
+      createWorker: () => (c.worker = fakeWorker()),
+      now: () => clock,
+      setTimer: (fn, ms) => {
+        const t = { fn, at: clock + ms };
+        timers.push(t);
+        return t;
+      },
+      clearTimer: (t) => {
+        timers = timers.filter((x) => x !== t);
+      },
+      ...options,
+    });
+    await flush();
+    for (const i of [0, 1]) {
+      c.vo.orientation(orient(i, 50_000));
+      clock += 1000;
+      c.vo.frame(input(i));
+      await flush();
+    }
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [['0', 'tracking']],
+    );
+    return c;
+  }
+  const settled = (promise) => {
+    let done = false;
+    void promise.then(() => (done = true));
+    return () => done;
+  };
+  // The map refuses the final loss report from stop(): kept and retried,
+  // and stop() resolves only once it is through.
+  {
+    const c = await tracked();
+    c.accept = false;
+    const done = settled(c.vo.stop());
+    assert.equal(c.vo.alive(), false, 'stopping: no more frames');
+    await flush();
+    assert.equal(c.injected.at(-1).tracking, 'lost');
+    assert.equal(c.vo.summary().lossPending, true);
+    assert.match(voSummary(c.vo.summary()), /retrying the loss report/);
+    assert.ok(c.worker.terminated);
+    assert.equal(done(), false, 'still owed');
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(done(), false);
+    c.accept = true;
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(done(), true);
+    const retried = c.injected.slice(1);
+    assert.equal(retried.length, 3, 'first try and two retries');
+    assert.ok(retried.every((m) => m.seq === '1' && m.tracking === 'lost'));
+    assert.deepEqual(
+      [c.vo.summary().sent, c.vo.summary().lossPending, c.vo.summary().nextSeq],
+      [2, false, 2],
+    );
+    assert.equal(timers.length, 0);
+  }
+  // Never accepted: stop() still resolves after `retries`, and says so.
+  {
+    const c = await tracked({ retries: 3 });
+    c.accept = false;
+    const done = settled(c.vo.stop());
+    await flush();
+    for (let i = 0; i < 3; i++) {
+      clock += 200;
+      runTimers();
+    }
+    await flush();
+    assert.equal(done(), true);
+    assert.equal(c.injected.length, 5, 'the pose, the first try and three retries');
+    assert.equal(c.vo.summary().lossUndelivered, true);
+    assert.match(voSummary(c.vo.summary()), /loss not delivered: the map may hold the last pose/);
+    assert.equal(timers.length, 0);
+  }
+  // Disposing drops an owed report and resolves a waiting stop().
+  {
+    const c = await tracked();
+    c.accept = false;
+    const done = settled(c.vo.stop());
+    await flush();
+    c.vo.dispose();
+    await flush();
+    assert.equal(done(), true);
+    assert.equal(timers.length, 0);
+    await c.vo.stop();
+  }
+  // The worker crashes after a delivered pose: the controller is dead (no
+  // frames wanted) and reports the loss itself, continuing the sequence,
+  // retried if refused; a later stop() waits for it.
+  {
+    const c = await tracked();
+    c.accept = false;
+    c.worker.onerror();
+    assert.ok(c.worker.terminated);
+    assert.equal(c.vo.alive(), false);
+    assert.equal(c.vo.summary().alive, false);
+    const lost = c.injected.at(-1);
+    assert.deepEqual(
+      [lost.source, lost.seq, lost.t_us, lost.tracking, lost.reset, lost.position_m],
+      [VO_SOURCE, '1', String(T0 + 100_001), 'lost', false, null],
+    );
+    assert.match(
+      voSummary(c.vo.summary()),
+      /^VO \(experimental\): error — estimator worker failed/,
+    );
+    const offered = c.vo.summary().offered;
+    c.vo.frame(input(2));
+    assert.equal(c.vo.summary().offered, offered, 'a dead controller takes no frames');
+    const done = settled(c.vo.stop());
+    await flush();
+    assert.equal(done(), false, 'the loss is still owed');
+    c.accept = true;
+    clock += 200;
+    runTimers();
+    await flush();
+    assert.equal(done(), true);
+    assert.equal(c.injected.at(-1).seq, '1');
+    assert.equal(c.vo.summary().nextSeq, 2);
+  }
+  // A crash before any delivered pose has nothing to report.
+  {
+    const c = { injected: [] };
+    const dead = createVoController({
+      inject: (text) => c.injected.push(text) > 0,
+      createWorker: () => (c.worker = fakeWorker()),
+    });
+    await flush();
+    c.worker.onerror();
+    assert.equal(c.injected.length, 0);
+    assert.equal(dead.alive(), false);
+    await dead.stop();
+  }
 }
 console.log(
   'Live VO unit: quaternions, floor geometry, RANSAC, LK, messages, controller and walk passed.',

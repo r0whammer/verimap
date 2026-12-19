@@ -990,10 +990,10 @@ export function attachLiveMap(channel, { replay = false, restore = false, save, 
   disconnect.relativePose = relativePose;
   // Frame tap frames for the experimental visual odometry, only while it is
   // on (the tap copies pixels only when this says so). The frame's pixels
-  // are transferred to the estimator worker.
-  disconnect.wantsFrames = () => !closed && !!vo;
+  // are transferred to the estimator worker. A crashed estimator wants none.
+  disconnect.wantsFrames = () => !closed && !!vo?.alive();
   disconnect.videoFrame = (frame) => {
-    if (closed || !vo || !frame?.image) return false;
+    if (closed || !vo?.alive() || !frame?.image) return false;
     vo.frame({
       image: frame.image.data ?? frame.image,
       width: frame.width,

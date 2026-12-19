@@ -10,17 +10,24 @@
 // the worker, and at most one waits (for an orientation sample after its
 // capture time, at most `holdMs`). A newer frame replaces the waiting one,
 // counted as dropped. Nothing queues.
-import { orientationAt } from './live-vo.mjs';
+//
+// The map must hear that tracking ended: a final `lost` report (from stop(),
+// or made here when the worker crashes after a delivered pose) that the map
+// refuses is retried every `retryMs`, up to `retries` times, before stop()
+// resolves; the status line says so if it never got through.
+import { VO_SOURCE, orientationAt } from './live-vo.mjs';
 
 export const VO_MAX_FPS = 5;
 export const VO_HOLD_MS = 300;
+export const VO_RETRY_MS = 200;
+export const VO_RETRIES = 25;
 const KEEP_ORIENTATIONS = 64;
 
 /**
  * @param {{ inject: (text: string) => boolean,
  *   createWorker?: () => Worker, now?: () => number,
  *   setTimer?: (fn: () => void, ms: number) => unknown, clearTimer?: (handle: unknown) => void,
- *   maxFps?: number, holdMs?: number, firstSeq?: number,
+ *   maxFps?: number, holdMs?: number, retryMs?: number, retries?: number, firstSeq?: number,
  *   onUpdate?: (summary: object) => void }} options
  */
 export function createVoController(options) {
@@ -33,6 +40,8 @@ export function createVoController(options) {
     clearTimer = (handle) => clearTimeout(handle),
     maxFps = VO_MAX_FPS,
     holdMs = VO_HOLD_MS,
+    retryMs = VO_RETRY_MS,
+    retries = VO_RETRIES,
     onUpdate,
   } = options;
   const samples = [];
@@ -55,11 +64,43 @@ export function createVoController(options) {
   let totalMs = 0;
   let lastMs;
   let stopping;
+  let stopped;
+  // A delivered pose since the last delivered loss: the map believes the
+  // producer is still tracking, at or after `lastTUs`.
+  let segmentOpen = false;
+  let lastTUs = 0;
+  // The final loss report the map refused, waiting for a retry.
+  let owed;
+  let owedTimer;
+  let owedTries = 0;
+  let lossUndelivered = false;
   worker.onmessage = ({ data }) => answer(data);
   worker.onerror = () => {
     last = { state: 'error', reason: 'estimator worker failed' };
     worker?.terminate();
     worker = undefined;
+    busy = false;
+    clearTimer(pendingTimer);
+    pending = undefined;
+    // The map would keep placing depth at the last pose: tell it tracking
+    // ended, as the estimator's stop() would have.
+    if (segmentOpen)
+      deliver(
+        JSON.stringify({
+          v: 1,
+          kind: 'relative_pose',
+          source: VO_SOURCE,
+          seq: String(nextSeq),
+          t_us: String(lastTUs + 1),
+          tracking: 'lost',
+          reset: false,
+          position_m: null,
+          quat_xyzw: null,
+          sigma_m: null,
+        }),
+        true,
+      );
+    settle();
     update();
   };
   worker.postMessage({ type: 'start', firstSeq: nextSeq });
@@ -73,28 +114,68 @@ export function createVoController(options) {
     meanMs: counts.processed ? totalMs / counts.processed : undefined,
     lastMs,
     nextSeq,
+    alive: !!worker && !stopping,
+    lossUndelivered,
+    lossPending: !!owed,
     poses: last.poses ?? 0,
     travelledM: last.travelledM ?? 0,
   });
   const update = () => onUpdate?.(summary());
 
-  function deliver(message) {
+  function sent(parsed) {
+    counts.sent += 1;
+    segmentOpen = parsed.tracking !== 'lost';
+    lastTUs = Math.max(lastTUs, Number(parsed.t_us));
+  }
+
+  // `final`: the last report this producer makes (stop or crash), retried
+  // instead of handed back to the estimator.
+  function deliver(message, final = false) {
     if (!message) return;
-    const seq = Number(JSON.parse(message).seq);
-    nextSeq = Math.max(nextSeq, seq + 1);
-    if (inject(message)) counts.sent += 1;
+    const parsed = JSON.parse(message);
+    nextSeq = Math.max(nextSeq, Number(parsed.seq) + 1);
+    if (inject(message)) sent(parsed);
     else {
       counts.undelivered += 1;
-      worker?.postMessage({ type: 'undelivered' });
+      if (final) {
+        owed = message;
+        owedTries = 0;
+        owedTimer = setTimer(retryOwed, retryMs);
+      } else worker?.postMessage({ type: 'undelivered' });
     }
+  }
+
+  function retryOwed() {
+    if (!owed) return;
+    if (inject(owed)) {
+      sent(JSON.parse(owed));
+      owed = undefined;
+    } else if (++owedTries >= retries) {
+      owed = undefined;
+      lossUndelivered = true;
+    } else {
+      owedTimer = setTimer(retryOwed, retryMs);
+      return;
+    }
+    settle();
+    update();
+  }
+
+  // Resolves stop() once the worker is gone and no final report is owed.
+  function settle() {
+    if (worker || owed || !stopping) return;
+    const done = stopping;
+    stopping = () => {};
+    done();
   }
 
   function answer(data) {
     if (data?.type === 'stopped') {
-      deliver(data.message);
       worker?.terminate();
       worker = undefined;
-      stopping?.();
+      deliver(data.message, true);
+      settle();
+      update();
       return;
     }
     if (data?.type !== 'step') return;
@@ -165,7 +246,8 @@ export function createVoController(options) {
       if (!worker || stopping) return;
       counts.offered += 1;
       const at = now();
-      if (at - lastAccepted < 1000 / maxFps - 2) {
+      // The frame tap already paces frames near maxFps: allow its jitter.
+      if (at - lastAccepted < 750 / maxFps) {
         counts.rateSkipped += 1;
         return;
       }
@@ -180,23 +262,33 @@ export function createVoController(options) {
       pending = { ...frame, at };
       trySend();
     },
-    /** Final loss report, then the worker ends. Resolves when done. */
+    /** False once stopping, stopped, disposed or crashed: frames are ignored. */
+    alive: () => !!worker && !stopping,
+    /**
+     * Final loss report, then the worker ends. Resolves when done, including
+     * the retries of a refused report (at once if the worker already ended).
+     */
     stop() {
-      if (!worker) return Promise.resolve();
+      if (stopped) return stopped;
       clearTimer(pendingTimer);
       pending = undefined;
-      return new Promise((resolve) => {
+      stopped = new Promise((resolve) => {
         stopping = resolve;
-        worker.postMessage({ type: 'stop' });
       });
+      if (worker) worker.postMessage({ type: 'stop' });
+      else settle();
+      return stopped;
     },
     /** Ends at once, without a report (the map itself is closing). */
     dispose() {
       clearTimer(pendingTimer);
+      clearTimer(owedTimer);
       pending = undefined;
+      owed = undefined;
       worker?.terminate();
       worker = undefined;
       stopping?.();
+      stopping = () => {};
     },
   };
 }
@@ -221,6 +313,8 @@ export function voSummary(s) {
     s.dropped ? `${s.dropped} dropped (busy)` : '',
     s.noClock ? `${s.noClock} without phone clock` : '',
     s.undelivered ? `${s.undelivered} not delivered` : '',
+    s.lossPending ? 'retrying the loss report' : '',
+    s.lossUndelivered ? 'loss not delivered: the map may hold the last pose' : '',
   ]
     .filter(Boolean)
     .join(' · ');
