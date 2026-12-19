@@ -111,6 +111,9 @@ pub enum LiveDepthRejectCode {
     NoPose,
     /// No orientation within 250 ms of the frame.
     NoOrientation,
+    /// The relative pose producer reported tracking lost at the frame's
+    /// capture time; no pose is assumed across the loss.
+    TrackingLost,
     /// GPS mode needs an absolute (compass) orientation.
     RelativeOrientation,
     /// Too few rays look down at the ground plane within range.

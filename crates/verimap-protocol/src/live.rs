@@ -46,6 +46,15 @@ pub const MAX_INTERVAL_MS: f64 = 1_000.0;
 pub const MIN_ALTITUDE_M: f64 = -12_000.0;
 /// Highest accepted ellipsoidal altitude, metres.
 pub const MAX_ALTITUDE_M: f64 = 100_000.0;
+/// Largest accepted relative-pose coordinate magnitude, metres, per axis.
+/// The live site is ±1 km; scene normalization checks the site itself.
+pub const RELATIVE_MAX_POSITION_M: f64 = 2_000.0;
+/// Largest accepted relative-pose 1σ, metres.
+pub const RELATIVE_MAX_SIGMA_M: f64 = 100.0;
+/// Longest relative-pose source namespace (before the colon).
+pub const RELATIVE_SOURCE_NAMESPACE_MAX: usize = 32;
+/// Longest relative-pose source name (after the colon).
+pub const RELATIVE_SOURCE_NAME_MAX: usize = 64;
 
 /// One message as it appears on the data channel. The schema documents the
 /// contract; parsing goes through [`parse_live_message`], which checks more
@@ -179,6 +188,56 @@ pub enum LiveMessageDto {
         #[schemars(range(min = 0, max = 270))]
         angle_deg: u64,
     },
+    /// A pose from an external relative pose product (visual odometry or
+    /// VIO), in that product's own gravity-aligned local frame. It has its
+    /// own source and sequence, separate from the phone's hello and `seq`,
+    /// so the desktop can inject it into the same ingest. See
+    /// docs/live-ingest.md#relative-pose.
+    RelativePose {
+        /// Contract major version; must be 1.
+        #[schemars(range(min = 1, max = 1))]
+        v: u64,
+        /// Namespaced producer identifier, `namespace:name`, for example
+        /// `desktop-vio:frame-tap`.
+        #[schemars(regex(pattern = r"^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9._-]{1,64}$"))]
+        source: String,
+        /// Per-producer sequence, independent of the phone's `seq`.
+        #[schemars(with = "U64String")]
+        seq: String,
+        /// Capture time of the measured camera frame, `phone-perf`
+        /// microseconds of the bound phone source.
+        #[schemars(with = "U64String")]
+        t_us: String,
+        /// Tracking state. `lost` carries no pose.
+        tracking: LiveTrackingDto,
+        /// True when the producer re-initialised its frame origin at this
+        /// sample: it starts a new segment.
+        reset: bool,
+        /// Device position in the producer's frame, metres (x, y
+        /// horizontal, z up). Null exactly when `tracking` is `lost`.
+        #[serde(default)]
+        position_m: Option<[f64; 3]>,
+        /// `T_local_from_camera` rotation `[x, y, z, w]` (VeriMap camera
+        /// optical axes). Null exactly when `tracking` is `lost`.
+        #[serde(default)]
+        quat_xyzw: Option<[f64; 4]>,
+        /// Horizontal 1σ, metres, in (0, 100]. Null exactly when `tracking`
+        /// is `lost`.
+        #[serde(default)]
+        sigma_m: Option<f64>,
+    },
+}
+
+/// Tracking state of a relative pose producer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveTrackingDto {
+    /// Tracking normally.
+    Tracking,
+    /// Tracking with reduced quality; the pose is still reported.
+    Limited,
+    /// Tracking lost: no pose. The map shows the loss and does not move.
+    Lost,
 }
 
 /// A validated hello.
@@ -254,6 +313,34 @@ pub enum PhoneState {
     Resumed,
 }
 
+/// A validated relative pose (present unless tracking is lost).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelativePose {
+    /// Device position in the producer's frame, metres.
+    pub position_m: [f64; 3],
+    /// Unit `T_local_from_camera` rotation, `[x, y, z, w]`.
+    pub quat_xyzw: [f64; 4],
+    /// Horizontal 1σ, metres.
+    pub sigma_m: f64,
+}
+
+/// A validated relative pose message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelativePoseSample {
+    /// Namespaced producer identifier.
+    pub source: String,
+    /// Per-producer sequence.
+    pub seq: u64,
+    /// `phone-perf` capture time, microseconds.
+    pub t_us: u64,
+    /// Tracking state.
+    pub tracking: LiveTrackingDto,
+    /// Starts a new segment (new producer origin).
+    pub reset: bool,
+    /// The pose; `None` exactly when `tracking` is `Lost`.
+    pub pose: Option<RelativePose>,
+}
+
 /// A validated non-hello payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiveSample {
@@ -296,6 +383,8 @@ pub enum LiveMessage {
         /// The payload.
         sample: LiveSample,
     },
+    /// An external relative pose, sequenced per its own producer.
+    RelativePose(RelativePoseSample),
 }
 
 /// Why one message was refused. Nothing is changed by a refused message.
@@ -340,6 +429,12 @@ pub enum LiveParseError {
     UnsupportedClock,
     /// The quaternion norm is not within [`QUAT_NORM_TOLERANCE`] of 1.
     RotationNotUnit,
+    /// A relative pose whose pose fields do not match its tracking state:
+    /// `lost` with a pose or a reset, or another state without one.
+    TrackingMismatch {
+        /// Field name.
+        field: &'static str,
+    },
 }
 
 impl LiveParseError {
@@ -357,6 +452,7 @@ impl LiveParseError {
             Self::InvalidText { .. } => LiveRejectCode::InvalidText,
             Self::UnsupportedClock => LiveRejectCode::UnsupportedClock,
             Self::RotationNotUnit => LiveRejectCode::RotationNotUnit,
+            Self::TrackingMismatch { .. } => LiveRejectCode::TrackingMismatch,
         }
     }
 
@@ -367,7 +463,8 @@ impl LiveParseError {
             | Self::U64Overflow { field }
             | Self::NonFinite { field }
             | Self::OutOfRange { field }
-            | Self::InvalidText { field } => Some(field),
+            | Self::InvalidText { field }
+            | Self::TrackingMismatch { field } => Some(field),
             Self::RotationNotUnit => Some("quat_xyzw"),
             Self::UnsupportedClock => Some("clock"),
             Self::UnsupportedVersion => Some("v"),
@@ -403,7 +500,9 @@ pub fn parse_live_message(text: &str) -> Result<LiveMessage, LiveParseError> {
         _ => return Err(LiveParseError::Malformed),
     }
     match object.get("kind").and_then(Value::as_str) {
-        Some("hello" | "gps" | "orientation" | "motion" | "screen" | "visibility") => {}
+        Some(
+            "hello" | "gps" | "orientation" | "motion" | "screen" | "visibility" | "relative_pose",
+        ) => {}
         Some(_) => return Err(LiveParseError::UnknownKind),
         None => return Err(LiveParseError::Malformed),
     }
@@ -566,7 +665,82 @@ fn validate(dto: LiveMessageDto) -> Result<LiveMessage, LiveParseError> {
                 sample: LiveSample::Screen(ScreenSample { angle_deg }),
             })
         }
+        LiveMessageDto::RelativePose {
+            v: _,
+            source,
+            seq,
+            t_us,
+            tracking,
+            reset,
+            position_m,
+            quat_xyzw,
+            sigma_m,
+        } => {
+            if !relative_source_ok(&source) {
+                return Err(LiveParseError::InvalidText { field: "source" });
+            }
+            let (seq, t_us) = (u64_field("seq", &seq)?, u64_field("t_us", &t_us)?);
+            let pose = match (tracking, position_m, quat_xyzw, sigma_m) {
+                (LiveTrackingDto::Lost, None, None, None) if !reset => None,
+                (LiveTrackingDto::Lost, None, None, None) => {
+                    return Err(LiveParseError::TrackingMismatch { field: "reset" });
+                }
+                (LiveTrackingDto::Lost, ..) => {
+                    return Err(LiveParseError::TrackingMismatch { field: "tracking" });
+                }
+                (_, Some(position), Some(q), Some(sigma)) => {
+                    for c in position {
+                        within(
+                            "position_m",
+                            c,
+                            -RELATIVE_MAX_POSITION_M,
+                            RELATIVE_MAX_POSITION_M,
+                        )?;
+                    }
+                    finite("sigma_m", sigma)?;
+                    if sigma <= 0.0 || sigma > RELATIVE_MAX_SIGMA_M {
+                        return Err(LiveParseError::OutOfRange { field: "sigma_m" });
+                    }
+                    Some(RelativePose {
+                        position_m: position,
+                        quat_xyzw: unit_quaternion(q)?,
+                        sigma_m: sigma,
+                    })
+                }
+                _ => return Err(LiveParseError::TrackingMismatch { field: "tracking" }),
+            };
+            Ok(LiveMessage::RelativePose(RelativePoseSample {
+                source,
+                seq,
+                t_us,
+                tracking,
+                reset,
+                pose,
+            }))
+        }
     }
+}
+
+/// `namespace:name`: a lowercase namespace starting with a letter (letters,
+/// digits, hyphens, at most 32), then a name of 1 to 64 letters, digits,
+/// `.`, `_` or `-`.
+fn relative_source_ok(source: &str) -> bool {
+    let Some((namespace, name)) = source.split_once(':') else {
+        return false;
+    };
+    let namespace_ok = namespace.len() <= RELATIVE_SOURCE_NAMESPACE_MAX
+        && namespace
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase())
+        && namespace
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let name_ok = (1..=RELATIVE_SOURCE_NAME_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    namespace_ok && name_ok
 }
 
 /// Parses a canonical decimal `u64`, separating malformed text from
@@ -661,6 +835,15 @@ pub enum LiveRejectCode {
     UnsupportedClock,
     /// Quaternion norm outside the tolerance.
     RotationNotUnit,
+    /// A relative pose whose pose fields contradict its tracking state.
+    TrackingMismatch,
+    /// A relative pose from a producer other than the one this session
+    /// bound first; start a new live session for another producer.
+    UnknownSource,
+    /// A relative pose whose `seq` or capture `t_us` is not newer than the
+    /// producer's newest accepted one. Segments and resets depend on
+    /// order, so it is refused rather than kept as late history.
+    OutOfOrder,
     /// A sample arrived before any hello on this channel.
     NoHello,
     /// A second hello that differs from the first; start a new live
@@ -699,6 +882,9 @@ impl LiveRejectCode {
             Self::InvalidText => "invalid_text",
             Self::UnsupportedClock => "unsupported_clock",
             Self::RotationNotUnit => "rotation_not_unit",
+            Self::TrackingMismatch => "tracking_mismatch",
+            Self::UnknownSource => "unknown_source",
+            Self::OutOfOrder => "out_of_order",
             Self::NoHello => "no_hello",
             Self::HelloConflict => "hello_conflict",
             Self::ConflictingDuplicate => "conflicting_duplicate",
@@ -734,6 +920,9 @@ pub struct LivePoseRejectDto {
     pub code: LiveRejectCode,
     /// Field reported by normalization.
     pub field: Option<String>,
+    /// For a relative pose: its producer (`seq` is then the producer's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_source: Option<String>,
 }
 
 /// How the live session's anchor was chosen.
@@ -757,8 +946,11 @@ pub enum LivePoseSourceDto {
     /// A GPS fix converted to ENU from the anchor.
     Gps,
     /// Local mode: assumed at the local origin with an assumed σ. No
-    /// position was measured (no visual tracking yet).
+    /// position was measured.
     AssumedOrigin,
+    /// Local mode: an external relative pose (visual odometry or VIO)
+    /// placed in the scene frame (docs/live-ingest.md#relative-pose).
+    RelativePose,
 }
 
 /// The immutable WGS84 anchor of the live scene frame.
@@ -823,6 +1015,52 @@ pub struct LivePoseDto {
     pub vertical_sigma_mm: Option<u32>,
     /// Nearest orientation within the pairing window, if any.
     pub orientation: Option<LiveOrientationDto>,
+    /// For a relative pose: its segment, tracking state and rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<LivePoseRelativeDto>,
+}
+
+/// What a relative pose adds to a [`LivePoseDto`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LivePoseRelativeDto {
+    /// Segment number, from 1; a reset starts the next one.
+    pub segment: u32,
+    /// `tracking` or `limited`.
+    pub tracking: LiveTrackingDto,
+    /// True for the first pose of a segment, which is placed at the last
+    /// admitted position (assumed: no motion since then).
+    pub rebased: bool,
+    /// `T_local_from_camera` as received, normalized, `[x, y, z, w]`. The
+    /// producer's yaw reference is arbitrary.
+    pub quat_xyzw: [f64; 4],
+}
+
+/// The bound relative pose producer's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveRelativeStatusDto {
+    /// Namespaced producer identifier.
+    pub source: String,
+    /// Tracking state of its newest accepted sample.
+    pub tracking: LiveTrackingDto,
+    /// Newest accepted producer sequence.
+    pub seq: U64String,
+    /// `phone-perf` capture time of its newest accepted sample.
+    pub t_us: U64String,
+    /// Current segment, from 1.
+    pub segment: u32,
+    /// Accepted samples.
+    pub samples: U64String,
+    /// Accepted samples that reported tracking lost.
+    pub lost: U64String,
+    /// Accepted resets (segments started after the first).
+    pub resets: U64String,
+    /// Relative poses admitted to the scene.
+    pub poses: U64String,
+    /// Accepted samples not placed because the session is not in local
+    /// mode (outdoors GPS positions the phone).
+    pub unplaced: U64String,
 }
 
 /// Lifecycle of a live ingest session.
@@ -904,6 +1142,9 @@ pub struct LiveStatusDto {
     pub motion_rate_hz: Option<f64>,
     /// Counters.
     pub counts: LiveCountsDto,
+    /// The relative pose producer, once one has been accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<LiveRelativeStatusDto>,
 }
 
 /// What one batch did.
@@ -1382,6 +1623,7 @@ mod tests {
             LiveParseError::InvalidText { field: "ua" },
             LiveParseError::UnsupportedClock,
             LiveParseError::RotationNotUnit,
+            LiveParseError::TrackingMismatch { field: "tracking" },
         ];
         for e in all {
             let wire = serde_json::to_value(e.code()).unwrap();
@@ -1401,6 +1643,8 @@ mod tests {
             LiveRejectCode::PoseRejected,
             LiveRejectCode::JournalFull,
             LiveRejectCode::SceneRefused,
+            LiveRejectCode::UnknownSource,
+            LiveRejectCode::OutOfOrder,
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
         }
@@ -1410,7 +1654,14 @@ mod tests {
     fn schema_documents_both_directions() {
         let schema = serde_json::to_value(schemars::schema_for!(LiveSensorsSchema)).unwrap();
         let text = schema.to_string();
-        for needle in ["phone-perf", "quat_xyzw", "pose_rejected", "pose_rejects"] {
+        for needle in [
+            "phone-perf",
+            "quat_xyzw",
+            "pose_rejected",
+            "pose_rejects",
+            "relative_pose",
+            "tracking_mismatch",
+        ] {
             assert!(text.contains(needle), "{needle}");
         }
     }
@@ -1524,5 +1775,150 @@ mod tests {
         let extra = json!({"v":1,"kind":"screen","seq":"4","t_us":"9","angle_deg":0,"type":"x"})
             .to_string();
         assert_eq!(parse_live_message(&extra), Err(LiveParseError::Malformed));
+    }
+
+    fn relative() -> Value {
+        json!({"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap","seq":"0",
+           "t_us":"7000","tracking":"tracking","reset":false,"position_m":[0.5,-1.25,0.0],
+           "quat_xyzw":[0.0,0.0,0.0,1.0002],"sigma_m":0.05})
+    }
+
+    #[test]
+    fn relative_poses_parse_with_their_own_source_and_sequence() {
+        let Ok(LiveMessage::RelativePose(r)) = parse(&relative()) else {
+            panic!("relative pose");
+        };
+        assert_eq!(
+            (r.source.as_str(), r.seq, r.t_us),
+            ("desktop-vio:frame-tap", 0, 7000)
+        );
+        assert_eq!((r.tracking, r.reset), (LiveTrackingDto::Tracking, false));
+        let pose = r.pose.unwrap();
+        assert_eq!(pose.position_m, [0.5, -1.25, 0.0]);
+        assert_eq!(pose.quat_xyzw, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(pose.sigma_m, 0.05);
+        let mut limited = relative();
+        limited["tracking"] = json!("limited");
+        limited["reset"] = json!(true);
+        let Ok(LiveMessage::RelativePose(r)) = parse(&limited) else {
+            panic!("limited");
+        };
+        assert_eq!((r.tracking, r.reset), (LiveTrackingDto::Limited, true));
+        // Lost: no pose, the fields null or absent, no reset.
+        let mut lost = relative();
+        lost["tracking"] = json!("lost");
+        for field in ["position_m", "quat_xyzw", "sigma_m"] {
+            lost[field] = Value::Null;
+        }
+        let Ok(LiveMessage::RelativePose(r)) = parse(&lost) else {
+            panic!("lost");
+        };
+        assert_eq!((r.tracking, r.pose), (LiveTrackingDto::Lost, None));
+        let map = lost.as_object_mut().unwrap();
+        for field in ["position_m", "quat_xyzw", "sigma_m"] {
+            map.remove(field);
+        }
+        assert!(parse(&lost).is_ok());
+        // Boundaries.
+        let case = |field: &str, value: Value| parse_live_message(&with(relative(), field, value));
+        assert!(case("position_m", json!([2000.0, -2000.0, 0.0])).is_ok());
+        assert!(case("sigma_m", json!(RELATIVE_MAX_SIGMA_M)).is_ok());
+        assert!(case("source", json!(format!("a:{}", "x".repeat(64)))).is_ok());
+        assert!(case("source", json!("vio2-b:x")).is_ok());
+        assert!(case("source", json!(format!("{}:A.b_c-9", "a".repeat(32)))).is_ok());
+    }
+
+    #[test]
+    fn relative_pose_refusals() {
+        let case = |field: &str, value: Value| parse_live_message(&with(relative(), field, value));
+        let out = |field| Err(LiveParseError::OutOfRange { field });
+        let mismatch = |field| Err(LiveParseError::TrackingMismatch { field });
+        assert_eq!(
+            case("position_m", json!([2000.1, 0.0, 0.0])),
+            out("position_m")
+        );
+        assert_eq!(
+            case("position_m", json!([0.0, 0.0, -1e9])),
+            out("position_m")
+        );
+        assert_eq!(case("sigma_m", json!(0.0)), out("sigma_m"));
+        assert_eq!(case("sigma_m", json!(100.5)), out("sigma_m"));
+        assert_eq!(
+            case("quat_xyzw", json!([0.0, 0.0, 0.0, 0.5])),
+            Err(LiveParseError::RotationNotUnit)
+        );
+        assert_eq!(
+            case("quat_xyzw", json!([0.0, 0.0, 1.0])),
+            Err(LiveParseError::Malformed)
+        );
+        assert_eq!(
+            case("tracking", json!("relocalizing")),
+            Err(LiveParseError::Malformed)
+        );
+        assert_eq!(
+            case("seq", json!("01")),
+            Err(LiveParseError::InvalidU64 { field: "seq" })
+        );
+        assert_eq!(
+            case("t_us", json!("18446744073709551616")),
+            Err(LiveParseError::U64Overflow { field: "t_us" })
+        );
+        // Non-finite values cannot be written in JSON; the checks still exist.
+        assert_eq!(
+            within("position_m", f64::NAN, -1.0, 1.0),
+            Err(LiveParseError::NonFinite {
+                field: "position_m"
+            })
+        );
+        assert_eq!(
+            parse_live_message(&relative().to_string().replace("0.05", "1e999")),
+            Err(LiveParseError::Malformed)
+        );
+        for source in [
+            "",
+            "desktop-vio",
+            ":name",
+            "desktop-vio:",
+            "Desktop:x",
+            "9vio:x",
+            "desk top:x",
+            "vio:a b",
+            "vio:a:b",
+            "vio:é",
+        ] {
+            assert_eq!(
+                case("source", json!(source)),
+                Err(LiveParseError::InvalidText { field: "source" }),
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            case("source", json!(format!("{}:x", "a".repeat(33)))),
+            Err(LiveParseError::InvalidText { field: "source" })
+        );
+        assert_eq!(
+            case("source", json!(format!("a:{}", "x".repeat(65)))),
+            Err(LiveParseError::InvalidText { field: "source" })
+        );
+        // The pose fields must match the tracking state.
+        let mut lost_with_pose = relative();
+        lost_with_pose["tracking"] = json!("lost");
+        assert_eq!(parse(&lost_with_pose), mismatch("tracking"));
+        let mut lost_reset = relative();
+        lost_reset["tracking"] = json!("lost");
+        lost_reset["reset"] = json!(true);
+        for field in ["position_m", "quat_xyzw", "sigma_m"] {
+            lost_reset[field] = Value::Null;
+        }
+        assert_eq!(parse(&lost_reset), mismatch("reset"));
+        for field in ["position_m", "quat_xyzw", "sigma_m"] {
+            assert_eq!(case(field, Value::Null), mismatch("tracking"), "{field}");
+        }
+        assert_eq!(
+            parse_live_message(&with(relative(), "extra", json!(0))),
+            Err(LiveParseError::Malformed)
+        );
+        let error = LiveParseError::TrackingMismatch { field: "reset" };
+        assert_eq!(error.to_string(), "tracking_mismatch: reset");
     }
 }

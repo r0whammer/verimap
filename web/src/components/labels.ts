@@ -3,6 +3,7 @@ import type {
   FreshnessDto,
   GatewayStateDto,
   GatewayStatusDto,
+  LiveAnchorOriginDto,
   PendingStateDto,
 } from '../generated/protocol.ts';
 import { elapsed } from '../format.ts';
@@ -23,6 +24,13 @@ export const FRESHNESS_LABEL: Record<FreshnessDto, string> = {
   active: 'Active',
   stale: 'Stale',
   expired: 'Expired',
+};
+
+/** How an opened live walk's own scene frame was anchored. */
+export const WALK_ORIGIN: Record<LiveAnchorOriginDto, string> = {
+  local_nominal: 'Indoor: metres from where the phone started',
+  first_fix: 'GPS: anchored at the first accurate fix',
+  configured: 'Configured anchor',
 };
 
 /** The replica summary in words. Only `current` means up to date. */

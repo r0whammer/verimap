@@ -12,6 +12,9 @@ import init, { LiveIngest } from './verimap_core.js';
 // drained per task, so a slow drain backs input up in Rust, where it is shed
 // by meaning and counted, not in this worker. Each answer carries `acked` and
 // `depthAcked`: messages and depth frames taken off the transport so far.
+// { type: 'export-walk' } answers { type: 'walk', archive, hash, chunks } or
+// { type: 'walk', error }: the Rust session writes the file from its
+// committed journal (docs/live-ingest.md#walk-export).
 const ready = init();
 let ingest;
 let acked = 0;
@@ -62,6 +65,16 @@ globalThis.onmessage = ({ data }) => {
       }
       if (data?.type === 'stop-trace') {
         trace = undefined;
+        return;
+      }
+      if (data?.type === 'export-walk') {
+        try {
+          const archive = ingest.exportWalk();
+          const hash = JSON.parse(ingest.status()).state_hash;
+          globalThis.postMessage({ type: 'walk', archive, hash, chunks: ingest.chunkCount() });
+        } catch (error) {
+          globalThis.postMessage({ type: 'walk', error: String(error) });
+        }
         return;
       }
       if (data?.type === 'depth') {

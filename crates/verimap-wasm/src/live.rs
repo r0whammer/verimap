@@ -97,6 +97,23 @@ impl LiveIngest {
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
     }
+
+    /// The walk so far as a session file for the Map app
+    /// (docs/live-ingest.md#walk-export), or why it cannot be exported.
+    #[wasm_bindgen(js_name = exportWalk)]
+    pub fn export_walk(&self) -> Result<String, String> {
+        self.session.export_walk().map_err(|e| e.to_string())
+    }
+
+    /// Surface chunks in the live scene, 0 before the anchor.
+    #[wasm_bindgen(js_name = chunkCount)]
+    pub fn chunk_count(&self) -> u32 {
+        let chunks = self
+            .session
+            .authority()
+            .map_or(0, |a| a.store().chunks().count());
+        u32::try_from(chunks).unwrap_or(u32::MAX)
+    }
 }
 
 fn from_policy(
@@ -148,5 +165,16 @@ mod tests {
         let depth: Value = serde_json::from_str(&live.push_depth("{}")).unwrap();
         assert_eq!(depth["type"], "depth");
         assert_eq!(depth["reject"]["code"], "malformed");
+    }
+
+    #[test]
+    fn exports_a_walk_once_anchored() {
+        let waiting = LiveIngest::new().unwrap();
+        assert!(waiting.export_walk().unwrap_err().contains("anchor"));
+        assert_eq!(waiting.chunk_count(), 0);
+        let local = LiveIngest::local().unwrap();
+        assert_eq!(local.chunk_count(), 0);
+        let walk = local.export_walk().unwrap();
+        assert!(walk.starts_with("VeriMap-walk/1 "), "{walk}");
     }
 }

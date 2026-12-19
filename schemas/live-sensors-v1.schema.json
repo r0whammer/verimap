@@ -484,6 +484,11 @@
           "const": "no_orientation"
         },
         {
+          "description": "The relative pose producer reported tracking lost at the frame's\ncapture time; no pose is assumed across the loss.",
+          "type": "string",
+          "const": "tracking_lost"
+        },
+        {
           "description": "GPS mode needs an absolute (compass) orientation.",
           "type": "string",
           "const": "relative_orientation"
@@ -1244,6 +1249,91 @@
             "t_us",
             "angle_deg"
           ]
+        },
+        {
+          "description": "A pose from an external relative pose product (visual odometry or\nVIO), in that product's own gravity-aligned local frame. It has its\nown source and sequence, separate from the phone's hello and `seq`,\nso the desktop can inject it into the same ingest. See\ndocs/live-ingest.md#relative-pose.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "relative_pose"
+            },
+            "position_m": {
+              "description": "Device position in the producer's frame, metres (x, y\nhorizontal, z up). Null exactly when `tracking` is `lost`.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "quat_xyzw": {
+              "description": "`T_local_from_camera` rotation `[x, y, z, w]` (VeriMap camera\noptical axes). Null exactly when `tracking` is `lost`.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 4,
+              "minItems": 4
+            },
+            "reset": {
+              "description": "True when the producer re-initialised its frame origin at this\nsample: it starts a new segment.",
+              "type": "boolean"
+            },
+            "seq": {
+              "description": "Per-producer sequence, independent of the phone's `seq`.",
+              "$ref": "#/$defs/U64String"
+            },
+            "sigma_m": {
+              "description": "Horizontal 1σ, metres, in (0, 100]. Null exactly when `tracking`\nis `lost`.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
+            "source": {
+              "description": "Namespaced producer identifier, `namespace:name`, for example\n`desktop-vio:frame-tap`.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9._-]{1,64}$"
+            },
+            "t_us": {
+              "description": "Capture time of the measured camera frame, `phone-perf`\nmicroseconds of the bound phone source.",
+              "$ref": "#/$defs/U64String"
+            },
+            "tracking": {
+              "description": "Tracking state. `lost` carries no pose.",
+              "$ref": "#/$defs/LiveTrackingDto"
+            },
+            "v": {
+              "description": "Contract major version; must be 1.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 1,
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "v",
+            "source",
+            "seq",
+            "t_us",
+            "tracking",
+            "reset"
+          ]
         }
       ]
     },
@@ -1334,6 +1424,17 @@
           "description": "Device position, scene millimetres (ENU from the anchor).",
           "$ref": "#/$defs/PointMmDto"
         },
+        "relative": {
+          "description": "For a relative pose: its segment, tracking state and rotation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LivePoseRelativeDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "seq": {
           "description": "Sequence of the GPS message.",
           "$ref": "#/$defs/U64String"
@@ -1391,6 +1492,13 @@
             "null"
           ]
         },
+        "relative_source": {
+          "description": "For a relative pose: its producer (`seq` is then the producer's).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "seq": {
           "description": "Sequence of the GPS message.",
           "$ref": "#/$defs/U64String"
@@ -1402,6 +1510,43 @@
         "code"
       ]
     },
+    "LivePoseRelativeDto": {
+      "description": "What a relative pose adds to a [`LivePoseDto`].",
+      "type": "object",
+      "properties": {
+        "quat_xyzw": {
+          "description": "`T_local_from_camera` as received, normalized, `[x, y, z, w]`. The\nproducer's yaw reference is arbitrary.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "rebased": {
+          "description": "True for the first pose of a segment, which is placed at the last\nadmitted position (assumed: no motion since then).",
+          "type": "boolean"
+        },
+        "segment": {
+          "description": "Segment number, from 1; a reset starts the next one.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tracking": {
+          "description": "`tracking` or `limited`.",
+          "$ref": "#/$defs/LiveTrackingDto"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "segment",
+        "tracking",
+        "rebased",
+        "quat_xyzw"
+      ]
+    },
     "LivePoseSourceDto": {
       "description": "Where a pose's position came from.",
       "oneOf": [
@@ -1411,9 +1556,14 @@
           "const": "gps"
         },
         {
-          "description": "Local mode: assumed at the local origin with an assumed σ. No\nposition was measured (no visual tracking yet).",
+          "description": "Local mode: assumed at the local origin with an assumed σ. No\nposition was measured.",
           "type": "string",
           "const": "assumed_origin"
+        },
+        {
+          "description": "Local mode: an external relative pose (visual odometry or VIO)\nplaced in the scene frame (docs/live-ingest.md#relative-pose).",
+          "type": "string",
+          "const": "relative_pose"
         }
       ]
     },
@@ -1474,6 +1624,21 @@
           "description": "Quaternion norm outside the tolerance.",
           "type": "string",
           "const": "rotation_not_unit"
+        },
+        {
+          "description": "A relative pose whose pose fields contradict its tracking state.",
+          "type": "string",
+          "const": "tracking_mismatch"
+        },
+        {
+          "description": "A relative pose from a producer other than the one this session\nbound first; start a new live session for another producer.",
+          "type": "string",
+          "const": "unknown_source"
+        },
+        {
+          "description": "A relative pose whose `seq` or capture `t_us` is not newer than the\nproducer's newest accepted one. Segments and resets depend on\norder, so it is refused rather than kept as late history.",
+          "type": "string",
+          "const": "out_of_order"
         },
         {
           "description": "A sample arrived before any hello on this channel.",
@@ -1550,6 +1715,67 @@
         "code"
       ]
     },
+    "LiveRelativeStatusDto": {
+      "description": "The bound relative pose producer's state.",
+      "type": "object",
+      "properties": {
+        "lost": {
+          "description": "Accepted samples that reported tracking lost.",
+          "$ref": "#/$defs/U64String"
+        },
+        "poses": {
+          "description": "Relative poses admitted to the scene.",
+          "$ref": "#/$defs/U64String"
+        },
+        "resets": {
+          "description": "Accepted resets (segments started after the first).",
+          "$ref": "#/$defs/U64String"
+        },
+        "samples": {
+          "description": "Accepted samples.",
+          "$ref": "#/$defs/U64String"
+        },
+        "segment": {
+          "description": "Current segment, from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "seq": {
+          "description": "Newest accepted producer sequence.",
+          "$ref": "#/$defs/U64String"
+        },
+        "source": {
+          "description": "Namespaced producer identifier.",
+          "type": "string"
+        },
+        "t_us": {
+          "description": "`phone-perf` capture time of its newest accepted sample.",
+          "$ref": "#/$defs/U64String"
+        },
+        "tracking": {
+          "description": "Tracking state of its newest accepted sample.",
+          "$ref": "#/$defs/LiveTrackingDto"
+        },
+        "unplaced": {
+          "description": "Accepted samples not placed because the session is not in local\nmode (outdoors GPS positions the phone).",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "tracking",
+        "seq",
+        "t_us",
+        "segment",
+        "samples",
+        "lost",
+        "resets",
+        "poses",
+        "unplaced"
+      ]
+    },
     "LiveStatusDto": {
       "description": "Live session state after a batch.",
       "type": "object",
@@ -1602,6 +1828,17 @@
           "description": "Lifecycle.",
           "$ref": "#/$defs/LivePhaseDto"
         },
+        "relative": {
+          "description": "The relative pose producer, once one has been accepted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveRelativeStatusDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "description": "Bound source, once hello arrived.",
           "type": [
@@ -1628,6 +1865,26 @@
         "tick",
         "journal_events",
         "counts"
+      ]
+    },
+    "LiveTrackingDto": {
+      "description": "Tracking state of a relative pose producer.",
+      "oneOf": [
+        {
+          "description": "Tracking normally.",
+          "type": "string",
+          "const": "tracking"
+        },
+        {
+          "description": "Tracking with reduced quality; the pose is still reported.",
+          "type": "string",
+          "const": "limited"
+        },
+        {
+          "description": "Tracking lost: no pose. The map shows the loss and does not move.",
+          "type": "string",
+          "const": "lost"
+        }
       ]
     },
     "PhoneState": {

@@ -47,7 +47,8 @@ use verimap_protocol::live_depth::{
 };
 
 use super::{
-    AnchorPolicy, Anchored, LiveSession, ORIENTATION_PAIR_US, Stop, TICK_US, orientation_dto,
+    AnchorPolicy, Anchored, LiveSession, ORIENTATION_PAIR_US, Stop, TICK_US, TrackingSpan,
+    orientation_dto,
 };
 
 /// Provenance source of live depth chunks.
@@ -540,6 +541,18 @@ impl LiveSession {
         }
         let tick = since_hello / TICK_US;
         let local = matches!(self.policy, AnchorPolicy::Local { .. });
+        // Local positions come from relative tracking: a pose only holds
+        // within the uninterrupted tracking interval of the capture. GPS
+        // placement does not depend on it.
+        let window = match self.relative.as_ref().filter(|_| local) {
+            None => (0, None),
+            Some(relative) => match relative.span_at(frame.t_us) {
+                TrackingSpan::Tracking { start_us, end_us } => (start_us, end_us),
+                TrackingSpan::Lost => return reject(C::TrackingLost, None),
+                TrackingSpan::Expired => return reject(C::NoPose, None),
+            },
+        };
+        let in_window = |t_us: u64| t_us >= window.0 && window.1.is_none_or(|end| t_us < end);
         let journal_limit = self.journal_limit;
         // Inference can finish after a screen rotation or several GPS fixes.
         // Rotation is a step change, so never apply a later angle retroactively.
@@ -547,6 +560,10 @@ impl LiveSession {
             LiveSample::Screen(s) if !r.late && r.t_us <= frame.t_us => Some((r.t_us, s.angle_deg)),
             _ => None,
         });
+        let visibility = self.visibility;
+        // The assumed origin stands for every capture time only until a
+        // relative pose has moved the trail.
+        let moved = self.relative.as_ref().is_some_and(|r| r.poses > 0);
         // Disjoint borrows: the scene is written while poses and history
         // are read.
         let Self {
@@ -562,9 +579,17 @@ impl LiveSession {
             // Retained poses are ordered. On an equal gap prefer the earlier fix.
             poses
                 .iter()
+                .filter(|p| in_window(p.t_us.0))
+                // Skip poses from before the latest pause or resume. Phone
+                // poses compare in the phone's sequence; a relative pose has
+                // its producer's own sequence, so it compares capture times
+                // on the same `phone-perf` clock.
                 .filter(|p| {
-                    p.source == LivePoseSourceDto::AssumedOrigin
-                        || self.visibility.is_none_or(|(seq, _, _)| p.seq.0 > seq)
+                    visibility.is_none_or(|(seq, t_us, _)| match p.source {
+                        LivePoseSourceDto::AssumedOrigin => !moved,
+                        LivePoseSourceDto::RelativePose => p.t_us.0 > t_us,
+                        LivePoseSourceDto::Gps => p.seq.0 > seq,
+                    })
                 })
                 .min_by_key(|p| p.t_us.0.abs_diff(frame.t_us))
                 .filter(|p| {
@@ -748,7 +773,7 @@ mod tests {
     use super::*;
     use crate::live::{ANCHOR_MAX_H_ACC_M, AnchorPolicy, LiveSession};
     use serde_json::json;
-    use verimap_protocol::live::LiveIngestEventDto;
+    use verimap_protocol::live::{LiveIngestEventDto, LiveRejectCode, LiveTrackingDto};
     use verimap_protocol::live_depth::LiveDepthResultDto;
 
     const SOURCE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -1594,5 +1619,180 @@ mod tests {
         let flat = trimmed_fit(&[(1.0, 2.0), (2.0, 2.0), (3.0, 2.0)]).unwrap();
         assert!(flat.relative_rms.is_infinite());
         assert_eq!(saturate(usize::MAX), u32::MAX);
+    }
+
+    fn relative(seq: u64, t_us: u64, tracking: &str, reset: bool, x: Option<f64>) -> String {
+        let (p, q, s) = match x {
+            Some(x) => (
+                json!([x, 0.0, 0.0]),
+                json!([0.0, 0.0, 0.0, 1.0]),
+                json!(0.05),
+            ),
+            None => (json!(null), json!(null), json!(null)),
+        };
+        json!({"v":1,"kind":"relative_pose","source":"desktop-vio:test","seq":seq.to_string(),
+           "t_us":t_us.to_string(),"tracking":tracking,"reset":reset,
+           "position_m":p,"quat_xyzw":q,"sigma_m":s})
+        .to_string()
+    }
+
+    #[test]
+    fn refused_recovery_keeps_depth_blocked() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        s.push_batch(&[
+            relative(0, T0 + 110_000, "tracking", false, Some(0.0)),
+            relative(1, T0 + 120_000, "lost", false, None),
+            relative(2, T0 + 130_000, "tracking", false, Some(1500.0)),
+        ]);
+        assert_eq!(s.status().counts.pose_rejected, U64String(1));
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 140_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+        assert_eq!(r.cells, 0);
+        assert_eq!(s.status().relative.unwrap().tracking, LiveTrackingDto::Lost);
+    }
+
+    #[test]
+    fn delayed_depth_cannot_use_a_closer_pose_after_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        s.push_batch(&[relative(0, T0 + 110_000, "tracking", false, Some(0.0))]);
+        let frame = frame_json(1, T0 + 190_000, &scene(0.0, pitch, 4.5));
+        let before = depth(&mut s.clone(), &frame);
+        assert!(before.cells > 0);
+        s.push_batch(&[
+            relative(1, T0 + 200_000, "lost", false, None),
+            relative(2, T0 + 210_000, "tracking", false, Some(5.0)),
+        ]);
+        let delayed = depth(&mut s, &frame);
+        assert_eq!(delayed.chunks, before.chunks);
+    }
+
+    #[test]
+    fn gps_depth_ignores_relative_tracking_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = LiveSession::new(AnchorPolicy::default()).unwrap();
+        s.push_batch(&[
+            hello(),
+            gps(0, T0 + 100_000),
+            orientation(1, T0 + 110_000, true, device(0.0, pitch)),
+            relative(0, T0 + 120_000, "lost", false, None),
+        ]);
+        let r = depth(
+            &mut s,
+            &frame_json(1, T0 + 130_000, &scene(0.0, pitch, 4.5)),
+        );
+        assert_eq!(code(&r), None);
+        assert!(r.cells > 0);
+    }
+
+    #[test]
+    fn repeated_loss_does_not_expire_the_start_of_the_loss() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let start = T0 + 120_000;
+        for i in 0..=crate::live::HISTORY_LIMIT as u64 {
+            s.push_batch(&[relative(i, start + i, "lost", false, None)]);
+        }
+        let r = depth(&mut s, &frame_json(1, start, &scene(0.0, pitch, 4.5)));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+    }
+
+    #[test]
+    fn expired_tracking_context_is_not_an_assumed_position() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let start = T0 + 120_000;
+        for i in 0..crate::live::HISTORY_LIMIT as u64 {
+            s.push_batch(&[
+                relative(2 * i, start + 2 * i, "lost", false, None),
+                relative(2 * i + 1, start + 2 * i + 1, "tracking", false, Some(0.0)),
+            ]);
+        }
+        let frame = frame_json(1, start, &scene(0.0, pitch, 4.5));
+        assert_eq!(
+            code(&depth(&mut s, &frame)),
+            Some(LiveDepthRejectCode::NoPose)
+        );
+        assert_eq!(
+            s.relative.as_ref().unwrap().history.len(),
+            crate::live::HISTORY_LIMIT
+        );
+    }
+
+    #[test]
+    fn depth_frames_during_tracking_loss_are_refused() {
+        let pitch = 30f64.to_radians();
+        let mut s = local_session(device(0.0, pitch), false);
+        let values = scene(0.0, pitch, 4.5);
+        s.push_batch(&[relative(0, T0 + 120_000, "tracking", false, Some(0.0))]);
+        let r = depth(&mut s, &frame_json(1, T0 + 130_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        s.push_batch(&[relative(1, T0 + 140_000, "lost", false, None)]);
+        let r = depth(&mut s, &frame_json(2, T0 + 150_000, &values));
+        assert_eq!(code(&r), Some(LiveDepthRejectCode::TrackingLost));
+        // A frame captured before the loss still uses its capture-time pose.
+        let r = depth(&mut s, &frame_json(3, T0 + 135_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        s.push_batch(&[relative(2, T0 + 160_000, "tracking", true, Some(7.0))]);
+        let r = depth(&mut s, &frame_json(4, T0 + 170_000, &values));
+        assert_eq!(code(&r), None, "{r:?}");
+        assert_eq!(s.status().counts.depth_rejected, U64String(1));
+    }
+
+    #[test]
+    fn a_pause_fences_relative_poses_and_depth_skips_pre_pause_ones() {
+        use super::super::tests::visibility;
+        use LiveDepthRejectCode as C;
+        let pitch = 30f64.to_radians();
+        let q = device(0.0, pitch);
+        let values = scene(0.0, pitch, 4.5);
+        let mut s = local_session(q, false);
+        s.push_batch(&[
+            relative(0, T0 + 110_000, "tracking", false, Some(1.0)),
+            visibility(1, T0 + 120_000, "paused"),
+        ]);
+        let rejected = |s: &mut LiveSession, line: String| {
+            let before = s.status();
+            let LiveIngestEventDto::Batch(b) = s.push_batch(&[line]) else {
+                panic!()
+            };
+            assert_eq!(b.rejects.len(), 1, "{b:?}");
+            assert_eq!(b.rejects[0].code, LiveRejectCode::VisibilityConflict);
+            assert_eq!(b.rejects[0].field.as_deref(), Some("t_us"));
+            let after = s.status();
+            assert_eq!(after.state_hash, before.state_hash);
+            assert_eq!(after.relative, before.relative);
+        };
+        // While hidden no frame is captured, so no pose can measure one.
+        rejected(
+            &mut s,
+            relative(1, T0 + 130_000, "tracking", false, Some(1.1)),
+        );
+        s.push_batch(&[
+            visibility(2, T0 + 150_000, "resumed"),
+            orientation(3, T0 + 160_000, false, q),
+        ]);
+        // Stamped at or before resume: possibly from before the pause.
+        rejected(
+            &mut s,
+            relative(1, T0 + 140_000, "tracking", false, Some(1.1)),
+        );
+        rejected(
+            &mut s,
+            relative(1, T0 + 150_000, "tracking", false, Some(1.1)),
+        );
+        // Neither the pre-pause relative pose nor the assumed origin it
+        // moved away from places a frame captured after resume.
+        let frame = frame_json(1, T0 + 180_000, &values);
+        assert_eq!(code(&depth(&mut s, &frame)), Some(C::NoPose));
+        s.push_batch(&[relative(1, T0 + 175_000, "tracking", false, Some(1.5))]);
+        assert_eq!(s.status().relative.unwrap().poses, U64String(2));
+        let r = depth(&mut s, &frame);
+        assert_eq!(code(&r), None, "{r:?}");
+        assert!(r.cells > 0);
     }
 }

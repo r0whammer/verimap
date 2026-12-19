@@ -93,7 +93,7 @@ normalization and tracking → command → journal → Rust scene state → Cesi
 | Observation envelopes, source deduplication, late-observation handling, baseline tracker | done, tested | `observation.rs`, `tracker.rs` |
 | Seeded simulator: integer-only truth path with an occluder; detector with dropout, noise, and delivery delay | done, tested | `crates/verimap-sim`; journal is independent of how ticks are batched |
 | Native replay fixture | done | `fixtures/replay/demo-seed-1.json` (state hashes at ticks 100, 300, 600, 1600) |
-| Protocol 0.10: scene deltas, edits, review, state hash, gateway following, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
+| Protocol 0.11: scene deltas, edits, review, state hash, gateway following, live walk captures, `u64` as decimal strings | done, tested | docs/protocol.md; protocol and WASM session tests |
 | Web: play/pause, step, speed, scrubber, return to live | done, e2e tested | `web/src/session/`, `Timeline.tsx` |
 | Web: select a track from a searchable list or by clicking/tapping the map; details with confidence, 1σ uncertainty, freshness, provenance, history | done, e2e tested | `ObjectList.tsx`, `SelectionDetails.tsx`, `CesiumMap.ts` |
 | Web: ground-plane lines and polygon outlines; draw, select/append/move/remove vertices by tap or typed coordinates, explicit Confirm/Cancel, delete with tombstone | done, tested | `Annotation::path` (2–256 distinct vertices; polygons need 3+ and a simple ring), `put_path` with base revision; Rust unit, replay and WASM session tests; e2e on desktop and touch in `session.spec.ts` |
@@ -517,6 +517,20 @@ Phone-path tracking: #63. Simulated LiDAR
   phone video. The desktop frame tap still drops frames while the depth
   model is busy and counts them. The simulated-session path keeps its #74
   admission bounds.
+- [Live walk export](live-ingest.md#walk-export) (#103): **Download walk for
+  the Map app** on `live.html` saves the live session as a manifest-checked
+  file written in Rust from the committed journal (strict event encoding) plus
+  the newest 4,096 admitted poses, with a location and room-layout warning and
+  no video. **Open live walk** in the Map app rebuilds it through the shared
+  reducer as a read-only, in-memory capture. Import accepts only clock and
+  live depth events within the scene limits and preserves same-tick poses
+  in admission order. Verified by Rust unit tests (round trip, every refusal,
+  bounds) and `web/scripts/test-live-walk-export.mjs` in headless Chromium on
+  WSL2: a synthetic room scan exported 2 chunks and the Map app showed 2
+  chunks and the same state hash. Limits: the walk is drawn at the Map app's
+  site anchor, not its GPS anchor; it is not saved in IndexedDB; a long
+  depth walk can exceed the 32 MiB file budget (each chunk event is about
+  50 KB) and is then refused; not tried with a real phone walk.
 - Indoor live mapping without GPS (local frame, ADR 0003 amendment):
   `LiveIngest.local()` creates the scene at once with a nominal
   placeholder anchor, places one assumed pose at the start point, and
@@ -524,8 +538,22 @@ Phone-path tracking: #63. Simulated LiDAR
   default on `live.html` (Map frame selector; Outdoor keeps first-fix GPS).
   Rust tests cover the origin pose, georeference rules and a full journal;
   `test-live-map.mjs` covers the indoor default, the reference and a
-  mid-stream switch to GPS. Positions are assumed, not measured: walking
-  indoors needs visual odometry, which is not implemented.
+  mid-stream switch to GPS. Positions are assumed, not measured, unless a
+  relative pose producer reports (next item).
+- External relative pose (VIO) samples (#100): live contract v1 kind
+  `relative_pose` (namespaced producer, own sequence, `phone-perf` capture
+  time, local-frame position, quaternion, σ, `tracking`/`limited`/`lost`,
+  reset) with typed refusals; in local mode `LiveSession` places them
+  through the shared normalizer as `relative_pose` poses, segment by
+  segment, and shows tracking loss as its own state; depth frames during a
+  loss are refused. The desktop page can inject them
+  (`injectRelativePose`). Rust tests and `test-live-map.mjs` (a synthetic
+  walk moving the indoor trail) cover it. Limits: no estimator exists yet
+  (#106), so only the synthetic fixture produces them; the producer's yaw
+  is assumed to match the scene axes; a reset assumes no motion since the
+  last pose; the quaternion is reported but depth still uses the phone
+  orientation; outdoors they are not placed; not tested with any real VIO
+  output or device.
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):
   A separate [map input capture](live-recording.md#verify-a-depth-map-offline)
   preserves the order of sensor batches, depth frames and inbox drains.
