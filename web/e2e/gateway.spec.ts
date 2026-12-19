@@ -1,6 +1,8 @@
 // Connected mode (CLAUDE.md §4, docs/gateway.md): a desktop and an emulated
 // phone follow one gateway's scene through a gateway restart. The phone is
-// Chromium's Pixel 7 emulation in a second browser context, not a device.
+// Pixel 7 emulation (viewport, touch, user agent) in a second browser context
+// of the same engine, not a device. Each engine gets its own preview server
+// and gateway port (playwright.config.ts), so runs can be parallel.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +15,22 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const annotation = (page: Page, name: RegExp) =>
   page.getByRole('list', { name: 'Annotations' }).getByRole('button', { name });
 
+/** This project's ports from playwright.config.ts; none for mobile-chromium. */
+interface GatewayPorts {
+  preview: number;
+  gateway: number;
+}
+const portsOf = (metadata: { gateway?: GatewayPorts }) => metadata.gateway;
+
+// The app opens from the preview server that forwards /v1 to this project's
+// gateway, so page and gateway share an origin.
+test.use({
+  baseURL: async ({ baseURL }, provide, info) => {
+    const ports = portsOf(info.project.metadata);
+    await provide(ports ? `http://127.0.0.1:${String(ports.preview)}` : baseURL);
+  },
+});
+
 interface Gateway {
   token: string;
   stop: () => Promise<void>;
@@ -24,11 +42,10 @@ const BIN =
 
 /** Starts the gateway on the port the preview server forwards /v1 to, and
  * reads the session token it prints once. */
-function startGateway(db: string, origin: string): Promise<Gateway> {
-  const port = process.env['VERIMAP_E2E_GATEWAY_PORT'] ?? '';
+function startGateway(db: string, port: number, origin: string): Promise<Gateway> {
   const child: ChildProcess = spawn(
     BIN,
-    ['--db', db, '--bind', `127.0.0.1:${port}`, '--allow-origin', origin],
+    ['--db', db, '--bind', `127.0.0.1:${String(port)}`, '--allow-origin', origin],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
   const exited = new Promise<void>((resolve) => {
@@ -58,21 +75,41 @@ function startGateway(db: string, origin: string): Promise<Gateway> {
   });
 }
 
-/** Errors a browser logs by itself while the gateway is down. */
-const expectedWhileDown = /WebSocket connection to .* failed|Failed to load resource/;
+/** Errors a browser logs by itself while the gateway is down (Chromium,
+ * WebKit, Firefox wording). */
+const expectedWhileDown =
+  /WebSocket connection to .* failed|Failed to load resource|Firefox can’t establish a connection to the server at ws:/;
 
 test('a desktop and an emulated phone share one gateway scene through a disconnect', async ({
   page: desktop,
   browser,
+  browserName,
 }, info) => {
-  test.skip(info.project.name !== 'desktop-chromium', 'one run opens both viewers');
+  // The desktop-chromium run already opens a Pixel 7 phone in Chromium
+  // beside its desktop page; a mobile-chromium run would repeat it.
+  const ports = portsOf(info.project.metadata);
+  test.skip(!ports, 'desktop-chromium covers the emulated phone in Chromium');
+  // Playwright 1.61.1's Firefox driver cannot observe a WebSocket opened by a
+  // dedicated worker (the gateway stream, core.worker.ts): the first one
+  // ends the test with "Error: Assertion error" thrown from
+  // FFPage._onWebSocketOpened, which finds no recorded handshake request
+  // for it. Firefox itself opens the stream; with that assert patched out
+  // locally the whole test passed in Firefox (docs/status.md).
+  test.skip(
+    info.project.name === 'desktop-firefox',
+    'Playwright 1.61.1 Firefox driver: Assertion error in FFPage._onWebSocketOpened for a worker WebSocket',
+  );
+  if (!ports) return;
   test.setTimeout(150_000);
-  const baseURL = String(info.project.use.baseURL);
+  const baseURL = `http://127.0.0.1:${String(ports.preview)}`;
   const dir = mkdtempSync(join(tmpdir(), 'verimap-e2e-gateway-'));
   const db = join(dir, 'scene.sqlite3');
-  let gateway = await startGateway(db, baseURL);
+  let gateway = await startGateway(db, ports.gateway, baseURL);
+  // Firefox has no isMobile emulation; it keeps the rest of the device.
+  const { isMobile, ...pixel } = devices['Pixel 7'];
   const phoneContext = await browser.newContext({
-    ...devices['Pixel 7'],
+    ...pixel,
+    ...(browserName === 'firefox' ? {} : { isMobile }),
     baseURL,
     serviceWorkers: 'block',
   });
@@ -136,7 +173,7 @@ test('a desktop and an emulated phone share one gateway scene through a disconne
     await expect(phone.getByTestId('selection-title')).toHaveText('Marker “Gate”');
 
     // Restarted on the same journal: both reconnect from their last event.
-    gateway = await startGateway(db, baseURL);
+    gateway = await startGateway(db, ports.gateway, baseURL);
     for (const page of [desktop, phone]) {
       await expect(page.getByTestId('gateway-status')).toHaveText('Current', { timeout: 60_000 });
       await expect(annotation(page, /Gate/)).toBeVisible();

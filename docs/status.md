@@ -581,16 +581,29 @@ Phone-path tracking: #63. Simulated LiDAR
   refusals, disconnect/reconnect, a wrong-site checkpoint and every edit
   mapping (conflicting duplicates are covered by the replica and gateway
   tests above, not again in WASM). `e2e/gateway.spec.ts` starts a real
-  gateway behind the Vite proxy. A desktop Chromium page and a Pixel
-  7-emulated context (Playwright device profile, Chromium, touch) follow
+  gateway behind the Vite proxy. A desktop page and a Pixel 7-emulated
+  context (Playwright device profile, touch) in the same engine follow
   one scene: a held
   command stays pending, then both show the marker. When the gateway stops,
   both show Disconnected, the desktop cannot edit, and the phone can still
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
-  leaves for a local session. **No physical phone was used.** Firefox and
-  WebKit were not tested for connected mode. TLS for a LAN phone still needs
-  a same-origin reverse proxy; this was not tried.
+  leaves for a local session. **No physical phone was used.** It runs in
+  the desktop-chromium and desktop-webkit projects, each with its own
+  preview server and gateway port (#105); on 2026-12-18 both passed three
+  repeats each (`--repeat-each=3 --workers=1`). mobile-chromium skips it:
+  the Chromium run already opens the emulated phone. desktop-firefox skips
+  it because Playwright 1.61.1's Firefox driver cannot follow a WebSocket
+  opened by a dedicated worker, which is how the core worker opens the
+  gateway stream: the test ends with `Error: Assertion error` thrown from
+  `FFPage._onWebSocketOpened` (no recorded handshake request for that
+  socket), with or without request interception. With that assert patched
+  out in a local copy of Playwright (not committed), the whole test passed
+  in Firefox in two repeats, which suggests the app works there; Firefox has no
+  `isMobile` emulation, so its phone context keeps the rest of the Pixel 7
+  profile. Remove the skip when the pinned Playwright fixes the driver.
+  TLS for a LAN phone still needs a same-origin reverse proxy; this was
+  not tried.
 
 ### Debug truth (#9)
 
