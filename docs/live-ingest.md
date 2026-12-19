@@ -86,6 +86,16 @@ sequence and increment `counts.visibility` without placing a pose.
 `visibility_conflict` rejects invalid transitions, samples outside the
 current interval and depth captures that could overlap the pause.
 
+`LiveStatusDto.phone.visibility` is null until the first accepted pause.
+It then gives the latest accepted `state`, `seq` and `t_us`. On resume,
+`gap_us` holds the elapsed phone microseconds since the matching pause,
+even if both transitions were drained together. It is null while paused.
+Duplicates and refusals leave this boundary unchanged. The same status
+reports `phone.newest_fix_ms`, the greatest accepted geolocation timestamp,
+and `phone.fix_fence_ms`, its value at the last pause. Both start null.
+A GPS timestamp at or below that fence is a `visibility_conflict` even
+with a fresh callback time. All these integers use decimal strings.
+
 `LiveSession` binds the first hello. An identical repeat is a duplicate;
 a different hello (another source, or the same source with another
 `t_us`) is `hello_conflict`, because its `phone-perf` clock may have a
@@ -392,8 +402,12 @@ remembered in `localStorage`. Indoors the map starts at the phone, shows
 an 8 m minimum view, and labels a relative (non-compass) camera bearing as
 such; a GPS reference, if any, appears in the status. Outdoors the map waits
 for an altitude and a horizontal accuracy of 20 m or better. Changing the
-mode starts a fresh ingest for the same channel, replaying the remembered
-hello, latest pause and resume (if any), and current screen message. Earlier measurements are not replayed.
+mode drains outstanding sensor messages, then starts a fresh ingest for
+the same channel. The viewer transfers Rust's `status.phone` through
+`LiveIngest.restorePhone` before replaying the hello and current screen
+message. A later pause can still use a fix accepted before the switch.
+The transfer itself never anchors or moves the new map. Messages arriving
+during the switch wait in order, up to the 4096-message transport limit.
 
 Each sensor channel gets its own worker and `LiveIngest` session.
 The viewer forwards messages to the worker every 100 ms, or at once when
@@ -453,7 +467,7 @@ What is saved follows the demo journal's approach (status.md, local
 persistence): deterministic inputs plus the events Rust committed from
 them. A batch is a list of map-worker drain steps, each the sensor batches
 and depth frames offered since the previous drain and the scene hash after
-the drain (the same `{offers, hash}` rows as a
+the drain (the same `{offers, hash}` rows, with optional initial `phone`, as a
 [map input recording](live-recording.md#verify-a-depth-map-offline)), plus
 `LiveIngest.journalSince` for that batch, in the storage v1 record encoding.
 The head records the walk ID, map frame, core build (`coreBuild()`), counts,
@@ -499,7 +513,10 @@ gets its decision whichever of the slot read and its first report comes
 first. A discard checks, in its transaction, that the slot still holds
 exactly the head this page read (for a damaged or unsupported head, the
 same stored value), so a stale tab cannot discard a newer walk. Changing the map frame or pairing again on the page that saved a
-walk starts a new walk that replaces it. **Download saved inputs** writes the
+walk starts a new walk that replaces it. That replacement waits until the
+previous worker has drained its inbox and finished the matching IndexedDB
+write, so the new walk starts from the durable head rather than racing the
+old saver. **Download saved inputs** writes the
 steps as a `verimap-map-inputs` v1 file for `replay-map-inputs.mjs`.
 
 The saved-walk status describes the slot, not a claim from an earlier read.

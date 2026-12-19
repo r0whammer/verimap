@@ -112,6 +112,13 @@ impl LiveIngest {
         self.session.authority().map_or(&[], |a| a.journal())
     }
 
+    /// Restore the previous map's phone timing state before offering its hello.
+    #[wasm_bindgen(js_name = restorePhone)]
+    pub fn restore_phone(&mut self, json: &str) -> bool {
+        json.len() <= 512
+            && serde_json::from_str(json).is_ok_and(|phone| self.session.restore_phone(phone))
+    }
+
     /// The current `LiveStatusDto` as JSON.
     pub fn status(&self) -> String {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
@@ -152,6 +159,30 @@ fn to_json(event: &LiveIngestEventDto) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn phone_status_round_trips_through_wasm_without_number_conversion() {
+        let mut live = LiveIngest::local().unwrap();
+        let hello = r#"{"v":1,"kind":"hello","source":"0123456789abcdef0123456789abcdef","clock":"phone-perf","wall_unix_ms":"0","t_us":"0","ua":""}"#;
+        let pause =
+            r#"{"v":1,"kind":"visibility","seq":"2","t_us":"9007199254740993","state":"paused"}"#;
+        let resume =
+            r#"{"v":1,"kind":"visibility","seq":"3","t_us":"9007199254741000","state":"resumed"}"#;
+        live.offer(vec![hello.into(), pause.into(), resume.into()]);
+        let batch: Value = serde_json::from_str(&live.drain()).unwrap();
+        let status: Value = serde_json::from_str(&live.status()).unwrap();
+        let phone = &status["phone"];
+        assert_eq!(&batch["status"]["phone"], phone);
+        assert_eq!(phone["visibility"]["state"], "resumed");
+        assert_eq!(phone["visibility"]["gap_us"], "7");
+        assert_eq!(phone["visibility"]["t_us"], "9007199254741000");
+        let mut next = LiveIngest::new().unwrap();
+        assert!(!next.restore_phone("bad"));
+        assert!(!next.restore_phone(&" ".repeat(513)));
+        assert!(next.restore_phone(&phone.to_string()));
+        let status: Value = serde_json::from_str(&next.status()).unwrap();
+        assert_eq!(&status["phone"], phone);
+    }
 
     #[test]
     fn forwards_batches_and_validates_configured_anchors() {

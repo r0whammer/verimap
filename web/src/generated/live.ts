@@ -185,6 +185,13 @@ export type LivePoseSourceDto = 'gps' | 'assumed_origin' | 'relative_pose';
  */
 export type LivePhaseDto = 'awaiting_hello' | 'awaiting_anchor' | 'anchored';
 /**
+ * Explicit phone page transitions, independent of transport health.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "PhoneState".
+ */
+export type PhoneState = 'paused' | 'resumed';
+/**
  * Why a depth frame was refused or produced no map change.
  *
  * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
@@ -399,13 +406,6 @@ export type LiveMessageDto =
        */
       v: number;
     };
-/**
- * Explicit phone page transitions, independent of transport health.
- *
- * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
- * via the `definition` "PhoneState".
- */
-export type PhoneState = 'paused' | 'resumed';
 
 /**
  * Root type for `schemas/live-sensors-v1.schema.json`.
@@ -713,6 +713,7 @@ export interface LiveStatusDto {
    */
   motion_rate_hz?: number | null;
   phase: LivePhaseDto;
+  phone: LivePhoneStatusDto;
   /**
    * The relative pose producer, once one has been accepted.
    */
@@ -751,6 +752,41 @@ export interface LiveCountsDto {
   screen: U64String;
   unresolved: U64String;
   visibility: U64String;
+}
+/**
+ * Timing state that follows the same phone across map frame changes.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LivePhoneStatusDto".
+ */
+export interface LivePhoneStatusDto {
+  /**
+   * Value of `newest_fix_ms` at the latest pause.
+   */
+  fix_fence_ms?: U64String | null;
+  /**
+   * Largest accepted geolocation fix timestamp in milliseconds.
+   */
+  newest_fix_ms?: U64String | null;
+  /**
+   * Absent until the first accepted pause.
+   */
+  visibility?: LiveVisibilityDto | null;
+}
+/**
+ * Most recent accepted visibility boundary on the phone clock.
+ *
+ * This interface was referenced by `LiveSensorsSchema`'s JSON-Schema
+ * via the `definition` "LiveVisibilityDto".
+ */
+export interface LiveVisibilityDto {
+  /**
+   * At resume, elapsed phone microseconds since the matching pause.
+   */
+  gap_us?: U64String | null;
+  seq: U64String;
+  state: PhoneState;
+  t_us: U64String;
 }
 /**
  * The bound relative pose producer's state.

@@ -31,7 +31,15 @@ async function replay(path) {
   try {
     for (const row of rows.slice(1)) {
       line++;
-      const { offers, hash } = JSON.parse(row);
+      const { offers, hash, phone } = JSON.parse(row);
+      if (
+        phone !== undefined &&
+        (line !== 2 ||
+          typeof phone !== 'string' ||
+          phone.length > 512 ||
+          !session.restorePhone(phone))
+      )
+        throw Error();
       if (!Array.isArray(offers) || offers.length > 4098) throw Error();
       for (const offer of offers) {
         if (typeof offer === 'string' && offer.length <= 131072) {

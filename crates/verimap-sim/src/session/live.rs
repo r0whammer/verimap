@@ -25,10 +25,10 @@ use verimap_geometry::{EnuFrame, Quaternion, Wgs84Position};
 use verimap_protocol::U64String;
 use verimap_protocol::live::{
     GpsSample, LiveAnchorDto, LiveAnchorOriginDto, LiveBatchDto, LiveBatchErrorCode, LiveCountsDto,
-    LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto, LivePoseDto,
-    LivePoseRejectDto, LivePoseRelativeDto, LivePoseSourceDto, LiveRejectCode, LiveRejectDto,
-    LiveRelativeStatusDto, LiveSample, LiveStatusDto, OrientationSample, PhoneState,
-    RelativePoseSample, parse_live_message,
+    LiveHello, LiveIngestEventDto, LiveMessage, LiveOrientationDto, LivePhaseDto,
+    LivePhoneStatusDto, LivePoseDto, LivePoseRejectDto, LivePoseRelativeDto, LivePoseSourceDto,
+    LiveRejectCode, LiveRejectDto, LiveRelativeStatusDto, LiveSample, LiveStatusDto,
+    LiveVisibilityDto, OrientationSample, PhoneState, RelativePoseSample, parse_live_message,
 };
 use verimap_protocol::scene::PointMmDto;
 
@@ -295,13 +295,8 @@ pub struct LiveSession {
     orientation: VecDeque<Retained>,
     motion: VecDeque<Retained>,
     screen: VecDeque<Retained>,
-    /// Most recent visibility boundary in source sequence and phone time.
-    visibility: Option<(u64, u64, PhoneState)>,
-    /// Newest accepted `fix_unix_ms`, and its value at the latest pause. A
-    /// fix stamped at or before that fence is a cached pre-pause position,
-    /// even when the phone delivers it after resume.
-    newest_fix_ms: Option<u64>,
-    fix_fence_ms: Option<u64>,
+    /// Accepted boundaries survive a change of map frame on this channel.
+    phone: LivePhoneStatusDto,
     poses: VecDeque<LivePoseDto>,
     /// The relative pose producer, once one has been accepted.
     relative: Option<Relative>,
@@ -386,9 +381,7 @@ impl LiveSession {
             orientation: VecDeque::new(),
             motion: VecDeque::new(),
             screen: VecDeque::new(),
-            visibility: None,
-            newest_fix_ms: None,
-            fix_fence_ms: None,
+            phone: LivePhoneStatusDto::default(),
             poses: VecDeque::new(),
             relative: None,
             trail: VecDeque::new(),
@@ -398,6 +391,26 @@ impl LiveSession {
             stopped: None,
             inbox: Inbox::default(),
         })
+    }
+
+    /// Carry only the phone clocks into a fresh map before replaying its hello.
+    /// Refuse inconsistent saved inputs or attempts to change an active session.
+    pub fn restore_phone(&mut self, phone: LivePhoneStatusDto) -> bool {
+        let valid = match phone.visibility {
+            None => phone.fix_fence_ms.is_none(),
+            Some(v) if v.state == PhoneState::Paused => {
+                v.gap_us.is_none() && phone.fix_fence_ms == phone.newest_fix_ms
+            }
+            Some(v) => {
+                v.gap_us.is_some_and(|gap| gap <= v.t_us)
+                    && phone.fix_fence_ms <= phone.newest_fix_ms
+            }
+        };
+        if !valid || self.hello.is_some() || self.has_pending() {
+            return false;
+        }
+        self.phone = phone;
+        true
     }
 
     /// The live scene's authority, once anchored.
@@ -560,22 +573,31 @@ impl LiveSession {
         };
         // A visibility boundary must follow every accepted sequence. A late
         // sample must belong to the current visible interval on both axes.
-        let paused = matches!(self.visibility, Some((_, _, PhoneState::Paused)));
+        let paused = self
+            .phone
+            .visibility
+            .is_some_and(|v| v.state == PhoneState::Paused);
         let invalid = match sample {
             LiveSample::Visibility(state) => {
                 (state == PhoneState::Paused) == paused || highest.is_some_and(|h| seq <= h)
             }
-            // Phone wall clock against phone wall clock: one clock domain.
-            LiveSample::Gps(g) => paused || self.fix_fence_ms.is_some_and(|f| g.fix_unix_ms <= f),
+            // Compare only timestamps from the geolocation provider.
+            LiveSample::Gps(g) => {
+                paused
+                    || self
+                        .phone
+                        .fix_fence_ms
+                        .is_some_and(|f| g.fix_unix_ms <= f.0)
+            }
             _ => paused,
         };
         // Transitions may share a timestamp. A measurement stamped at the
         // boundary itself is refused, as depth is: it could predate it.
         let transition = matches!(sample, LiveSample::Visibility(_));
         if invalid
-            || self
-                .visibility
-                .is_some_and(|(s, t, _)| seq <= s || t_us < t || (t_us == t && !transition))
+            || self.phone.visibility.is_some_and(|v| {
+                seq <= v.seq.0 || t_us < v.t_us.0 || (t_us == v.t_us.0 && !transition)
+            })
         {
             self.reject(batch, index, LiveRejectCode::VisibilityConflict, None);
             return Ok(());
@@ -591,7 +613,7 @@ impl LiveSession {
         match sample {
             LiveSample::Visibility(state) => {
                 if state == PhoneState::Paused {
-                    self.fix_fence_ms = self.newest_fix_ms;
+                    self.phone.fix_fence_ms = self.phone.newest_fix_ms;
                 }
                 self.retain(seq, t_us, false, sample, batch);
                 self.counts.visibility += 1;
@@ -634,7 +656,8 @@ impl LiveSession {
             }
             LiveSample::Gps(g) => {
                 self.counts.gps += 1;
-                self.newest_fix_ms = self.newest_fix_ms.max(Some(g.fix_unix_ms));
+                self.phone.newest_fix_ms =
+                    self.phone.newest_fix_ms.max(Some(U64String(g.fix_unix_ms)));
                 let late = newer(&mut self.newest_gps_us, t_us);
                 self.retain(seq, t_us, late, sample, batch);
                 if !late {
@@ -681,8 +704,9 @@ impl LiveSession {
         // clock. None is captured while the page is hidden, and one stamped
         // at or before the latest boundary could predate the pause.
         if self
+            .phone
             .visibility
-            .is_some_and(|(_, t, state)| state == PhoneState::Paused || r.t_us <= t)
+            .is_some_and(|v| v.state == PhoneState::Paused || r.t_us <= v.t_us.0)
         {
             self.reject(
                 batch,
@@ -792,7 +816,18 @@ impl LiveSession {
             LiveSample::Motion(_) => &mut self.motion,
             LiveSample::Screen(_) => &mut self.screen,
             LiveSample::Visibility(state) => {
-                self.visibility = Some((seq, t_us, state));
+                // A resume always follows an accepted pause at or before t_us.
+                let gap_us = self
+                    .phone
+                    .visibility
+                    .filter(|v| v.state == PhoneState::Paused)
+                    .map(|v| U64String(t_us - v.t_us.0));
+                self.phone.visibility = Some(LiveVisibilityDto {
+                    state,
+                    seq: U64String(seq),
+                    t_us: U64String(t_us),
+                    gap_us,
+                });
                 return;
             }
         };
@@ -1026,6 +1061,7 @@ impl LiveSession {
         let n = |v: u64| U64String(v);
         LiveStatusDto {
             phase,
+            phone: self.phone,
             source: self.hello.as_ref().map(|h| h.source.clone()),
             anchor: self.anchored.as_ref().map(|a| a.dto.clone()),
             georeference: self.georeference.clone(),
@@ -1266,6 +1302,110 @@ mod tests {
 
     pub(super) fn visibility(seq: u64, t_us: u64, state: &str) -> String {
         json!({"v":1,"kind":"visibility","seq":seq.to_string(),"t_us":t_us.to_string(),"state":state}).to_string()
+    }
+
+    #[test]
+    fn restoring_bad_or_late_phone_state_leaves_the_session_unchanged() {
+        let mut s = first_fix();
+        let mut phone = LivePhoneStatusDto {
+            newest_fix_ms: Some(U64String(42)),
+            fix_fence_ms: Some(U64String(42)),
+            visibility: None,
+        };
+        assert!(!s.restore_phone(phone));
+        let mut boundary = LiveVisibilityDto {
+            state: PhoneState::Paused,
+            seq: U64String(3),
+            t_us: U64String(50),
+            gap_us: Some(U64String(51)),
+        };
+        phone.visibility = Some(boundary);
+        assert!(!s.restore_phone(phone));
+        boundary.state = PhoneState::Resumed;
+        phone.visibility = Some(boundary);
+        assert!(!s.restore_phone(phone));
+        boundary.gap_us = Some(U64String(20));
+        phone.visibility = Some(boundary);
+        phone.fix_fence_ms = Some(U64String(43));
+        assert!(!s.restore_phone(phone));
+        phone.fix_fence_ms = Some(U64String(42));
+        assert!(s.offer(&hello()));
+        assert!(!s.restore_phone(phone));
+        assert_eq!(s.status().phone, LivePhoneStatusDto::default());
+    }
+
+    #[test]
+    fn phone_status_carries_only_accepted_boundaries_across_map_changes() {
+        let mut indoor = LiveSession::new(AnchorPolicy::local()).unwrap();
+        assert_eq!(indoor.status().phone, LivePhoneStatusDto::default());
+        let initial = batch(
+            &mut indoor,
+            &[hello(), site_fix(0, T0 + 10), site_fix(1, T0)],
+        );
+        let phone = initial.status.phone;
+        assert!(phone.visibility.is_none() && phone.fix_fence_ms.is_none());
+        assert_eq!(
+            phone.newest_fix_ms,
+            Some(U64String(1_765_800_000_000 + T0 + 10))
+        );
+
+        let mut outdoor = first_fix();
+        assert!(outdoor.restore_phone(phone));
+        let paused = batch(&mut outdoor, &[hello(), visibility(2, T0 + 20, "paused")]);
+        let phone = paused.status.phone;
+        assert_eq!(phone.fix_fence_ms, phone.newest_fix_ms);
+        assert_eq!(
+            phone.visibility,
+            Some(LiveVisibilityDto {
+                state: PhoneState::Paused,
+                seq: U64String(2),
+                t_us: U64String(T0 + 20),
+                gap_us: None,
+            })
+        );
+        assert!(!outdoor.restore_phone(LivePhoneStatusDto::default()));
+        let refused = batch(&mut outdoor, &[visibility(3, T0 + 19, "resumed")]);
+        assert_eq!(codes(&refused), [(0, "visibility_conflict")]);
+        assert_eq!(refused.status.phone, phone);
+
+        let mut indoor = LiveSession::new(AnchorPolicy::local()).unwrap();
+        assert!(!indoor.restore_phone(LivePhoneStatusDto {
+            fix_fence_ms: None,
+            ..phone
+        }));
+        assert!(indoor.restore_phone(phone));
+        let resumed = batch(&mut indoor, &[hello(), visibility(3, T0 + 50, "resumed")]);
+        let phone = resumed.status.phone;
+        assert_eq!(
+            phone.visibility,
+            Some(LiveVisibilityDto {
+                state: PhoneState::Resumed,
+                seq: U64String(3),
+                t_us: U64String(T0 + 50),
+                gap_us: Some(U64String(30)),
+            })
+        );
+
+        let mut outdoor = first_fix();
+        assert!(outdoor.restore_phone(phone));
+        let mut cached: Value = serde_json::from_str(&site_fix(4, T0 + 60)).unwrap();
+        cached["fix_unix_ms"] = json!(phone.fix_fence_ms);
+        let b = batch(&mut outdoor, &[hello(), cached.to_string()]);
+        assert_eq!(codes(&b), [(1, "visibility_conflict")]);
+        assert_eq!(b.status.phone, phone);
+        assert!(b.status.anchor.is_none() && b.poses.is_empty());
+        assert_eq!(batch(&mut outdoor, &[site_fix(5, T0 + 70)]).poses.len(), 1);
+        let b = batch(
+            &mut outdoor,
+            &[
+                visibility(6, T0 + 80, "paused"),
+                visibility(7, T0 + 80, "resumed"),
+            ],
+        );
+        assert_eq!(
+            b.status.phone.visibility.unwrap().gap_us,
+            Some(U64String(0))
+        );
     }
 
     #[test]

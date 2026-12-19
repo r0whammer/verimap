@@ -482,11 +482,20 @@ export function saveSummary(report) {
  * options for each new map and `onSave(report, map)` receives its save
  * reports (live-walk.mjs). With `restore`, the saved walk is re-executed
  * read-only instead and `channel` is ignored. `createVo` makes the visual
- * odometry controller (tests wrap it).
+ * odometry controller (tests wrap it). `onVisibility` receives the Rust
+ * phone boundary; `onError` reports a stopped map.
  */
 export function attachLiveMap(
   channel,
-  { replay = false, restore = false, save, onSave, createVo = createVoController } = {},
+  {
+    replay = false,
+    restore = false,
+    save,
+    onSave,
+    onVisibility,
+    onError,
+    createVo = createVoController,
+  } = {},
 ) {
   const panel = document.querySelector('#map-panel');
   const saveLine = document.querySelector('#map-save');
@@ -520,9 +529,12 @@ export function attachLiveMap(
     site,
     batch = [],
     timer,
-    paused = false,
-    resumedAt = -Infinity,
-    visibilityCount = '0',
+    phone,
+    pendingMode,
+    saveSettled = true,
+    settlePosted = false,
+    boundaryPosted = 0,
+    boundaryAt = -Infinity,
     lastFix,
     lastOrientation,
     heading,
@@ -562,10 +574,12 @@ export function attachLiveMap(
     stopWorker();
     generation += 1;
     const current = generation;
-    batch = setup.messages();
-    visibilityCount = '0';
+    batch = setup.mapMessages();
+    boundaryPosted = 0;
     posted = acked = dropped = 0;
     inbox = lastAnswer = undefined;
+    settlePosted = false;
+    saveSettled = true;
     ingestLine.textContent = '';
     if (walkStatus) walkStatus.textContent = '';
     path.length = 0;
@@ -587,7 +601,7 @@ export function attachLiveMap(
     if (!replay && !restore) trace = beginTrace(mode, worker);
     worker.onerror = fail;
     worker.onmessage = ({ data }) => {
-      if (current === generation) handle(data);
+      if (!closed && current === generation) handle(data);
     };
     if (restore) {
       title.textContent = 'Saved walk · read-only';
@@ -598,7 +612,7 @@ export function attachLiveMap(
     const options = replay
       ? { state: 'off', reason: 'Replays are not saved.' }
       : (save?.() ?? { state: 'off' });
-    worker.postMessage({ type: 'init', mode, trace: !!trace, save: options });
+    worker.postMessage({ type: 'init', mode, trace: !!trace, save: options, phone });
     if (walkSave) walkSave.disabled = false;
     flush();
     // A new core session: a new relative pose producer sequence.
@@ -687,6 +701,7 @@ export function attachLiveMap(
     channel.removeEventListener('close', disconnect);
     panel.hidden = !error;
     status.textContent = error || '';
+    if (error) onError?.(error);
   }
   function disconnect() {
     detach();
@@ -697,14 +712,48 @@ export function attachLiveMap(
       'Map unavailable. Build the WASM and Cesium assets and check WebGL. Video can continue.',
     );
   }
+  // Finish draining the old worker, then wait for its saved-walk write,
+  // before transferring phone clocks. Keep messages that arrive during the
+  // switch for the new worker, in order.
   function change() {
+    flush();
+    select.disabled = true;
+    pendingMode = [];
+    saveSettled = !worker;
+    settlePosted = false;
+    switchWhenDrained();
+  }
+  function switchWhenDrained() {
+    if (!pendingMode) return;
+    // Offer acks are not enough: saver.add() runs only after the drain that
+    // reports them, and a stale inbox.queued can still look empty.
+    if (posted !== acked || inbox?.queued) return;
+    if (!saveSettled) {
+      if (!settlePosted && worker) {
+        settlePosted = true;
+        worker.postMessage({ type: 'save-settle' });
+      }
+      return;
+    }
+    const held = pendingMode;
+    pendingMode = undefined;
+    settlePosted = false;
+    select.disabled = false;
     mode = select.value === 'gps' ? 'gps' : 'local';
     saveMode(mode);
     start();
+    for (const data of held) receive({ data });
   }
   function receive({ data }) {
     // The sensor panel counts invalid and oversized wire payloads.
     if (typeof data !== 'string' || data.length > 2048) return;
+    if (closed) return;
+    if (pendingMode) {
+      if (pendingMode.length >= TRANSIT_LIMIT)
+        detach('Map stopped: worker stalled during a mode change.');
+      else pendingMode.push(data);
+      return;
+    }
     const transition = setup.receive(data);
     if (posted - acked + batch.length >= TRANSIT_LIMIT) {
       if (transition) detach('Map stopped: worker stalled during a phone visibility change.');
@@ -715,8 +764,9 @@ export function attachLiveMap(
       // Do not let a depth post overtake a buffered pause. Send the
       // boundary on its own so the worker can detect a refused offer.
       flush();
-      paused = transition === 'paused';
-      resumedAt = performance.now();
+      // Hold depth until Rust has decided whether to accept this message.
+      boundaryAt = performance.now();
+      boundaryPosted = posted + 1;
       if (depthHeld !== undefined) depthStalled += 1;
       depthHeld = undefined;
       const notifyVo = () => {
@@ -890,6 +940,11 @@ export function attachLiveMap(
       onSave?.(data, disconnect);
       return;
     }
+    if (data.type === 'save-settled') {
+      saveSettled = true;
+      if (pendingMode) switchWhenDrained();
+      return;
+    }
     if (data.type === 'restoring') {
       saveLine.textContent =
         'Restoring the saved walk… ' + data.done + '/' + data.total + ' batches';
@@ -940,11 +995,18 @@ export function attachLiveMap(
       detach('Map stopped: ' + data.stopped);
       return;
     }
-    if (visibilityCount !== data.status.counts.visibility) {
-      visibilityCount = data.status.counts.visibility;
+    const previous = phone?.visibility;
+    phone = data.status.phone;
+    if (acked >= boundaryPosted && !inbox?.queued) boundaryPosted = 0;
+    if (previous?.seq !== phone.visibility?.seq) {
+      onVisibility?.(phone.visibility);
       lastFix = lastOrientation = -Infinity;
       heading = undefined;
       depthStatus = '';
+    }
+    if (pendingMode) {
+      switchWhenDrained();
+      return;
     }
     if (data.georeference) georeference = data.georeference;
     if (data.status?.relative) tracking = data.status.relative;
@@ -998,7 +1060,15 @@ export function attachLiveMap(
   // the worker is stalled the viewer holds only the latest frame and counts
   // the ones it replaces.
   disconnect.depth = (result, frame) => {
-    if (closed || !worker || paused || frame?.time?.sampledAt < resumedAt) return false;
+    if (
+      closed ||
+      !worker ||
+      pendingMode ||
+      boundaryPosted ||
+      phone?.visibility?.state === 'paused' ||
+      frame?.time?.sampledAt < boundaryAt
+    )
+      return false;
     const built = depthFrame(result, frame, {
       counter: ++depthCounter,
       cameraHeightM: cameraHeight(heightInput),
@@ -1018,6 +1088,11 @@ export function attachLiveMap(
   // Returns false when the map is closed or the transport is full.
   function relativePose(text) {
     if (closed || !worker || typeof text !== 'string' || text.length > 2048) return false;
+    if (pendingMode) {
+      if (pendingMode.length >= TRANSIT_LIMIT) return false;
+      pendingMode.push(text);
+      return true;
+    }
     if (posted - acked + batch.length >= TRANSIT_LIMIT) {
       dropped += 1;
       return false;
@@ -1048,7 +1123,7 @@ export function attachLiveMap(
   // Admitted positions on the drawn trail (scene millimetres), for tests.
   disconnect.trail = () => path.map((pose) => pose.position);
   // Messages waiting for the worker, so a replay can pace itself.
-  disconnect.pending = () => batch.length;
+  disconnect.pending = () => pendingMode?.length ?? batch.length;
   // Changes the current map's saving (live-walk.mjs).
   disconnect.save = (state, before, reason) =>
     worker?.postMessage({ type: 'save', state, before, reason });

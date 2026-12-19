@@ -1405,6 +1405,46 @@
         }
       ]
     },
+    "LivePhoneStatusDto": {
+      "description": "Timing state that follows the same phone across map frame changes.",
+      "type": "object",
+      "properties": {
+        "fix_fence_ms": {
+          "description": "Value of `newest_fix_ms` at the latest pause.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "newest_fix_ms": {
+          "description": "Largest accepted geolocation fix timestamp in milliseconds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visibility": {
+          "description": "Absent until the first accepted pause.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveVisibilityDto"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "LivePoseDto": {
       "description": "A platform pose admitted by scene normalization.",
       "type": "object",
@@ -1828,6 +1868,10 @@
           "description": "Lifecycle.",
           "$ref": "#/$defs/LivePhaseDto"
         },
+        "phone": {
+          "description": "Accepted phone boundaries, independent of anchoring and video playback.",
+          "$ref": "#/$defs/LivePhoneStatusDto"
+        },
         "relative": {
           "description": "The relative pose producer, once one has been accepted.",
           "anyOf": [
@@ -1861,6 +1905,7 @@
       "additionalProperties": false,
       "required": [
         "phase",
+        "phone",
         "camera_transform_version",
         "tick",
         "journal_events",
@@ -1885,6 +1930,41 @@
           "type": "string",
           "const": "lost"
         }
+      ]
+    },
+    "LiveVisibilityDto": {
+      "description": "Most recent accepted visibility boundary on the phone clock.",
+      "type": "object",
+      "properties": {
+        "gap_us": {
+          "description": "At resume, elapsed phone microseconds since the matching pause.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64String"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "description": "Source sequence of the transition.",
+          "$ref": "#/$defs/U64String"
+        },
+        "state": {
+          "description": "State after the transition.",
+          "$ref": "#/$defs/PhoneState"
+        },
+        "t_us": {
+          "description": "Phone performance time in microseconds.",
+          "$ref": "#/$defs/U64String"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "seq",
+        "t_us"
       ]
     },
     "PhoneState": {

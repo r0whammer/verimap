@@ -1116,12 +1116,40 @@ pub struct LiveCountsDto {
     pub depth_rejected: U64String,
 }
 
+/// Most recent accepted visibility boundary on the phone clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveVisibilityDto {
+    /// State after the transition.
+    pub state: PhoneState,
+    /// Source sequence of the transition.
+    pub seq: U64String,
+    /// Phone performance time in microseconds.
+    pub t_us: U64String,
+    /// At resume, elapsed phone microseconds since the matching pause.
+    pub gap_us: Option<U64String>,
+}
+
+/// Timing state that follows the same phone across map frame changes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LivePhoneStatusDto {
+    /// Absent until the first accepted pause.
+    pub visibility: Option<LiveVisibilityDto>,
+    /// Largest accepted geolocation fix timestamp in milliseconds.
+    pub newest_fix_ms: Option<U64String>,
+    /// Value of `newest_fix_ms` at the latest pause.
+    pub fix_fence_ms: Option<U64String>,
+}
+
 /// Live session state after a batch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LiveStatusDto {
     /// Lifecycle.
     pub phase: LivePhaseDto,
+    /// Accepted phone boundaries, independent of anchoring and video playback.
+    pub phone: LivePhoneStatusDto,
     /// Bound source, once hello arrived.
     pub source: Option<String>,
     /// The anchor, once chosen.
