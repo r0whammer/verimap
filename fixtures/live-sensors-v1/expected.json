@@ -131,13 +131,18 @@
         "received": "23",
         "rejected": "20",
         "screen": "0",
-        "visibility": "0",
-        "unresolved": "1"
+        "unresolved": "1",
+        "visibility": "0"
       },
       "georeference": null,
       "journal_events": "0",
       "motion_rate_hz": null,
       "phase": "awaiting_anchor",
+      "phone": {
+        "fix_fence_ms": null,
+        "newest_fix_ms": "1765800000100",
+        "visibility": null
+      },
       "source": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
       "state_hash": null,
       "tick": "0"
@@ -267,13 +272,18 @@
         "received": "19",
         "rejected": "0",
         "screen": "1",
-        "visibility": "0",
-        "unresolved": "2"
+        "unresolved": "2",
+        "visibility": "0"
       },
       "georeference": null,
       "journal_events": "7",
       "motion_rate_hz": 59.880239520958085,
       "phase": "anchored",
+      "phone": {
+        "fix_fence_ms": null,
+        "newest_fix_ms": "1765800005200",
+        "visibility": null
+      },
       "source": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
       "state_hash": "1e6ff21acce93dc5",
       "tick": "54"

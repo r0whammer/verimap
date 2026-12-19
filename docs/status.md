@@ -451,11 +451,15 @@ Phone-path tracking: #63. Simulated LiDAR
 - [Phone pause and resume](live-sensors.md#hiding-and-resuming-a-paired-phone)
   (#107) keeps a paired stream open across visibility changes, reports the
   phone-clock gap and requires fresh inputs for depth after resume.
+  The banner and gap follow the Rust map session (#115). Switching frames
+  preserves the accepted boundary and GPS timestamps without placing an
+  old fix. The sender compares provider timestamps across watches.
   Rust tests cover stale GPS (late `t_us` and cached pre-pause fix times),
   samples stamped at the resume instant, short gaps and queued depth. The Chromium
   test `web/scripts/test-live-pause.mjs` uses synthetic visibility events,
-  a fake camera and synthetic depth through the map worker; like the other
-  live scripts it runs by hand against a loopback live server, not in CI.
+  a fake camera and synthetic depth through the map worker. It checks a
+  refused resume, a simulated inbox error and a cached fix after switching
+  to GPS. Run it by hand against a loopback live server.
   Physical screen lock, OS suspension and connection survival remain
   unverified.
 - [Clock alignment](live-frames.md#frame-clocks) estimates phone time for

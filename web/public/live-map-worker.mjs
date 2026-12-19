@@ -40,6 +40,8 @@ let queue = Promise.resolve();
 // Offers since the last drain, kept while recording map inputs or saving:
 // one drain step is these offers and the scene hash after the drain.
 let offers;
+// A mode switch carries phone clocks without replaying any old position.
+let initialPhone;
 // The viewer only retains complete drains from an explicitly armed session.
 let tracing = false;
 let saver;
@@ -181,7 +183,9 @@ function createSaver(mode, { state, before }) {
 function step() {
   const current = offers;
   offers = tracing || saver?.active() ? [] : undefined;
-  return current && { offers: current, hash: JSON.parse(ingest.status()).state_hash };
+  const phone = initialPhone;
+  initialPhone = undefined;
+  return current && { offers: current, hash: JSON.parse(ingest.status()).state_hash, phone };
 }
 
 function drain() {
@@ -277,6 +281,10 @@ async function restore() {
         let chars = batch.events.length;
         for (const saved of batch.steps) {
           const offers = saved?.offers;
+          if (saved?.phone !== undefined) {
+            if (typeof saved.phone !== 'string' || saved.phone.length > 512) throw damaged();
+            chars += saved.phone.length;
+          }
           if (
             !Array.isArray(offers) ||
             offers.length > 4098 ||
@@ -289,7 +297,8 @@ async function restore() {
           if (bytes + chars > head.bytes) throw damaged();
         }
         if ((bytes += batchBytes(batch)) > head.bytes) throw damaged();
-        for (const { offers: saved, hash: expected } of batch.steps) {
+        for (const { offers: saved, hash: expected, phone } of batch.steps) {
+          if (phone !== undefined && (drains || !ingest.restorePhone(phone))) throw damaged();
           if (!saved.length && !ingest.hasPending()) throw damaged();
           for (const offer of saved) {
             if (typeof offer === 'string') {
@@ -346,6 +355,10 @@ globalThis.onmessage = ({ data }) => {
       if (!ingest) {
         const mode = data?.mode === 'gps' ? 'gps' : 'local';
         ingest = mode === 'gps' ? new LiveIngest() : LiveIngest.local();
+        if (data?.phone) {
+          initialPhone = JSON.stringify(data.phone);
+          if (!ingest.restorePhone(initialPhone)) throw Error('Invalid phone timing state');
+        }
         tracing = data?.trace === true;
         const save = data?.save;
         if (save?.state === 'save' || save?.state === 'hold') {

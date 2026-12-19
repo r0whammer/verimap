@@ -77,10 +77,13 @@ bypass motion and orientation throttling. A failed transition send ends
 the session. Hiding during local recording still stops recording, and
 leaving the page still ends the call.
 
-The viewer shows **Phone paused** only on an explicit message. On resume
-it reports the gap between the two phone timestamps in milliseconds,
-separately from lost sequences, stalled video and connection loss. This
-measures elapsed phone performance time, which may exclude device sleep.
+The viewer shows **Phone paused** when the map worker reports an accepted
+pause in `status.phone.visibility`. It displays Rust's `gap_us` in whole
+milliseconds after an accepted resume. A refused resume leaves the banner
+paused. If the worker inbox refuses a visibility message, the viewer shows
+**Map stopped** even if video is playing. The sensor panel counts wire
+traffic separately from these map decisions. The gap measures elapsed
+phone performance time, which may exclude device sleep.
 Some browsers can suspend the page before it sends anything or terminate
 the connection while locked. Pair again if the call ends.
 
@@ -89,10 +92,11 @@ sequence numbers and nondecreasing transition times. Samples while paused,
 or stamped at or before resume, are refused (`visibility_conflict`). A GPS fix whose
 `fix_unix_ms` is at or before the newest fix accepted before the pause is
 also refused, so a cached position delivered after resume with a fresh
-`t_us` cannot move the pose. Both values come from the phone wall clock;
-a wall-clock step backwards during the pause would refuse fresh fixes
-until the clock passes the old fix time. The phone also discards callbacks
-from stopped GPS watches and fixes dated before restart.
+`t_us` cannot move the pose. The sender applies the same comparison to
+the greatest fix timestamp it successfully sent before the pause and
+ignores callbacks from stopped watches. The location provider's clock can
+differ from `Date.now()`. Only fix timestamps are compared, so a provider
+clock that steps backwards must pass the old fix time before GPS resumes.
 The scene, anchor and trail survive. Motion timing, orientation and screen
 history restart. Depth needs fresh orientation and, outdoors, a fresh GPS
 pose. Both waiting and delayed depth frames are refused while paused or
@@ -125,7 +129,7 @@ statistics.
   behind (an old epoch-based implementation), the sender uses
   `performance.now()` at handling instead.
 - GPS `t_us` is `performance.now()` when the callback ran. `fix_unix_ms` is the
-  position's own `timestamp` (Unix ms, phone wall clock), rounded.
+  position's own `timestamp` (Unix ms from the geolocation provider), rounded.
 - A GPS fix that arrives before the channel opens is held (latest only) and
   sent right after `hello` with its original `t_us`. `t_us` is therefore not
   guaranteed to increase in `seq` order across kinds.
