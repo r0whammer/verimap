@@ -86,16 +86,24 @@ export function validateSensorMessage(data) {
   return { ok: true, message };
 }
 
-// A mode switch or recording can start mid-stream. Replay the last complete
-// visibility boundary before any new screen angle so the same clock fence applies.
+// Recordings prepend the raw visibility messages. A mode switch instead
+// transfers Rust's accepted timing state separately from hello and screen.
 export function createSensorSetup() {
   let hello, pause, resume, screen;
   return {
     messages: () => [hello, pause, resume, screen].filter(Boolean),
+    mapMessages: () => [hello, screen].filter(Boolean),
     receive(text) {
       if (typeof text !== 'string' || text.length > MAX_MESSAGE_BYTES) return;
-      if (!text.includes('"hello"') && !text.includes('"screen"') && !text.includes('"visibility"'))
+      // Classify the decoded kind: `"visib\u0069lity"` is a visibility
+      // message even though the literal substring is absent.
+      let kind;
+      try {
+        kind = JSON.parse(text)?.kind;
+      } catch {
         return;
+      }
+      if (kind !== 'hello' && kind !== 'screen' && kind !== 'visibility') return;
       const message = validateSensorMessage(text).message;
       if (message?.kind === 'hello') hello ??= text;
       if (message?.kind === 'screen') screen = text;
@@ -114,8 +122,7 @@ export function createSensorSetup() {
 const KINDS = ['gps', 'orientation', 'motion', 'screen'];
 
 /** Per-stream sequencing and per-kind statistics. `now` is desktop ms. */
-export function createSensorTracker(onVisibility) {
-  let visibility;
+export function createSensorTracker() {
   let source = null;
   let hello = null;
   let expected = 0n;
@@ -140,7 +147,6 @@ export function createSensorTracker(onVisibility) {
       if (message.source === source) return reject('duplicate hello');
       source = message.source;
       hello = message;
-      visibility = undefined;
       expected = 0n;
       resetKinds();
       counts.accepted++;
@@ -149,25 +155,13 @@ export function createSensorTracker(onVisibility) {
     if (!source) return reject('before hello');
     const seq = BigInt(message.seq);
     if (seq < expected) return reject('stale or duplicate seq');
-    const transition = message.kind === 'visibility';
-    const paused = visibility?.state === 'paused';
-    if (
-      transition &&
-      ((message.state === 'paused') === paused ||
-        BigInt(message.t_us) < BigInt(visibility?.t_us ?? hello.t_us))
-    )
-      return reject('invalid visibility change');
-    if (!transition && visibility && (paused || BigInt(message.t_us) <= BigInt(visibility.t_us)))
-      return reject('outside visible interval');
     if (seq > expected)
       counts.gaps += Number(seq - expected > 1000000n ? 1000000n : seq - expected);
     expected = seq + 1n;
-    if (transition) {
-      const gapUs = paused ? BigInt(message.t_us) - BigInt(visibility.t_us) : undefined;
-      visibility = message;
-      counts.accepted++;
+    counts.accepted++;
+    // This panel counts wire traffic. Only the map core accepts boundaries.
+    if (message.kind === 'visibility') {
       resetKinds();
-      onVisibility?.(message, gapUs);
       return true;
     }
     const kind = kinds[message.kind];
@@ -176,7 +170,6 @@ export function createSensorTracker(onVisibility) {
     kind.at = now;
     kind.times.push(now);
     if (kind.times.length > MAX_RATE_SAMPLES) kind.times.shift();
-    counts.accepted++;
     return true;
   }
   function snapshot(now) {
@@ -336,10 +329,10 @@ export function createSensorView(container, { now = () => performance.now() } = 
     channel = undefined;
     container.hidden = true;
   }
-  function attach(next, onVisibility) {
+  function attach(next) {
     detach();
     channel = next;
-    tracker = createSensorTracker(onVisibility);
+    tracker = createSensorTracker();
     state = next.readyState === 'open' ? 'open' : 'connecting';
     next.addEventListener('message', onMessage);
     next.addEventListener('open', onOpen);

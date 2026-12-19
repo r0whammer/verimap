@@ -248,23 +248,57 @@ for (const [data, reason] of [
   sender.submit('visibility', { state: 'paused' }, 2);
   sender.submit('visibility', { state: 'resumed' }, 12);
   sender.submit('screen', { angle_deg: 0 }, 13);
-  const changes = [];
-  const tracker = createSensorTracker((m, gap) => changes.push([m.state, gap]));
+  const tracker = createSensorTracker();
   const setup = createSensorSetup();
   for (const text of channel.sent) {
     assert.ok(tracker.receive(text, 0));
     setup.receive(text);
   }
   assert.deepEqual(setup.messages(), [channel.sent[0], ...channel.sent.slice(2)]);
+  assert.deepEqual(setup.mapMessages(), [channel.sent[0], channel.sent.at(-1)]);
   const transition = (state, t_us) =>
     JSON.stringify({ v: 1, kind: 'visibility', seq: '4', t_us, state });
-  assert.ok(!tracker.receive(transition('resumed', '15000'), 1));
-  assert.ok(!tracker.receive(transition('paused', '10000'), 1));
   assert.ok(!tracker.receive(transition('hidden', '15000'), 1));
-  assert.deepEqual(changes, [
-    ['paused', undefined],
-    ['resumed', 10000n],
-  ]);
+  // The wire panel counts a structurally valid repeated resume. Only
+  // Rust decides whether it is a valid boundary.
+  assert.ok(tracker.receive(transition('resumed', '10000'), 1));
+  assert.equal(tracker.snapshot(1).screen.count, 0);
+  const escaped = '{"v":1,"kind":"visib\\u0069lity","seq":"5","t_us":"16000","state":"paused"}';
+  assert.equal(setup.receive(escaped), 'paused');
+}
+// Geolocation timestamps can lag Date.now(). Use only successful sends,
+// including the newest fix if callbacks arrive out of order.
+{
+  const channel = fakeChannel();
+  const sender = createSensorSender(channel, { originMs: 0 });
+  const fix = (ms) => sender.submit('gps', { fix_unix_ms: String(ms) }, 10);
+  const pause = () => sender.submit('visibility', { state: 'paused' }, 10);
+  const resume = () => sender.submit('visibility', { state: 'resumed' }, 10);
+  pause();
+  resume();
+  assert.ok(fix(0));
+  assert.ok(fix(100));
+  assert.ok(fix(98));
+  const send = channel.send;
+  channel.send = () => {
+    throw Error('send failed');
+  };
+  assert.ok(!fix(200));
+  channel.send = send;
+  pause();
+  resume();
+  assert.ok(!fix(99));
+  assert.ok(!fix(100));
+  assert.ok(fix(101));
+  assert.ok(fix(101)); // The fence stays fixed until the next pause.
+  pause();
+  resume();
+  assert.ok(!fix(101));
+  assert.ok(fix(102));
+  assert.deepEqual(
+    channel.sent.slice(1).map((m) => JSON.parse(m).seq),
+    Array.from({ length: 12 }, (_, i) => String(i)),
+  );
 }
 console.log('Live sensor contract checks passed');
 

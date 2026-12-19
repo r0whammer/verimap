@@ -40,7 +40,8 @@ if (depthButton && frames) {
 const status = get('#status');
 const gap = get('#phone-gap');
 function showStatus(message) {
-  if (message === 'Live' && current?.paused) message = 'Phone paused';
+  if (message === 'Live' && current?.mapStopped) message = 'Map stopped';
+  else if (message === 'Live' && current?.visibility?.state === 'paused') message = 'Phone paused';
   else if (message === 'Live' && current?.waiting) message = 'Video stalled';
   status.classList.toggle('live', message === 'Live');
   status.textContent = message;
@@ -183,15 +184,28 @@ async function pair() {
         if (current === session) {
           depthButton.hidden = false;
           recording.attach(channel);
-          sensors.attach(channel, (message, gapUs) => {
-            if (current !== session) return;
-            session.paused = message.state === 'paused';
-            gap.hidden = session.paused;
-            if (!session.paused) gap.textContent = 'Phone gap: ' + gapUs / 1000n + ' ms';
-            showStatus(session.connection ?? 'Live');
-          });
+          sensors.attach(channel);
           session.detachMap?.();
-          session.detachMap = attachLiveMap(channel, saving);
+          session.visibility = undefined;
+          session.mapStopped = false;
+          gap.hidden = true;
+          session.detachMap = attachLiveMap(channel, {
+            ...saving,
+            onVisibility(boundary) {
+              if (current !== session) return;
+              session.visibility = boundary;
+              gap.hidden = boundary.gap_us === null;
+              if (!gap.hidden)
+                gap.textContent = 'Phone gap: ' + BigInt(boundary.gap_us) / 1000n + ' ms';
+              showStatus(session.connection ?? 'Live');
+            },
+            onError() {
+              if (current !== session) return;
+              session.mapStopped = true;
+              gap.hidden = true;
+              showStatus(session.connection ?? 'Live');
+            },
+          });
         } else channel.close();
       },
     });

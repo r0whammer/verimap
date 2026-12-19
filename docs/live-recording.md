@@ -22,10 +22,10 @@ recorded.
 
 For a complete walk, press **Record sensors** before pairing. For a
 mid-session start, the viewer prepends the channel's original `hello` and
-latest `screen` message if available, verbatim at `rx_ms: 0`. These two
-setup messages are held in memory until disconnect even while recording
-is off. Earlier GPS and motion samples are never backfilled. The map
-chooses its anchor from the recorded samples.
+latest pause, resume and current `screen` messages if available, verbatim
+at `rx_ms: 0`. The viewer keeps these setup messages in memory until
+disconnect even while recording is off. Earlier GPS and motion samples
+are never backfilled. The map chooses its anchor from the recorded samples.
 
 Limits (`web/public/live-record.mjs`):
 
@@ -81,7 +81,11 @@ accuracy or file authenticity.
 The separate `verimap-map-inputs` version 1 JSONL format begins with the
 mode and drain count. Each row contains ordered offers (arrays of sensor
 strings or a depth-frame string) and the resulting scene hash, which can
-be null before anchoring. Recording stops at 32 MiB or 100,000 drains.
+be null before anchoring. After a map frame change the first drain also
+includes `phone`, a JSON string of at most 512 bytes containing Rust's
+initial phone timing state. Replay restores it before offering the hello
+so cached fixes get the same decision. Recording stops at 32 MiB or
+100,000 drains.
 The browser's **Replay recording** picker accepts the sensor format only.
 
 ## Sensor file format, version 1

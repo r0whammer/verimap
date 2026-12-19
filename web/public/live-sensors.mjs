@@ -97,6 +97,10 @@ export function createSensorSender(channel, options = {}) {
   // channel opens.
   const originMs = options.originMs ?? performance.now(); // option for tests
   const originWallMs = Date.now();
+  // A sender outlives individual geolocation watches. Only a successful
+  // send advances the high-water mark, including a buffered fix sent on open.
+  let newestFix = -1n;
+  let fixFence = -1n;
   let seq = 0n;
   let helloSent = false;
   // GPS and screen messages are never dropped: the newest of each is held
@@ -132,6 +136,8 @@ export function createSensorSender(channel, options = {}) {
     return helloSent;
   }
   function submit(kind, fields, tMs) {
+    const fix = kind === 'gps' ? BigInt(fields.fix_unix_ms) : undefined;
+    if (fix !== undefined && fix <= fixFence) return false;
     if (tMs < originMs) {
       stats.early++;
       return false;
@@ -161,7 +167,9 @@ export function createSensorSender(channel, options = {}) {
     };
     if (!write(message)) return false;
     seq++;
+    if (fix !== undefined && fix > newestFix) newestFix = fix;
     if (kind === 'visibility') {
+      if (fields.state === 'paused') fixFence = newestFix;
       delete last.motion;
       delete last.orientation;
     }
@@ -299,9 +307,8 @@ export function startPhoneSensors({
   const onRelative = (event) => orientation(event, false);
 
   // A callback from an old watch may already be queued when clearWatch runs.
-  const earliestFix = resumedAt === undefined ? undefined : Date.now();
   function onPosition(position) {
-    if (stopped || (earliestFix !== undefined && position.timestamp < earliestFix)) return;
+    if (stopped) return;
     const t = performance.now();
     const c = position.coords;
     if (

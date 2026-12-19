@@ -40,6 +40,8 @@ let queue = Promise.resolve();
 // Offers since the last drain, kept while recording map inputs or saving:
 // one drain step is these offers and the scene hash after the drain.
 let offers;
+// A mode switch carries phone clocks without replaying any old position.
+let initialPhone;
 // The viewer only retains complete drains from an explicitly armed session.
 let tracing = false;
 let saver;
@@ -146,7 +148,12 @@ function createSaver(mode, { state, before }) {
     } finally {
       writing = false;
     }
-    void flush();
+    void queueFlush();
+  }
+  let flushing = Promise.resolve();
+  function queueFlush() {
+    flushing = flushing.then(flush, flush);
+    return flushing;
   }
   return {
     add(step) {
@@ -160,7 +167,7 @@ function createSaver(mode, { state, before }) {
         // This step is not durable until a later write completes, even if
         // an earlier one did, so the line stops saying "up to date" now.
         report({ state: 'saving' });
-        void flush();
+        void queueFlush();
       } else report();
     },
     // From hold: save (replacing `before`). From hold or save: stop saving;
@@ -178,10 +185,17 @@ function createSaver(mode, { state, before }) {
         expected = before ?? null;
         state = 'save';
         report({ state: 'saving' });
-        void flush();
+        void queueFlush();
       } else if (next === 'off' && (state === 'hold' || state === 'save')) {
         stop('off', String(why ?? 'Saving stopped.').slice(0, 200));
       }
+    },
+    // Finish the in-flight IndexedDB write and any queued steps so a
+    // replacement worker starts from the durable head.
+    async settle() {
+      await flushing;
+      if (state === 'save' && steps.length) await queueFlush();
+      await flushing;
     },
     stop,
     report: () => report(),
@@ -192,7 +206,9 @@ function createSaver(mode, { state, before }) {
 function step() {
   const current = offers;
   offers = tracing || saver?.active() ? [] : undefined;
-  return current && { offers: current, hash: JSON.parse(ingest.status()).state_hash };
+  const phone = initialPhone;
+  initialPhone = undefined;
+  return current && { offers: current, hash: JSON.parse(ingest.status()).state_hash, phone };
 }
 
 function drain() {
@@ -208,8 +224,10 @@ function drain() {
     if (done) saver?.add(done);
     globalThis.postMessage(answer);
     if (ingest.hasPending()) schedule();
+    return true;
   } catch {
     fail();
+    return false;
   }
 }
 
@@ -288,6 +306,10 @@ async function restore() {
         let chars = batch.events.length;
         for (const saved of batch.steps) {
           const offers = saved?.offers;
+          if (saved?.phone !== undefined) {
+            if (typeof saved.phone !== 'string' || saved.phone.length > 512) throw damaged();
+            chars += saved.phone.length;
+          }
           if (
             !Array.isArray(offers) ||
             offers.length > 4098 ||
@@ -300,7 +322,8 @@ async function restore() {
           if (bytes + chars > head.bytes) throw damaged();
         }
         if ((bytes += batchBytes(batch)) > head.bytes) throw damaged();
-        for (const { offers: saved, hash: expected } of batch.steps) {
+        for (const { offers: saved, hash: expected, phone } of batch.steps) {
+          if (phone !== undefined && (drains || !ingest.restorePhone(phone))) throw damaged();
           if (!saved.length && !ingest.hasPending()) throw damaged();
           for (const offer of saved) {
             if (typeof offer === 'string') {
@@ -357,6 +380,10 @@ globalThis.onmessage = ({ data }) => {
       if (!ingest) {
         const mode = data?.mode === 'gps' ? 'gps' : 'local';
         ingest = mode === 'gps' ? new LiveIngest() : LiveIngest.local();
+        if (data?.phone) {
+          initialPhone = JSON.stringify(data.phone);
+          if (!ingest.restorePhone(initialPhone)) throw Error('Invalid phone timing state');
+        }
         tracing = data?.trace === true;
         const save = data?.save;
         if (save?.state === 'save' || save?.state === 'hold') {
@@ -373,6 +400,17 @@ globalThis.onmessage = ({ data }) => {
       }
       if (data?.type === 'save') {
         saver?.set(data.state, data.before, data.reason);
+        return;
+      }
+      if (data?.type === 'save-settle') {
+        // Drain first: saver.add() runs only after a drain, so settle would
+        // otherwise return before the latest step was queued for IndexedDB.
+        while (ingest.hasPending() && drain()) {
+          // Keep draining until the inbox is empty or the core failed.
+        }
+        await saver?.settle();
+        saver?.report();
+        globalThis.postMessage({ type: 'save-settled' });
         return;
       }
       if (data?.type === 'export-walk') {
@@ -393,7 +431,16 @@ globalThis.onmessage = ({ data }) => {
         const messages = Array.isArray(data?.messages) ? data.messages : [];
         offers?.push(messages);
         const queued = ingest.offer(messages);
-        if (data.type === 'visibility' && !queued) {
+        const visibility =
+          data.type === 'visibility' ||
+          messages.some((text) => {
+            try {
+              return JSON.parse(text)?.kind === 'visibility';
+            } catch {
+              return false;
+            }
+          });
+        if (visibility && queued !== messages.length) {
           globalThis.postMessage({
             type: 'error',
             code: 'visibility change refused by full inbox',

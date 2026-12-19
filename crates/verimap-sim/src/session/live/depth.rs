@@ -533,9 +533,9 @@ impl LiveSession {
         };
         // This covers both the queued slot and inference that only finishes
         // after resume. Reject even an uncertainty interval touching the gap.
-        if let Some((_, boundary, state)) = self.visibility
-            && (state == PhoneState::Paused
-                || frame.t_us.saturating_sub(frame.t_uncertainty_us) <= boundary)
+        if let Some(boundary) = self.phone.visibility
+            && (boundary.state == PhoneState::Paused
+                || frame.t_us.saturating_sub(frame.t_uncertainty_us) <= boundary.t_us.0)
         {
             return reject(C::VisibilityConflict, Some("t_us"));
         }
@@ -560,7 +560,7 @@ impl LiveSession {
             LiveSample::Screen(s) if !r.late && r.t_us <= frame.t_us => Some((r.t_us, s.angle_deg)),
             _ => None,
         });
-        let visibility = self.visibility;
+        let visibility = self.phone.visibility;
         // The assumed origin stands for every capture time only until a
         // relative pose has moved the trail.
         let moved = self.relative.as_ref().is_some_and(|r| r.poses > 0);
@@ -585,10 +585,10 @@ impl LiveSession {
                 // its producer's own sequence, so it compares capture times
                 // on the same `phone-perf` clock.
                 .filter(|p| {
-                    visibility.is_none_or(|(seq, t_us, _)| match p.source {
+                    visibility.is_none_or(|v| match p.source {
                         LivePoseSourceDto::AssumedOrigin => !moved,
-                        LivePoseSourceDto::RelativePose => p.t_us.0 > t_us,
-                        LivePoseSourceDto::Gps => p.seq.0 > seq,
+                        LivePoseSourceDto::RelativePose => p.t_us > v.t_us,
+                        LivePoseSourceDto::Gps => p.seq > v.seq,
                     })
                 })
                 .min_by_key(|p| p.t_us.0.abs_diff(frame.t_us))
