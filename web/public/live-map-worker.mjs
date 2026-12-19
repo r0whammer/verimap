@@ -145,7 +145,12 @@ function createSaver(mode, { state, before }) {
     } finally {
       writing = false;
     }
-    void flush();
+    void queueFlush();
+  }
+  let flushing = Promise.resolve();
+  function queueFlush() {
+    flushing = flushing.then(flush, flush);
+    return flushing;
   }
   return {
     add(step) {
@@ -159,7 +164,7 @@ function createSaver(mode, { state, before }) {
         // This step is not durable until a later write completes, even if
         // an earlier one did, so the line stops saying "up to date" now.
         report({ state: 'saving' });
-        void flush();
+        void queueFlush();
       } else report();
     },
     // From hold: save (replacing `before`). From hold or save: stop saving;
@@ -169,10 +174,17 @@ function createSaver(mode, { state, before }) {
         expected = before ?? null;
         state = 'save';
         report({ state: 'saving' });
-        void flush();
+        void queueFlush();
       } else if (next === 'off' && (state === 'hold' || state === 'save')) {
         stop('off', String(why ?? 'Saving stopped.').slice(0, 200));
       }
+    },
+    // Finish the in-flight IndexedDB write and any queued steps so a
+    // replacement worker starts from the durable head.
+    async settle() {
+      await flushing;
+      if (state === 'save' && steps.length) await queueFlush();
+      await flushing;
     },
     stop,
     report: () => report(),
@@ -377,6 +389,12 @@ globalThis.onmessage = ({ data }) => {
         saver?.set(data.state, data.before, data.reason);
         return;
       }
+      if (data?.type === 'save-settle') {
+        await saver?.settle();
+        saver?.report();
+        globalThis.postMessage({ type: 'save-settled' });
+        return;
+      }
       if (data?.type === 'export-walk') {
         try {
           const archive = ingest.exportWalk();
@@ -395,7 +413,16 @@ globalThis.onmessage = ({ data }) => {
         const messages = Array.isArray(data?.messages) ? data.messages : [];
         offers?.push(messages);
         const queued = ingest.offer(messages);
-        if (data.type === 'visibility' && !queued) {
+        const visibility =
+          data.type === 'visibility' ||
+          messages.some((text) => {
+            try {
+              return JSON.parse(text)?.kind === 'visibility';
+            } catch {
+              return false;
+            }
+          });
+        if (visibility && queued !== messages.length) {
           globalThis.postMessage({
             type: 'error',
             code: 'visibility change refused by full inbox',

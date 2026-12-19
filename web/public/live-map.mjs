@@ -506,6 +506,7 @@ export function attachLiveMap(
     timer,
     phone,
     pendingMode,
+    saveSettled = true,
     boundaryPosted = 0,
     boundaryAt = -Infinity,
     lastFix,
@@ -618,10 +619,12 @@ export function attachLiveMap(
     flush();
     select.disabled = true;
     pendingMode = [];
+    saveSettled = false;
+    worker?.postMessage({ type: 'save-settle' });
     switchWhenDrained();
   }
   function switchWhenDrained() {
-    if (!pendingMode || posted !== acked || inbox?.queued) return;
+    if (!pendingMode || posted !== acked || inbox?.queued || !saveSettled) return;
     const held = pendingMode;
     pendingMode = undefined;
     select.disabled = false;
@@ -805,6 +808,11 @@ export function attachLiveMap(
         else delete saveLine.dataset.hash;
       }
       onSave?.(data, disconnect);
+      return;
+    }
+    if (data.type === 'save-settled') {
+      saveSettled = true;
+      if (pendingMode) switchWhenDrained();
       return;
     }
     if (data.type === 'restoring') {

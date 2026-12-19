@@ -95,8 +95,15 @@ export function createSensorSetup() {
     mapMessages: () => [hello, screen].filter(Boolean),
     receive(text) {
       if (typeof text !== 'string' || text.length > MAX_MESSAGE_BYTES) return;
-      if (!text.includes('"hello"') && !text.includes('"screen"') && !text.includes('"visibility"'))
+      // Classify the decoded kind: `"visib\u0069lity"` is a visibility
+      // message even though the literal substring is absent.
+      let kind;
+      try {
+        kind = JSON.parse(text)?.kind;
+      } catch {
         return;
+      }
+      if (kind !== 'hello' && kind !== 'screen' && kind !== 'visibility') return;
       const message = validateSensorMessage(text).message;
       if (message?.kind === 'hello') hello ??= text;
       if (message?.kind === 'screen') screen = text;

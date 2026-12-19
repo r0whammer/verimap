@@ -263,6 +263,8 @@ for (const [data, reason] of [
   // Rust decides whether it is a valid boundary.
   assert.ok(tracker.receive(transition('resumed', '10000'), 1));
   assert.equal(tracker.snapshot(1).screen.count, 0);
+  const escaped = '{"v":1,"kind":"visib\\u0069lity","seq":"5","t_us":"16000","state":"paused"}';
+  assert.equal(setup.receive(escaped), 'paused');
 }
 // Geolocation timestamps can lag Date.now(). Use only successful sends,
 // including the newest fix if callbacks arrive out of order.
