@@ -22,54 +22,54 @@ set_option maxRecDepth 2048
 namespace VeriMap
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::KernelError}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 30:9-30:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 32:9-32:14
     Visibility: public -/
 def KernelError.Insts.CoreCloneClone.clone
   (self : KernelError) : Result KernelError := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::KernelError}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 30:9-30:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 32:9-32:14 -/
 @[reducible]
 def KernelError.Insts.CoreCloneClone : core.clone.Clone KernelError := {
   clone := KernelError.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::KernelError}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 30:16-30:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 32:16-32:20 -/
 @[reducible]
 def KernelError.Insts.CoreMarkerCopy : core.marker.Copy KernelError := {
   cloneInst := KernelError.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::CONFIDENCE_MAX]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 44:0-44:39
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 46:0-46:39
     Visibility: public -/
 @[global_simps, irreducible] def CONFIDENCE_MAX : Std.U16 := 10000#u16
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Confidence}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 50:9-50:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 52:9-52:14
     Visibility: public -/
 def Confidence.Insts.CoreCloneClone.clone
   (self : Confidence) : Result Confidence := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Confidence}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 50:9-50:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 52:9-52:14 -/
 @[reducible]
 def Confidence.Insts.CoreCloneClone : core.clone.Clone Confidence := {
   clone := Confidence.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Confidence}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 50:16-50:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 52:16-52:20 -/
 @[reducible]
 def Confidence.Insts.CoreMarkerCopy : core.marker.Copy Confidence := {
   cloneInst := Confidence.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{verimap_kernel::Confidence}::new]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 57:4-63:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 59:4-65:5
     Visibility: public -/
 def Confidence.new
   (basis_points : Std.U16) :
@@ -80,23 +80,23 @@ def Confidence.new
   else ok (core.result.Result.Err KernelError.ConfidenceOutOfRange)
 
 /-- [verimap_kernel::{verimap_kernel::Confidence}::basis_points]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 66:4-68:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 68:4-70:5
     Visibility: public -/
 def Confidence.impl.basis_points (self : Confidence) : Result Std.U16 := do
   ok self.basis_points
 
 /-- [verimap_kernel::COORD_MIN_MM]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 78:0-78:43
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 80:0-80:43
     Visibility: public -/
 @[global_simps, irreducible] def COORD_MIN_MM : Std.I64 := (-100000000)#i64
 
 /-- [verimap_kernel::COORD_MAX_MM]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 81:0-81:42
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 83:0-83:42
     Visibility: public -/
 @[global_simps, irreducible] def COORD_MAX_MM : Std.I64 := 100000000#i64
 
 /-- [verimap_kernel::coord_in_range]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 84:0-86:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 86:0-88:1
     Visibility: public -/
 def coord_in_range (v : Std.I64) : Result Bool := do
   if COORD_MIN_MM <= v
@@ -104,28 +104,28 @@ def coord_in_range (v : Std.I64) : Result Bool := do
   else ok false
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::AxisBoundsMm}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 91:9-91:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 93:9-93:14
     Visibility: public -/
 def AxisBoundsMm.Insts.CoreCloneClone.clone
   (self : AxisBoundsMm) : Result AxisBoundsMm := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::AxisBoundsMm}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 91:9-91:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 93:9-93:14 -/
 @[reducible]
 def AxisBoundsMm.Insts.CoreCloneClone : core.clone.Clone AxisBoundsMm := {
   clone := AxisBoundsMm.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::AxisBoundsMm}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 91:16-91:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 93:16-93:20 -/
 @[reducible]
 def AxisBoundsMm.Insts.CoreMarkerCopy : core.marker.Copy AxisBoundsMm := {
   cloneInst := AxisBoundsMm.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{verimap_kernel::AxisBoundsMm}::new]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 101:4-109:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 103:4-111:5
     Visibility: public -/
 def AxisBoundsMm.new
   (min : Std.I64) (max : Std.I64) :
@@ -144,19 +144,19 @@ def AxisBoundsMm.new
   else ok (core.result.Result.Err KernelError.CoordinateOutOfRange)
 
 /-- [verimap_kernel::{verimap_kernel::AxisBoundsMm}::min]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 112:4-114:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 114:4-116:5
     Visibility: public -/
 def AxisBoundsMm.impl.min (self : AxisBoundsMm) : Result Std.I64 := do
   ok self.min
 
 /-- [verimap_kernel::{verimap_kernel::AxisBoundsMm}::max]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 117:4-119:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 119:4-121:5
     Visibility: public -/
 def AxisBoundsMm.impl.max (self : AxisBoundsMm) : Result Std.I64 := do
   ok self.max
 
 /-- [verimap_kernel::{verimap_kernel::AxisBoundsMm}::contains]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 122:4-124:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 124:4-126:5
     Visibility: public -/
 def AxisBoundsMm.contains
   (self : AxisBoundsMm) (v : Std.I64) : Result Bool := do
@@ -165,12 +165,12 @@ def AxisBoundsMm.contains
   else ok false
 
 /-- [verimap_kernel::SEQUENCE_MAX]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 129:0-129:39
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 131:0-131:39
     Visibility: public -/
 @[global_simps, irreducible] def SEQUENCE_MAX : Std.U64 := core.num.U64.MAX
 
 /-- [verimap_kernel::next_sequence]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 133:0-139:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 135:0-141:1
     Visibility: public -/
 def next_sequence
   (last : Std.U64) : Result (core.result.Result Std.U64 KernelError) := do
@@ -180,28 +180,28 @@ def next_sequence
   else ok (core.result.Result.Err KernelError.SequenceExhausted)
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ClockUpdate}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:9-142:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 144:9-144:14
     Visibility: public -/
 def ClockUpdate.Insts.CoreCloneClone.clone
   (self : ClockUpdate) : Result ClockUpdate := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ClockUpdate}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:9-142:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 144:9-144:14 -/
 @[reducible]
 def ClockUpdate.Insts.CoreCloneClone : core.clone.Clone ClockUpdate := {
   clone := ClockUpdate.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::ClockUpdate}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 142:16-142:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 144:16-144:20 -/
 @[reducible]
 def ClockUpdate.Insts.CoreMarkerCopy : core.marker.Copy ClockUpdate := {
   cloneInst := ClockUpdate.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::advance_clock]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 153:0-161:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 155:0-163:1
     Visibility: public -/
 def advance_clock
   (current : Std.U64) (requested : Std.U64) (timestamp : Std.U64) :
@@ -215,69 +215,69 @@ def advance_clock
     else ok (ClockUpdate.Advanced requested)
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Slot}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:9-168:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 170:9-170:14
     Visibility: public -/
 def Slot.Insts.CoreCloneClone.clone (self : Slot) : Result Slot := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Slot}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:9-168:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 170:9-170:14 -/
 @[reducible]
 def Slot.Insts.CoreCloneClone : core.clone.Clone Slot := {
   clone := Slot.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Slot}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 168:16-168:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 170:16-170:20 -/
 @[reducible]
 def Slot.Insts.CoreMarkerCopy : core.marker.Copy Slot := {
   cloneInst := Slot.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Decision}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:9-186:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 188:9-188:14
     Visibility: public -/
 def Decision.Insts.CoreCloneClone.clone
   (self : Decision) : Result Decision := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Decision}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:9-186:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 188:9-188:14 -/
 @[reducible]
 def Decision.Insts.CoreCloneClone : core.clone.Clone Decision := {
   clone := Decision.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Decision}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 186:16-186:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 188:16-188:20 -/
 @[reducible]
 def Decision.Insts.CoreMarkerCopy : core.marker.Copy Decision := {
   cloneInst := Decision.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Transition}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:9-203:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 205:9-205:14
     Visibility: public -/
 def Transition.Insts.CoreCloneClone.clone
   (self : Transition) : Result Transition := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::Transition}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:9-203:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 205:9-205:14 -/
 @[reducible]
 def Transition.Insts.CoreCloneClone : core.clone.Clone Transition := {
   clone := Transition.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::Transition}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 203:16-203:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 205:16-205:20 -/
 @[reducible]
 def Transition.Insts.CoreMarkerCopy : core.marker.Copy Transition := {
   cloneInst := Transition.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::slot_upsert]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 215:0-263:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 217:0-265:1
     Visibility: public -/
 def slot_upsert
   (slot : Slot) (revision : Std.U64) (same_content : Bool) :
@@ -305,7 +305,7 @@ def slot_upsert
       else ok { decision := Decision.Tombstoned, slot }
 
 /-- [verimap_kernel::slot_delete]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 266:0-309:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 268:0-311:1
     Visibility: public -/
 def slot_delete (slot : Slot) (revision : Std.U64) : Result Transition := do
   match slot with
@@ -326,17 +326,17 @@ def slot_delete (slot : Slot) (revision : Std.U64) : Result Transition := do
       else ok { decision := Decision.Tombstoned, slot }
 
 /-- [verimap_kernel::CELL_SIZE_MM]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 312:0-312:36
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 314:0-314:36
     Visibility: public -/
 @[global_simps, irreducible] def CELL_SIZE_MM : Std.I64 := 1000#i64
 
 /-- [verimap_kernel::CELLS_PER_CHUNK]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 315:0-315:36
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 317:0-317:36
     Visibility: public -/
 @[global_simps, irreducible] def CELLS_PER_CHUNK : Std.I64 := 32#i64
 
 /-- [verimap_kernel::floor_div_const]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 376:0-380:1 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 378:0-382:1 -/
 def floor_div_const (n : Std.I64) (d : Std.I64) : Result Std.I64 := do
   let q ← n / d
   let r ← n % d
@@ -345,7 +345,7 @@ def floor_div_const (n : Std.I64) (d : Std.I64) : Result Std.I64 := do
   else ok q
 
 /-- [verimap_kernel::cell_index]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 322:0-327:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 324:0-329:1
     Visibility: public -/
 def cell_index
   (coord_mm : Std.I64) : Result (core.result.Result Std.I64 KernelError) := do
@@ -357,52 +357,52 @@ def cell_index
   else ok (core.result.Result.Err KernelError.CoordinateOutOfRange)
 
 /-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkCell}::clone]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 331:9-331:14
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 333:9-333:14
     Visibility: public -/
 def ChunkCell.Insts.CoreCloneClone.clone
   (self : ChunkCell) : Result ChunkCell := do
   ok self
 
 /-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkCell}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 331:9-331:14 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 333:9-333:14 -/
 @[reducible]
 def ChunkCell.Insts.CoreCloneClone : core.clone.Clone ChunkCell := {
   clone := ChunkCell.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::ChunkCell}]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 331:16-331:20 -/
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 333:16-333:20 -/
 @[reducible]
 def ChunkCell.Insts.CoreMarkerCopy : core.marker.Copy ChunkCell := {
   cloneInst := ChunkCell.Insts.CoreCloneClone
 }
 
 /-- [verimap_kernel::{verimap_kernel::ChunkCell}::chunk]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 339:4-341:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 341:4-343:5
     Visibility: public -/
 def ChunkCell.impl.chunk (self : ChunkCell) : Result Std.I64 := do
   ok self.chunk
 
 /-- [verimap_kernel::{verimap_kernel::ChunkCell}::local]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 344:4-346:5
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 346:4-348:5
     Visibility: public -/
 def ChunkCell.impl.local (self : ChunkCell) : Result Std.I64 := do
   ok self.local
 
 /-- [verimap_kernel::CELL_INDEX_MIN]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 351:0-351:60
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 353:0-353:60
     Visibility: public -/
 @[global_simps, irreducible]
 def CELL_INDEX_MIN : Result Std.I64 := COORD_MIN_MM / CELL_SIZE_MM
 
 /-- [verimap_kernel::CELL_INDEX_MAX]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 354:0-354:60
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 356:0-356:60
     Visibility: public -/
 @[global_simps, irreducible]
 def CELL_INDEX_MAX : Result Std.I64 := COORD_MAX_MM / CELL_SIZE_MM
 
 /-- [verimap_kernel::chunk_cell]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 359:0-373:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 361:0-375:1
     Visibility: public -/
 def chunk_cell
   (cell : Std.I64) : Result (core.result.Result ChunkCell KernelError) := do
@@ -424,7 +424,7 @@ def chunk_cell
       else ok (core.result.Result.Ok { chunk := q, «local» := r })
 
 /-- [verimap_kernel::base_revision_matches]:
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 385:0-390:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 387:0-392:1
     Visibility: public -/
 def base_revision_matches
   (slot : Slot) (base_revision : Std.U64) : Result Bool := do
@@ -432,5 +432,78 @@ def base_revision_matches
   | Slot.Vacant => ok false
   | Slot.Live revision => ok (revision = base_revision)
   | Slot.Deleted _ => ok false
+
+/-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkReplace}::clone]:
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 395:9-395:14
+    Visibility: public -/
+def ChunkReplace.Insts.CoreCloneClone.clone
+  (self : ChunkReplace) : Result ChunkReplace := do
+  ok self
+
+/-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkReplace}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 395:9-395:14 -/
+@[reducible]
+def ChunkReplace.Insts.CoreCloneClone : core.clone.Clone ChunkReplace := {
+  clone := ChunkReplace.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::ChunkReplace}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 395:16-395:20 -/
+@[reducible]
+def ChunkReplace.Insts.CoreMarkerCopy : core.marker.Copy ChunkReplace := {
+  cloneInst := ChunkReplace.Insts.CoreCloneClone
+}
+
+/-- [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkReplacement}::clone]:
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 409:9-409:14
+    Visibility: public -/
+def ChunkReplacement.Insts.CoreCloneClone.clone
+  (self : ChunkReplacement) : Result ChunkReplacement := do
+  ok self
+
+/-- Trait implementation: [verimap_kernel::{impl core::clone::Clone for verimap_kernel::ChunkReplacement}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 409:9-409:14 -/
+@[reducible]
+def ChunkReplacement.Insts.CoreCloneClone : core.clone.Clone ChunkReplacement
+  := {
+  clone := ChunkReplacement.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [verimap_kernel::{impl core::marker::Copy for verimap_kernel::ChunkReplacement}]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 409:16-409:20 -/
+@[reducible]
+def ChunkReplacement.Insts.CoreMarkerCopy : core.marker.Copy ChunkReplacement
+  := {
+  cloneInst := ChunkReplacement.Insts.CoreCloneClone
+}
+
+/-- [verimap_kernel::chunk_replace]:
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 425:0-456:1
+    Visibility: public -/
+def chunk_replace
+  (slot : Slot) (revision : Std.U64) (scene_tick : Std.U64)
+  (event_tick : Std.U64) (inside_site : Bool) (same_content : Bool) :
+  Result ChunkReplacement
+  := do
+  if event_tick != scene_tick
+  then ok { outcome := ChunkReplace.WrongTime, slot }
+  else
+    if inside_site
+    then
+      let t ← slot_upsert slot revision same_content
+      match t.decision with
+      | Decision.Apply =>
+        ok { outcome := ChunkReplace.Replaced, slot := t.slot }
+      | Decision.Duplicate =>
+        ok { outcome := (ChunkReplace.Refused Decision.Duplicate), slot }
+      | Decision.Stale =>
+        ok { outcome := (ChunkReplace.Refused Decision.Stale), slot }
+      | Decision.Conflict =>
+        ok { outcome := (ChunkReplace.Refused Decision.Conflict), slot }
+      | Decision.Tombstoned =>
+        ok { outcome := (ChunkReplace.Refused Decision.Tombstoned), slot }
+      | Decision.Missing =>
+        ok { outcome := (ChunkReplace.Refused Decision.Missing), slot }
+    else ok { outcome := ChunkReplace.OutsideSite, slot }
 
 end VeriMap

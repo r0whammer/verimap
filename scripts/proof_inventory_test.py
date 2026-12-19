@@ -127,11 +127,12 @@ class Repository(unittest.TestCase):
 
     def test_issue_20_is_a_tracked_target(self) -> None:
         inv = pi.load_dir(pi.ROOT, with_ledger=False).inventory
-        follow_ups = {p.get("follow_up") for p in pi.properties(inv) if p.get("status") != pi.CHECKED}
-        checked_ids = {p["id"] for p in pi.properties(inv) if p.get("status") == pi.CHECKED}
+        rows = [p for p in pi.properties(inv) if p.get("id") == "store.invalid-event-no-effect"]
+        self.assertEqual(len(rows), 1, "the whole-event row (#20) must stay in the inventory")
+        row = rows[0]
         self.assertTrue(
-            "#20" in follow_ups or "store.invalid-update-no-effect" in checked_ids,
-            "row 6 (#20) must stay tracked until it is proof checked",
+            row.get("status") == pi.CHECKED or row.get("follow_up") == "#20",
+            "the whole-event row (#20) must stay tracked until it is proof checked",
         )
 
 

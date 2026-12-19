@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace VeriMap
 
 /-- [verimap_kernel::KernelError]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 31:0-41:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 33:0-43:1
     Visibility: public -/
 @[discriminant isize]
 inductive KernelError where
@@ -31,20 +31,20 @@ inductive KernelError where
 | SequenceExhausted : KernelError
 
 /-- [verimap_kernel::Confidence]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 51:0-53:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 53:0-55:1
     Visibility: public -/
 structure Confidence where
   basis_points : Std.U16
 
 /-- [verimap_kernel::AxisBoundsMm]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 92:0-95:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 94:0-97:1
     Visibility: public -/
 structure AxisBoundsMm where
   min : Std.I64
   max : Std.I64
 
 /-- [verimap_kernel::ClockUpdate]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 143:0-150:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 145:0-152:1
     Visibility: public -/
 @[discriminant isize]
 inductive ClockUpdate where
@@ -53,7 +53,7 @@ inductive ClockUpdate where
 | WrongTime : Std.U64 → ClockUpdate
 
 /-- [verimap_kernel::Slot]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 169:0-182:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 171:0-184:1
     Visibility: public -/
 @[discriminant isize]
 inductive Slot where
@@ -62,7 +62,7 @@ inductive Slot where
 | Deleted : Std.U64 → Slot
 
 /-- [verimap_kernel::Decision]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 187:0-200:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 189:0-202:1
     Visibility: public -/
 @[discriminant isize]
 inductive Decision where
@@ -74,17 +74,34 @@ inductive Decision where
 | Missing : Decision
 
 /-- [verimap_kernel::Transition]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 204:0-210:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 206:0-212:1
     Visibility: public -/
 structure Transition where
   decision : Decision
   slot : Slot
 
 /-- [verimap_kernel::ChunkCell]
-    Source: 'crates/verimap-kernel/src/lib.rs', lines 332:0-335:1
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 334:0-337:1
     Visibility: public -/
 structure ChunkCell where
   chunk : Std.I64
   «local» : Std.I64
+
+/-- [verimap_kernel::ChunkReplace]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 396:0-406:1
+    Visibility: public -/
+@[discriminant isize]
+inductive ChunkReplace where
+| Replaced : ChunkReplace
+| WrongTime : ChunkReplace
+| OutsideSite : ChunkReplace
+| Refused : Decision → ChunkReplace
+
+/-- [verimap_kernel::ChunkReplacement]
+    Source: 'crates/verimap-kernel/src/lib.rs', lines 410:0-416:1
+    Visibility: public -/
+structure ChunkReplacement where
+  outcome : ChunkReplace
+  slot : Slot
 
 end VeriMap

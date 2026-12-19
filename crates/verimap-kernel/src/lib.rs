@@ -3,7 +3,9 @@
 //! Small, sequential, dependency-free guards and transitions that
 //! `verimap-domain` calls before it accepts a value into scene state: value
 //! bounds, the authority sequence step, and the per-object revision and
-//! tombstone rules ([`slot_upsert`], [`slot_delete`]). Charon and Aeneas translate
+//! tombstone rules ([`slot_upsert`], [`slot_delete`]), and the
+//! validate-then-apply decision for one chunk replacement ([`chunk_replace`]).
+//! Charon and Aeneas translate
 //! this crate, and only this crate, to Lean (`proofs/VeriMap/Code`); the
 //! theorems in `proofs/VeriMap/Properties` are about that generated model.
 //! `docs/verification.md` lists what is proved and what is only tested.
@@ -389,9 +391,90 @@ pub fn base_revision_matches(slot: Slot, base_revision: u64) -> bool {
     }
 }
 
+/// Why [`chunk_replace`] accepted or refused a bounded chunk replacement.
+#[derive(Clone, Copy)]
+pub enum ChunkReplace {
+    /// Every check passed; the chunk is live at the write's revision.
+    Replaced,
+    /// The event's timestamp is not the scene's current tick.
+    WrongTime,
+    /// The chunk's footprint misses the site.
+    OutsideSite,
+    /// The revision rules ([`slot_upsert`]) refused the write; never
+    /// [`Decision::Apply`].
+    Refused(Decision),
+}
+
+/// The outcome of a chunk replacement and the chunk's slot afterwards.
+#[derive(Clone, Copy)]
+pub struct ChunkReplacement {
+    /// Whether, and why not, the replacement was accepted.
+    pub outcome: ChunkReplace,
+    /// The slot after the replacement; the previous slot unless the outcome
+    /// is [`ChunkReplace::Replaced`].
+    pub slot: Slot,
+}
+
+/// Validate-then-apply decision for replacing one surface chunk at
+/// `revision`.
+///
+/// Checks, in order, that the event's tick is the scene tick, that the
+/// chunk meets the site (`inside_site`, computed by the caller), and the
+/// revision rules of [`slot_upsert`] (`same_content` as there). Any refusal
+/// returns `slot` unchanged; only [`ChunkReplace::Replaced`] changes it.
+pub fn chunk_replace(
+    slot: Slot,
+    revision: u64,
+    scene_tick: u64,
+    event_tick: u64,
+    inside_site: bool,
+    same_content: bool,
+) -> ChunkReplacement {
+    if event_tick != scene_tick {
+        return ChunkReplacement {
+            outcome: ChunkReplace::WrongTime,
+            slot,
+        };
+    }
+    if !inside_site {
+        return ChunkReplacement {
+            outcome: ChunkReplace::OutsideSite,
+            slot,
+        };
+    }
+    let t = slot_upsert(slot, revision, same_content);
+    match t.decision {
+        Decision::Apply => ChunkReplacement {
+            outcome: ChunkReplace::Replaced,
+            slot: t.slot,
+        },
+        decision => ChunkReplacement {
+            outcome: ChunkReplace::Refused(decision),
+            slot,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_replace_refusals_keep_the_slot() {
+        let held = Slot::Live { revision: 5 };
+        let r = chunk_replace(held, 6, 3, 4, true, false);
+        assert!(matches!(r.outcome, ChunkReplace::WrongTime));
+        assert!(matches!(r.slot, Slot::Live { revision: 5 }));
+        let r = chunk_replace(held, 6, 3, 3, false, false);
+        assert!(matches!(r.outcome, ChunkReplace::OutsideSite));
+        assert!(matches!(r.slot, Slot::Live { revision: 5 }));
+        let r = chunk_replace(held, 4, 3, 3, true, false);
+        assert!(matches!(r.outcome, ChunkReplace::Refused(Decision::Stale)));
+        assert!(matches!(r.slot, Slot::Live { revision: 5 }));
+        let r = chunk_replace(held, 6, 3, 3, true, false);
+        assert!(matches!(r.outcome, ChunkReplace::Replaced));
+        assert!(matches!(r.slot, Slot::Live { revision: 6 }));
+    }
 
     #[test]
     fn chunk_offsets_wrap_at_zero_and_reject_out_of_range_cells() {
