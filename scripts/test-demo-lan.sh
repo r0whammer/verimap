@@ -36,6 +36,9 @@ refuses 'Wildcard and public addresses are refused' 8.8.8.8
 refuses 'Wildcard and public addresses are refused' 192.168.1.256
 refuses 'Wildcard and public addresses are refused' 192.168.01.2
 refuses "mode must be 'app' or 'live'" 127.0.0.1 other
+# The gateway proxy is live-mode only and forwards only to loopback.
+VERIMAP_GATEWAY_URL=http://127.0.0.1:8740 refuses 'needs live mode' 127.0.0.1 app
+VERIMAP_GATEWAY_URL=http://10.0.0.2:8740 refuses 'a loopback gateway' 127.0.0.1 live
 refuses 'No certificate in' 127.0.0.1
 VERIMAP_CERT_DIR="$root/target/demo-lan-test" refuses 'inside the repository' --cert 127.0.0.1
 test ! -e "$root/target/demo-lan-test"

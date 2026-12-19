@@ -15,6 +15,9 @@ const gatewayPort = Number(process.env['VERIMAP_E2E_GATEWAY_PORT']);
 // gateway. port + 2 is left for the live server. Copies of the test in one
 // project (--repeat-each) share its port: run those with --workers=1.
 const webkitGateway = { preview: port + 3, gateway: port + 4 };
+// The same test file serves the app through scripts/live-server.mjs over TLS
+// here, with its gateway proxy on.
+process.env['VERIMAP_E2E_LIVE_PORT'] ??= String(port + 2);
 const chromium = {
   launchOptions: {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],

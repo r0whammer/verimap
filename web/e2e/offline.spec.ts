@@ -203,6 +203,56 @@ function controllingBundle(page: Page): Promise<string | null> {
   );
 }
 
+interface WorkerVersion {
+  versionId: string;
+  status: string;
+  runningStatus: string;
+}
+
+/** Browser-side record of the service-worker lifecycle and of CacheStorage
+ * for one origin, through the DevTools protocol (Chromium only). It only
+ * observes: no page or worker code changes. If the interrupted update
+ * leaves its cache behind again (#93), this shows whether the worker was
+ * stopped before it became redundant, whether the cache list changed after
+ * the failed install, and whether the browser's list matches the page's. */
+async function lifecycleLog(context: BrowserContext, page: Page, origin: string) {
+  const cdp = await context.newCDPSession(page);
+  const start = Date.now();
+  const lines: string[] = [];
+  const note = (line: string) => lines.push(`${String(Date.now() - start).padStart(6)} ms ${line}`);
+  const seen = new Map<string, string>();
+  cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }: { versions: WorkerVersion[] }) => {
+    for (const v of versions) {
+      const state = `${v.status}/${v.runningStatus}`;
+      if (seen.get(v.versionId) === state) continue;
+      seen.set(v.versionId, state);
+      note(`worker ${v.versionId} ${state}`);
+    }
+  });
+  cdp.on('ServiceWorker.workerErrorReported', ({ errorMessage }: { errorMessage: unknown }) => {
+    note(`worker error ${JSON.stringify(errorMessage)}`);
+  });
+  cdp.on('Storage.cacheStorageListUpdated', () => {
+    note('cache list changed');
+  });
+  cdp.on('Storage.cacheStorageContentUpdated', ({ cacheName }: { cacheName: string }) => {
+    note(`cache content changed ${cacheName}`);
+  });
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('Storage.trackCacheStorageForOrigin', { origin });
+  return {
+    note,
+    /** Bundle caches as the browser (not the page) lists them. */
+    async browserCaches(): Promise<string[]> {
+      const { caches } = await cdp.send('CacheStorage.requestCacheNames', {
+        securityOrigin: origin,
+      });
+      return caches.map((c) => c.cacheName).filter((name) => name.startsWith('verimap-bundle-'));
+    },
+    text: () => lines.join('\n'),
+  };
+}
+
 async function checkForUpdate(page: Page) {
   await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.getRegistration();
@@ -246,12 +296,30 @@ test('cold start with the network disabled after one online visit', async ({ pag
 test('an interrupted update does not activate and the cached bundle keeps working', async ({
   page,
   context,
-}) => {
+}, testInfo) => {
   const server = await BuildServer.start();
   await cacheAndControl(page, server);
   const [before] = await bundleCaches(page);
   await step(page, 1);
+  const log = await lifecycleLog(context, page, new URL(server.url).origin);
+  try {
+    await interruptedUpdate(page, context, server, before, log);
+  } finally {
+    log.note(`requests ${server.requests.filter((p) => /sw\.js|update-/.test(p)).join(' ')}`);
+    await testInfo.attach('service-worker-lifecycle', {
+      body: log.text(),
+      contentType: 'text/plain',
+    });
+  }
+});
 
+async function interruptedUpdate(
+  page: Page,
+  context: BrowserContext,
+  server: BuildServer,
+  before: string | undefined,
+  log: Awaited<ReturnType<typeof lifecycleLog>>,
+) {
   const next = await nextBuild(EXTRA);
   // A navigation can trigger a background update check in addition to
   // update(). Don't let a second attempt reopen the failed cache (#93).
@@ -265,19 +333,29 @@ test('an interrupted update does not activate and the cached bundle keeps workin
     body: EXTRA['assets/update-b.js'],
     cut: { after: 100_000, when: waitBeforeCut },
   });
+  log.note(`update check; new bundle ${next.bundle}`);
   const checking = checkForUpdate(page);
   try {
     // Observe a real partial bundle before failing the other response.
     // CacheStorage.match, unlike open(), cannot recreate a deleted cache.
-    await page.waitForFunction(
-      async (cacheName) =>
-        Boolean(await caches.match('assets/update-a.js', { cacheName })) &&
-        (await navigator.serviceWorker.getRegistration())?.installing?.state === 'installing',
-      `verimap-bundle-${next.bundle}`,
-      { timeout: 60_000 },
-    );
+    // expect.poll awaits the check; page.waitForFunction would not await an
+    // async predicate and would pass on its first call (#93).
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            async (cacheName) =>
+              Boolean(await caches.match('assets/update-a.js', { cacheName })) &&
+              (await navigator.serviceWorker.getRegistration())?.installing?.state === 'installing',
+            `verimap-bundle-${next.bundle}`,
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    log.note('partial cache seen');
     expect(await controllingBundle(page)).toBe(before?.slice('verimap-bundle-'.length));
   } finally {
+    log.note('cutting update-b.js');
     cut();
   }
   await checking;
@@ -285,11 +363,21 @@ test('an interrupted update does not activate and the cached bundle keeps workin
     'An update failed to download completely; this version stays in use.',
     { timeout: 60_000 },
   );
+  log.note('page shows the failed update');
   expect(server.requests).toContain('/assets/update-b.js');
   await expect(page.getByTestId('update-ready')).toHaveCount(0);
   // Check cleanup across the worker/page boundary, including any delay
   // before the page sees the deletion (#93).
-  await expect.poll(() => bundleCaches(page), { timeout: 10_000 }).toEqual([before]);
+  await expect
+    .poll(
+      async () => {
+        const [seen, browser] = await Promise.all([bundleCaches(page), log.browserCaches()]);
+        log.note(`caches: page [${seen.join(', ')}] browser [${browser.join(', ')}]`);
+        return seen;
+      },
+      { timeout: 10_000 },
+    )
+    .toEqual([before]);
   expect(
     await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.waiting),
   ).toBeNull();
@@ -302,7 +390,7 @@ test('an interrupted update does not activate and the cached bundle keeps workin
   expect(await shownTick(page)).toBe(1);
   expect(await controllingBundle(page)).toBe(before?.slice('verimap-bundle-'.length));
   await expect(page.getByTestId('update-ready')).toHaveCount(0);
-});
+}
 
 test('a complete new bundle offers a reload that the operator controls', async ({
   page,

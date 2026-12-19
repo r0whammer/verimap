@@ -12,18 +12,28 @@ import {
   docsIndex,
   typeOf,
 } from "./site.mjs";
+import { gatewayTarget, proxyHttp, proxyUpgrade } from "./gateway-proxy.mjs";
 
-const [ip, port, dir] = process.argv.slice(2);
+const args = process.argv.slice(2);
+// Opt-in same-origin gateway proxy (docs/demo-lan.md): --gateway URL, where
+// URL is a loopback gateway such as http://127.0.0.1:8740.
+const flag = args.indexOf("--gateway");
+const gateway =
+  flag < 0 ? undefined : gatewayTarget(args.splice(flag, 2)[1] ?? "");
+const [ip, port, dir] = args;
 if (
+  args.length !== 3 ||
   !isIPv4(ip) ||
   !/^(127\.0\.0\.1$|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(ip) ||
   !dir ||
   !/^\d{1,5}$/.test(port)
 )
   throw Error(
-    "Usage: node scripts/live-server.mjs PRIVATE_IPV4 PORT CERT_DIRECTORY",
+    "Usage: node scripts/live-server.mjs PRIVATE_IPV4 PORT CERT_DIRECTORY [--gateway http://127.0.0.1:PORT]",
   );
 const host = ip + ":" + port;
+const origin = "https://" + host;
+const streams = new Set();
 const files = new Set([
   "camera.html",
   "camera.mjs",
@@ -45,6 +55,8 @@ const files = new Set([
   "live-depth-client.mjs",
   "live-intrinsics.mjs",
   "live-record.mjs",
+  "live-walk.mjs",
+  "live-walk-store.mjs",
   "live-qr.mjs",
   "site-nav.css",
 ]);
@@ -100,6 +112,13 @@ const server = createServer(
         .end(JSON.stringify(data));
     if (req.headers.host !== host) return reply(403);
     const file = req.url.split("?")[0].slice(1);
+    if (file === "v1" || file.startsWith("v1/")) {
+      if (!gateway)
+        return reply(404, {
+          error: "Gateway proxy is off. Start with --gateway (docs/demo-lan.md).",
+        });
+      return proxyHttp(req, res, gateway, origin);
+    }
     // The offline Cesium widget fetches these support files even without imagery.
     if (
       req.method === "GET" &&
@@ -273,7 +292,22 @@ const server = createServer(
     }
   },
 );
+// Only the gateway's /v1/stream upgrades, and only when the proxy is on.
+server.on("upgrade", (req, socket, head) => {
+  if (req.headers.host !== host || !gateway) {
+    socket.on("error", () => socket.destroy());
+    return socket.end(
+      "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    );
+  }
+  proxyUpgrade(req, socket, head, gateway, origin, streams);
+});
 server.requestTimeout = 10000;
-server.listen(Number(port), ip, () =>
-  console.log("Viewer https://" + host + "/live.html"),
-);
+server.listen(Number(port), ip, () => {
+  console.log("Viewer https://" + host + "/live.html");
+  if (gateway)
+    console.log(
+      `Gateway proxy: ${origin}/v1 -> http://${gateway.host}:${gateway.port}/v1 ` +
+        `(start the gateway with --allow-origin ${origin})`,
+    );
+});
