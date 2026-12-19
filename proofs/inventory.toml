@@ -37,6 +37,11 @@ text = "`same_content` is computed by the domain store (equal fix and source for
 approved = "Reviewed with rows 2–5 in the M1 checkpoint (after fc7a3a1)."
 
 [[assumption]]
+id = "chunk-inputs-by-store"
+text = "`inside_site` (the chunk footprint meets the site bounds) and `same_content` (equal stored chunk) are computed by the domain store, which writes the chunk only on `Replaced`; that use is tested, not proved"
+approved = "Reviewed with row 6b (issue #108); the store's use is tested in crates/verimap-domain/src/store.rs and crates/verimap-domain/tests."
+
+[[assumption]]
 id = "store-keeps-tombstones"
 text = "the store keeps every tombstone for the session (tested)"
 approved = "Reviewed with rows 2–5 in the M1 checkpoint (after fc7a3a1)."
@@ -190,10 +195,28 @@ last_checked = "see below"
 [[property]]
 id = "store.invalid-update-no-effect"
 row = "6b"
+property = "One bounded chunk replacement: a refused replacement (wrong tick, footprint outside the site, or refused by the revision rules) returns the previous slot unchanged; it is accepted exactly when at the scene tick, inside the site, and the slot is vacant or live at a lower revision, leaving it live at the write's revision. One chunk, not a whole scene"
+production = ["verimap_kernel::chunk_replace"]
+lean = ["VeriMap.chunk_replace"]
+preconditions = "none (all slots, `u64` ticks and revisions, `inside_site`, `same_content`)"
+theorems = [
+  "VeriMap.chunk_replace_refusal_preserves",
+  "VeriMap.chunk_replace_replaced_iff",
+  "VeriMap.chunk_replace_wrong_time",
+  "VeriMap.chunk_replace_outside_site",
+  "VeriMap.chunk_replace_refused_not_apply",
+]
+assumptions = ["caller-passes-held-slot", "chunk-inputs-by-store"]
+status = "proof checked"
+last_checked = "see below"
+
+[[property]]
+id = "store.invalid-event-no-effect"
+row = "6c"
 property = "Invalid update has no effect (whole command or event)"
 preconditions = "—"
 status = "not modeled"
-rationale = "The clock transition is proved separately. Composition with sequence checks and scene mutations in verimap-domain remains outside the extracted kernel."
+rationale = "Row 6a proves the clock transition and row 6b one chunk replacement. Composition with epoch and sequence checks, the other payloads, and scene mutations in verimap-domain remains outside the extracted kernel."
 follow_up = "#20"
 last_checked = "—"
 
@@ -273,3 +296,15 @@ preconditions = "none"
 theorems = ["VeriMap.ChunkCell.chunk_spec", "VeriMap.ChunkCell.local_spec"]
 status = "proof checked"
 last_checked = "fd23c93"
+
+[[review]]
+change = "assumption-added"
+property = "store.invalid-update-no-effect"
+assumption = "caller-passes-held-slot"
+rationale = "Row 6b (issue #108) is about the slot the store passes to chunk_replace, as for rows 2–5. SceneStore::plan passes Record::slot of the chunk's stored record; tested in crates/verimap-domain."
+
+[[review]]
+change = "assumption-added"
+property = "store.invalid-update-no-effect"
+assumption = "chunk-inputs-by-store"
+rationale = "Row 6b (issue #108): inside_site and same_content are Bool inputs computed by the store (ChunkId::intersects_xy, chunk equality), as same_content already is for rows 2–5. The theorems hold for every value of both; only their meaning is tested."

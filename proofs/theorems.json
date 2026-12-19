@@ -406,6 +406,98 @@
       "module": "VeriMap.Properties.Cells",
       "statement": "∀ (cell : Aeneas.Std.I64),\n  Aeneas.Std.WP.spec (VeriMap.chunk_cell cell) fun r =>\n    match r with\n    | Aeneas.Std.core.result.Result.Ok c =>\n      VeriMap.Spec.CellIndexInRange ↑cell ∧\n        ↑c.chunk = ↑cell / VeriMap.Spec.cellsPerChunk ∧\n          0 ≤ ↑c.local ∧\n            ↑c.local < VeriMap.Spec.cellsPerChunk ∧ ↑c.chunk * VeriMap.Spec.cellsPerChunk + ↑c.local = ↑cell\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.CoordinateOutOfRange => ¬VeriMap.Spec.CellIndexInRange ↑cell\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.ConfidenceOutOfRange => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.BoundsInverted => False\n    | Aeneas.Std.core.result.Result.Err VeriMap.KernelError.SequenceExhausted => False"
     },
+    "VeriMap.chunk_replace_outside_site": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkReplace",
+        "VeriMap.ChunkReplace.OutsideSite",
+        "VeriMap.ChunkReplacement",
+        "VeriMap.ChunkReplacement.outcome",
+        "VeriMap.ChunkReplacement.slot",
+        "VeriMap.Slot",
+        "VeriMap.chunk_replace"
+      ],
+      "module": "VeriMap.Properties.Chunks",
+      "statement": "∀ (s : VeriMap.Slot) (r t : Aeneas.Std.U64) (same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.chunk_replace s r t t false same) fun c =>\n    c.outcome = VeriMap.ChunkReplace.OutsideSite ∧ c.slot = s"
+    },
+    "VeriMap.chunk_replace_refusal_preserves": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkReplace",
+        "VeriMap.ChunkReplace.Replaced",
+        "VeriMap.ChunkReplacement",
+        "VeriMap.ChunkReplacement.outcome",
+        "VeriMap.ChunkReplacement.slot",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.chunk_replace"
+      ],
+      "module": "VeriMap.Properties.Chunks",
+      "statement": "∀ (s : VeriMap.Slot) (r st et : Aeneas.Std.U64) (inside same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.chunk_replace s r st et inside same) fun c =>\n    c.outcome = VeriMap.ChunkReplace.Replaced ∧ c.slot = VeriMap.Slot.Live r ∨\n      c.outcome ≠ VeriMap.ChunkReplace.Replaced ∧ c.slot = s"
+    },
+    "VeriMap.chunk_replace_refused_not_apply": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkReplace",
+        "VeriMap.ChunkReplace.Refused",
+        "VeriMap.ChunkReplacement",
+        "VeriMap.ChunkReplacement.outcome",
+        "VeriMap.Decision.Apply",
+        "VeriMap.Slot",
+        "VeriMap.chunk_replace"
+      ],
+      "module": "VeriMap.Properties.Chunks",
+      "statement": "∀ (s : VeriMap.Slot) (r st et : Aeneas.Std.U64) (inside same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.chunk_replace s r st et inside same) fun c =>\n    c.outcome ≠ VeriMap.ChunkReplace.Refused VeriMap.Decision.Apply"
+    },
+    "VeriMap.chunk_replace_replaced_iff": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkReplace",
+        "VeriMap.ChunkReplace.Replaced",
+        "VeriMap.ChunkReplacement",
+        "VeriMap.ChunkReplacement.outcome",
+        "VeriMap.Slot",
+        "VeriMap.Slot.Live",
+        "VeriMap.Slot.Vacant",
+        "VeriMap.chunk_replace"
+      ],
+      "module": "VeriMap.Properties.Chunks",
+      "statement": "∀ (s : VeriMap.Slot) (r st et : Aeneas.Std.U64) (inside same : Bool),\n  Aeneas.Std.WP.spec (VeriMap.chunk_replace s r st et inside same) fun c =>\n    c.outcome = VeriMap.ChunkReplace.Replaced ↔\n      et = st ∧ inside = true ∧ (s = VeriMap.Slot.Vacant ∨ ∃ cur, s = VeriMap.Slot.Live cur ∧ ↑cur < ↑r)"
+    },
+    "VeriMap.chunk_replace_wrong_time": {
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "generated": [
+        "VeriMap.ChunkReplace",
+        "VeriMap.ChunkReplace.WrongTime",
+        "VeriMap.ChunkReplacement",
+        "VeriMap.ChunkReplacement.outcome",
+        "VeriMap.ChunkReplacement.slot",
+        "VeriMap.Slot",
+        "VeriMap.chunk_replace"
+      ],
+      "module": "VeriMap.Properties.Chunks",
+      "statement": "∀ (s : VeriMap.Slot) (r st et : Aeneas.Std.U64) (inside same : Bool),\n  et ≠ st →\n    Aeneas.Std.WP.spec (VeriMap.chunk_replace s r st et inside same) fun c =>\n      c.outcome = VeriMap.ChunkReplace.WrongTime ∧ c.slot = s"
+    },
     "VeriMap.coord_in_range_spec": {
       "axioms": [
         "Classical.choice",
