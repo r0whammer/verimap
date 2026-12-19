@@ -10,6 +10,8 @@
 # prints it; it never falls back to a wildcard address. Certificates live in
 # VERIMAP_CERT_DIR (default ~/.config/verimap), which must be outside the
 # repository. VERIMAP_LAN_PORT changes the port (default 4173).
+# In live mode, VERIMAP_GATEWAY_URL=http://127.0.0.1:PORT also proxies a
+# loopback gateway under /v1 on the same origin (docs/demo-lan.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -139,6 +141,10 @@ print_steps() {
     echo "  Phone camera   : $base/camera.html"
     echo "  Map app        : $base/"
     echo "  Docs           : $base/docs/"
+    if [[ -n ${VERIMAP_GATEWAY_URL:-} ]]; then
+      echo "  Gateway proxy  : $base/v1 -> $VERIMAP_GATEWAY_URL"
+      echo "                   (start the gateway with --allow-origin $base)"
+    fi
   else
     echo "  Phone map      : $base/"
     echo "  Pixel capture  : $base/pixel.html"
@@ -176,6 +182,14 @@ mode=${2:-app}
 [[ $mode == app || $mode == live ]] || die "mode must be 'app' or 'live', not '$mode'"
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "VERIMAP_LAN_PORT must be a port number"
 resolve_host "${1:-}"
+gateway=()
+if [[ -n ${VERIMAP_GATEWAY_URL:-} ]]; then
+  [[ $mode == live ]] ||
+    die "VERIMAP_GATEWAY_URL needs live mode: just demo-lan <ip> live (docs/demo-lan.md)"
+  [[ $VERIMAP_GATEWAY_URL =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ]] ||
+    die "VERIMAP_GATEWAY_URL must look like http://127.0.0.1:8740 (a loopback gateway)"
+  gateway=(--gateway "$VERIMAP_GATEWAY_URL")
+fi
 check_cert_dir
 check_cert
 if [[ $mode == app ]]; then
@@ -191,5 +205,5 @@ if [[ $mode == app ]]; then
   export VERIMAP_LAN_PREVIEW=1 VERIMAP_LAN_IP=$host VERIMAP_LAN_PORT=$port VERIMAP_CERT_DIR=$dir
   exec node node_modules/vite/bin/vite.js preview
 else
-  exec node "$root/scripts/live-server.mjs" "$host" "$port" "$dir"
+  exec node "$root/scripts/live-server.mjs" "$host" "$port" "$dir" "${gateway[@]}"
 fi
