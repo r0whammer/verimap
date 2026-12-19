@@ -531,6 +531,7 @@ export function attachLiveMap(
     timer,
     phone,
     pendingMode,
+    modeSwitching = false,
     saveSettled = true,
     settlePosted = false,
     boundaryPosted = 0,
@@ -665,7 +666,9 @@ export function attachLiveMap(
       voLine.textContent = last.lossUndelivered
         ? 'Visual odometry off; loss not delivered: the map may hold the last pose.'
         : 'Visual odometry off; the trail holds still.';
-      startVo();
+      // A mode switch restarts VO only after the replacement session starts.
+      if (pendingMode) switchWhenDrained();
+      else if (!modeSwitching) startVo();
     });
   }
   function disposeVo() {
@@ -718,13 +721,19 @@ export function attachLiveMap(
   function change() {
     flush();
     select.disabled = true;
+    modeSwitching = true;
     pendingMode = [];
+    // Stop the old session's VO first. Its closing loss belongs to the old
+    // worker, not the replacement map.
+    if (vo) stopVo();
     saveSettled = !worker;
     settlePosted = false;
     switchWhenDrained();
   }
   function switchWhenDrained() {
     if (!pendingMode) return;
+    // Wait until the old estimator has delivered its closing loss.
+    if (voStopping) return;
     // Offer acks are not enough: saver.add() runs only after the drain that
     // reports them, and a stale inbox.queued can still look empty.
     if (posted !== acked || inbox?.queued) return;
@@ -742,7 +751,18 @@ export function attachLiveMap(
     mode = select.value === 'gps' ? 'gps' : 'local';
     saveMode(mode);
     start();
-    for (const data of held) receive({ data });
+    modeSwitching = false;
+    for (const data of held) {
+      // Phone messages wait for the new session. Desktop VO poses belong
+      // to the old producer and must not be replayed.
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed?.kind === 'relative_pose' && parsed.source === 'desktop-vio:frame-tap') continue;
+      } catch {
+        // receive() already ignores malformed payloads.
+      }
+      receive({ data });
+    }
   }
   function receive({ data }) {
     // The sensor panel counts invalid and oversized wire payloads.
@@ -1088,11 +1108,8 @@ export function attachLiveMap(
   // Returns false when the map is closed or the transport is full.
   function relativePose(text) {
     if (closed || !worker || typeof text !== 'string' || text.length > 2048) return false;
-    if (pendingMode) {
-      if (pendingMode.length >= TRANSIT_LIMIT) return false;
-      pendingMode.push(text);
-      return true;
-    }
+    // During a mode switch the current worker is still the old session.
+    // Do not hold desktop VO poses for replay onto the replacement map.
     if (posted - acked + batch.length >= TRANSIT_LIMIT) {
       dropped += 1;
       return false;
@@ -1107,9 +1124,9 @@ export function attachLiveMap(
   // Frame tap frames for the experimental visual odometry, only while it is
   // on (the tap copies pixels only when this says so). The frame's pixels
   // are transferred to the estimator worker. A crashed estimator wants none.
-  disconnect.wantsFrames = () => !closed && !!vo?.alive();
+  disconnect.wantsFrames = () => !closed && !pendingMode && !!vo?.alive();
   disconnect.videoFrame = (frame) => {
-    if (closed || !vo?.alive() || !frame?.image) return false;
+    if (closed || pendingMode || !vo?.alive() || !frame?.image) return false;
     vo.frame({
       image: frame.image.data ?? frame.image,
       width: frame.width,

@@ -406,8 +406,10 @@ mode drains outstanding sensor messages, then starts a fresh ingest for
 the same channel. The viewer transfers Rust's `status.phone` through
 `LiveIngest.restorePhone` before replaying the hello and current screen
 message. A later pause can still use a fix accepted before the switch.
-The transfer itself never anchors or moves the new map. Messages arriving
-during the switch wait in order, up to the 4096-message transport limit.
+The transfer itself never anchors or moves the new map. Phone messages
+arriving during the switch wait in order, up to the 4096-message
+transport limit. Desktop visual-odometry poses are not held for that
+replay: they belong to the old session.
 
 Each sensor channel gets its own worker and `LiveIngest` session.
 The viewer forwards messages to the worker every 100 ms, or at once when

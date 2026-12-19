@@ -67,7 +67,10 @@ producer: messages join the map's sensor stream with
 `injectRelativePose`/`relativePose` and reach the same bounded Rust inbox
 and checks. The sequence continues when the spike is switched off and on
 within one map session, and restarts with a new map session (mode change
-or new pairing). A pose the map's transport refuses counts as `not
+or new pairing). A mode change stops the old session's estimator first:
+its closing loss goes to the old worker, and desktop VO poses are not
+held for replay onto the replacement map. Phone messages still wait for
+that new session. A pose the map's transport refuses counts as `not
 delivered`, and the next pose starts a new segment.
 
 A `lost` report the map refuses is kept with its original timestamp and

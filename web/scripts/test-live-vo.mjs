@@ -651,6 +651,118 @@ try {
   assert.doesNotMatch(await status(), /Tracking lost/);
   console.log('Live VO: an undelivered final loss is retried and reported: passed.');
 
+  // A mode switch must not replay a desktop VO pose onto the replacement
+  // map. Stall the old worker so the switch is still waiting, inject one
+  // pose, then let the old worker finish.
+  {
+    const switched = await browser.newPage({ ignoreHTTPSErrors: true });
+    await switched.addInitScript(() => {
+      const Native = globalThis.Worker;
+      globalThis.Worker = class extends Native {
+        constructor(...args) {
+          super(...args);
+          if (!String(args[0]).endsWith('live-map-worker.mjs')) return;
+          globalThis.mapWorker = this;
+          this.addEventListener('message', (event) => {
+            if (event.data?.status) globalThis.lastMapStatus = event.data.status;
+          });
+          const post = this.postMessage.bind(this);
+          this.postMessage = (...msg) => {
+            if (globalThis.stallMap) {
+              (globalThis.stalledPosts ??= []).push(msg);
+              return;
+            }
+            return post(...msg);
+          };
+          globalThis.releaseMap = () => {
+            globalThis.stallMap = false;
+            for (const msg of globalThis.stalledPosts ?? []) post(...msg);
+            globalThis.stalledPosts = [];
+          };
+        }
+      };
+    });
+    await switched.goto(base + '/live.html');
+    await switched.evaluate(
+      async (messages) => {
+        const { attachLiveMap } = await import('/live-map.mjs');
+        const channel = new EventTarget();
+        globalThis.channel = channel;
+        globalThis.map = attachLiveMap(channel);
+        for (const data of messages) channel.dispatchEvent(new MessageEvent('message', { data }));
+      },
+      [hello, orientation(0, T0 + 100_000)],
+    );
+    await switched.waitForFunction(() =>
+      document.querySelector('#map-status').textContent.includes('Local frame'),
+    );
+    await switched.locator('#map-mode').waitFor({ state: 'visible' });
+    await switched.waitForFunction(() => !document.querySelector('#map-mode').disabled);
+    const pose = JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: 'desktop-vio:frame-tap',
+      seq: '0',
+      t_us: String(T0 + 200_000),
+      tracking: 'tracking',
+      reset: true,
+      position_m: [0, 0.05, 0],
+      quat_xyzw: [0, 0, 0, 1],
+      sigma_m: 0.05,
+    });
+    assert.equal(await switched.evaluate((text) => globalThis.map.relativePose(text), pose), true);
+    await switched.waitForFunction(() =>
+      document.querySelector('#map-status').textContent.includes('Visual tracking'),
+    );
+    await switched.evaluate(() => {
+      globalThis.stallMap = true;
+      const select = document.querySelector('#map-mode');
+      select.value = 'gps';
+      select.dispatchEvent(new Event('change'));
+    });
+    await switched.waitForFunction(() => document.querySelector('#map-mode').disabled);
+    assert.equal(await switched.evaluate(() => globalThis.map.wantsFrames()), false);
+    const late = JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: 'desktop-vio:frame-tap',
+      seq: '1',
+      t_us: String(T0 + 300_000),
+      tracking: 'tracking',
+      reset: false,
+      position_m: [0, 0.1, 0],
+      quat_xyzw: [0, 0, 0, 1],
+      sigma_m: 0.05,
+    });
+    await switched.evaluate((text) => globalThis.map.relativePose(text), late);
+    await switched.evaluate(() => globalThis.releaseMap());
+    await switched.waitForFunction(() => !document.querySelector('#map-mode').disabled, null, {
+      timeout: 10_000,
+    });
+    await switched.waitForFunction(
+      () => /GPS|Waiting for GPS/.test(document.querySelector('#map-status').textContent),
+      null,
+      { timeout: 10_000 },
+    );
+    const gpsStatus = await switched.locator('#map-status').textContent();
+    assert.doesNotMatch(gpsStatus, /Visual tracking/);
+    assert.equal(await switched.evaluate(() => globalThis.map.trail().length), 0);
+    // The old worker's last status still names that session. Ask the
+    // replacement worker for a fresh status.
+    await switched.evaluate(
+      (data) => {
+        globalThis.lastMapStatus = undefined;
+        globalThis.channel.dispatchEvent(new MessageEvent('message', { data }));
+      },
+      orientation(1, T0 + 400_000),
+    );
+    await switched.waitForFunction(() => globalThis.lastMapStatus, null, { timeout: 10_000 });
+    const relative = await switched.evaluate(() => globalThis.lastMapStatus?.relative ?? null);
+    assert.equal(relative, null, JSON.stringify(relative));
+    await switched.close();
+    console.log('Live VO: a mode switch does not replay old VO poses: passed.');
+  }
+
   // A read-only saved walk has no live video: VO stays off and disabled.
   const restored = await page.evaluate(async () => {
     const { attachLiveMap } = await import('/live-map.mjs');
