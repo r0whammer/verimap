@@ -113,7 +113,7 @@ const orientation = (seq, tUs) =>
     );
     for (const m of messages) {
       const answer = offer([m]);
-      assert.equal(answer.rejected?.length ?? 0, 0, JSON.stringify(answer));
+      assert.equal(answer.rejects?.length ?? 0, 0, JSON.stringify(answer));
     }
     const status = JSON.parse(session.status());
     assert.deepEqual(
@@ -539,6 +539,36 @@ try {
     Math.abs(north - expected * 1000) <= 50 && Math.abs(east) <= 50,
     `trail moved ${east}, ${north} mm`,
   );
+
+  // Pause then resume: the map and the VO line both report the loss.
+  await page.evaluate(
+    (messages) => {
+      for (const data of messages)
+        globalThis.channel.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    [
+      JSON.stringify({
+        v: 1,
+        kind: 'visibility',
+        seq: String(seq++),
+        t_us: String(frameUs(FRAMES - 1) + 100_000),
+        state: 'paused',
+      }),
+      JSON.stringify({
+        v: 1,
+        kind: 'visibility',
+        seq: String(seq++),
+        t_us: String(frameUs(FRAMES - 1) + 200_000),
+        state: 'resumed',
+      }),
+    ],
+  );
+  await page.waitForFunction(
+    () => document.querySelector('#map-status').textContent.includes('Tracking lost'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.match(await voLine(), /^VO \(experimental\): lost/);
 
   // Off again: one loss report, the trail holds still and frames are refused.
   await page.locator('#map-vo').uncheck();

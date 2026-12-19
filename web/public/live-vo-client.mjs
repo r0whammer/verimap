@@ -16,6 +16,8 @@
 // times, including across recovery and shutdown. Recovery poses wait until
 // that loss is delivered. A phone pause interrupts tracking; after resume
 // the loss is stamped after the visibility boundary so Rust accepts it.
+// A pose from a frame that was already in the estimator is dropped rather
+// than injected after that loss. The status line then shows `lost`.
 // With `holdLosses`, a page-side inject is not delivery: the map confirms
 // once the Rust inbox has queued the loss, or reports a refusal.
 import { VO_SOURCE, orientationAt } from './live-vo.mjs';
@@ -82,6 +84,11 @@ export function createVoController(options) {
   let unconfirmed;
   let phonePaused = false;
   let visBoundUs = 0;
+  // Pause happened while a frame was in the estimator. That result must not
+  // be injected after resume, or it reuses the closing loss's sequence.
+  let dropInFlight = false;
+  // Resume asked to close the open segment once that in-flight result is gone.
+  let closeWhenIdle = false;
   worker.onmessage = ({ data }) => answer(data);
   worker.onerror = () => {
     last = { state: 'error', reason: 'estimator worker failed' };
@@ -207,6 +214,28 @@ export function createVoController(options) {
     }
   }
 
+  function markLost(reason) {
+    last = { ...last, state: 'lost', reason };
+  }
+
+  // Close a segment the map still believes open. Called after resume, and
+  // again if an in-flight pre-pause frame answers after that resume.
+  function closeOpenSegment() {
+    if (unconfirmed) {
+      markLost('phone paused');
+      return;
+    }
+    if (owed) {
+      markLost('phone paused');
+      retryOwed();
+      return;
+    }
+    if (segmentOpen) {
+      deliver(closingLoss(), true);
+      markLost('phone paused');
+    }
+  }
+
   function retryOwed() {
     if (!owed || phonePaused) return;
     owed = restamp(owed);
@@ -249,6 +278,26 @@ export function createVoController(options) {
     counts.processed += 1;
     totalMs += data.ms;
     lastMs = data.ms;
+    if (dropInFlight) {
+      dropInFlight = false;
+      const message = data.result?.message;
+      // The dropped message never reached the map, so its sequence is still
+      // free for the closing loss. A later accepted answer advances nextSeq.
+      if (message) {
+        const parsed = JSON.parse(message);
+        if (!isLoss(parsed)) {
+          counts.undelivered += 1;
+          worker?.postMessage({ type: 'undelivered' });
+        }
+      }
+      if (closeWhenIdle && !phonePaused) {
+        closeWhenIdle = false;
+        closeOpenSegment();
+      }
+      trySend();
+      update();
+      return;
+    }
     last = {
       ...data.result,
       poses: data.stats.poses,
@@ -342,15 +391,20 @@ export function createVoController(options) {
         phonePaused = true;
         clearTimer(pendingTimer);
         pending = undefined;
+        closeWhenIdle = false;
+        dropInFlight = busy;
         worker?.postMessage({ type: 'interrupt' });
         return;
       }
       if (dto?.state !== 'resumed') return;
       phonePaused = false;
       worker?.postMessage({ type: 'interrupt' });
-      if (unconfirmed) return;
-      if (owed) retryOwed();
-      else if (segmentOpen) deliver(closingLoss(), true);
+      if (busy || dropInFlight) {
+        closeWhenIdle = true;
+        update();
+        return;
+      }
+      closeOpenSegment();
       trySend();
       update();
     },

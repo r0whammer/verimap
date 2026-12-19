@@ -792,6 +792,119 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
     const lost = c.injected.at(-1);
     assert.deepEqual([lost.tracking, lost.t_us, lost.seq], ['lost', String(T0 + 1_500_001), '1']);
     assert.equal(c.vo.summary().lossPending, false);
+    assert.equal(c.vo.summary().state, 'lost');
+    assert.match(voSummary(c.vo.summary()), /^VO \(experimental\): lost — phone paused/);
+  }
+  // Pause and resume inside one in-flight step: the pose that answers after
+  // resume is dropped, and only the closing loss is injected.
+  {
+    const c = { injected: [], accept: true, worker: undefined };
+    clock = 10_000;
+    timers = [];
+    const delayedWorker = () => {
+      let estimator;
+      const queued = [];
+      let holding = false;
+      let held;
+      const w = {
+        posted: [],
+        terminated: false,
+        release() {
+          if (!held) return;
+          const message = held;
+          held = undefined;
+          holding = false;
+          handle(message);
+          drain();
+        },
+        postMessage(message, transfer = []) {
+          w.posted.push({ type: message.type, transferred: transfer.length });
+          queued.push(message);
+          queueMicrotask(drain);
+        },
+        terminate() {
+          w.terminated = true;
+        },
+      };
+      const handle = (message) => {
+        if (message.type === 'start') estimator = createEstimator({ firstSeq: message.firstSeq });
+        else if (message.type === 'undelivered') estimator.notDelivered();
+        else if (message.type === 'interrupt') estimator.interrupt();
+        else if (message.type === 'stop')
+          w.onmessage({ data: { type: 'stopped', message: estimator.stop() } });
+        else if (message.type === 'frame') {
+          const result = estimator.step(message.frame);
+          w.onmessage({ data: { type: 'step', result, stats: estimator.stats(), ms: 4 } });
+        }
+      };
+      const drain = () => {
+        if (holding || w.terminated) return;
+        while (queued.length) {
+          const message = queued.shift();
+          if (message.type === 'frame') {
+            holding = true;
+            held = message;
+            return;
+          }
+          handle(message);
+        }
+      };
+      return w;
+    };
+    c.vo = createVoController({
+      inject: (text) => {
+        c.injected.push(JSON.parse(text));
+        return c.accept;
+      },
+      createWorker: () => (c.worker = delayedWorker()),
+      now: () => clock,
+      setTimer: (fn, ms) => {
+        const t = { fn, at: clock + ms };
+        timers.push(t);
+        return t;
+      },
+      clearTimer: (t) => {
+        timers = timers.filter((x) => x !== t);
+      },
+    });
+    await flush();
+    for (const i of [0, 1]) {
+      c.vo.orientation(orient(i, 50_000));
+      clock += 1000;
+      c.vo.frame(input(i));
+      await flush();
+      c.worker.release();
+      await flush();
+    }
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [['0', 'tracking']],
+    );
+    c.vo.orientation(orient(2, 50_000));
+    clock += 1000;
+    c.vo.frame(input(2));
+    await flush();
+    assert.equal(c.worker.posted.at(-1).type, 'frame');
+    c.vo.visibility({ state: 'paused', t_us: String(T0 + 250_000) });
+    c.vo.visibility({ state: 'resumed', t_us: String(T0 + 350_000) });
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [['0', 'tracking']],
+      'the closing loss waits until the in-flight pose is dropped',
+    );
+    c.worker.release();
+    await flush();
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [
+        ['0', 'tracking'],
+        ['1', 'lost'],
+      ],
+    );
+    assert.equal(c.injected.at(-1).t_us, String(T0 + 350_001));
+    assert.equal(c.vo.summary().state, 'lost');
+    assert.equal(c.vo.summary().sent, 2);
+    assert.ok(c.vo.summary().undelivered >= 1);
   }
   // Page-side batching is not inbox delivery: a later refusal retries the
   // same loss, and confirm() is what marks it sent.

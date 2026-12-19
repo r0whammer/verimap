@@ -584,7 +584,8 @@ Phone-path tracking: #63. Simulated LiDAR
   the trail moving only while it is on. A refused or inbox-dropped loss is
   retried with its original timestamp; a phone pause queues resume before
   the closing loss, stamped after resume so delayed depth is not placed.
-  ~50–75 ms per frame on WSL2. Not
+  An in-flight pose from before the pause is dropped, and the VO line
+  shows `lost` after that close. ~50–75 ms per frame on WSL2. Not
   SLAM: no loop closure, drift grows, scale depends on a flat textured
   floor and the declared height. **Untested on a real phone or real video.**
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):

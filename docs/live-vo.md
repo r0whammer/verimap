@@ -87,9 +87,11 @@ page is hidden and at or before the resume time, so the closing loss is
 stamped 1 µs after that resume boundary. The map queues the resume
 boundary before that loss: Rust still treats the session as paused until
 the resume is processed, and a loss offered earlier is `visibility_conflict`.
-The next pose starts a new segment. Page-side batching is not inbox
-delivery: the map worker reports whether the Rust inbox queued each VO
-loss, and a refusal is retried the same way.
+If a frame was already in the estimator, its pose is dropped after resume
+instead of being injected after that loss. The VO status line then shows
+`lost`, matching the map. The next pose starts a new segment. Page-side
+batching is not inbox delivery: the map worker reports whether the Rust
+inbox queued each VO loss, and a refusal is retried the same way.
 
 ## Tracking states
 
