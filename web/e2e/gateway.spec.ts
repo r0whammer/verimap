@@ -1,6 +1,7 @@
 // Connected mode (CLAUDE.md §4, docs/gateway.md): a desktop and an emulated
 // phone follow one gateway's scene through a gateway restart. The phone is
-// Chromium's Pixel 7 emulation in a second browser context, not a device.
+// Pixel 7 emulation in a second browser context of the same engine
+// (Chromium or WebKit), not a device.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,23 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const annotation = (page: Page, name: RegExp) =>
   page.getByRole('list', { name: 'Annotations' }).getByRole('button', { name });
 
+/** A project's own preview server and gateway port (playwright.config.ts);
+ * without one, the default server and VERIMAP_E2E_GATEWAY_PORT. */
+interface GatewayPorts {
+  preview: number;
+  gateway: number;
+}
+const portsOf = (metadata: { gateway?: GatewayPorts }) => metadata.gateway;
+
+// Open the app from the preview server that forwards /v1 to this project's
+// gateway, so page and gateway share an origin.
+test.use({
+  baseURL: async ({ baseURL }, provide, info) => {
+    const ports = portsOf(info.project.metadata);
+    await provide(ports ? `http://127.0.0.1:${String(ports.preview)}` : baseURL);
+  },
+});
+
 interface Gateway {
   token: string;
   stop: () => Promise<void>;
@@ -24,8 +42,11 @@ const BIN =
 
 /** Starts the gateway on the port the preview server forwards /v1 to, and
  * reads the session token it prints once. */
-function startGateway(db: string, origin: string): Promise<Gateway> {
-  const port = process.env['VERIMAP_E2E_GATEWAY_PORT'] ?? '';
+function startGateway(
+  db: string,
+  origin: string,
+  port = process.env['VERIMAP_E2E_GATEWAY_PORT'] ?? '',
+): Promise<Gateway> {
   const child: ChildProcess = spawn(
     BIN,
     ['--db', db, '--bind', `127.0.0.1:${port}`, '--allow-origin', origin],
@@ -64,13 +85,28 @@ const expectedWhileDown = /WebSocket connection to .* failed|Failed to load reso
 test('a desktop and an emulated phone share one gateway scene through a disconnect', async ({
   page: desktop,
   browser,
+  baseURL: projectURL,
 }, info) => {
-  test.skip(info.project.name !== 'desktop-chromium', 'one run opens both viewers');
+  test.skip(
+    info.project.name === 'mobile-chromium',
+    'desktop-chromium already opens an emulated Pixel 7 in Chromium',
+  );
+  // The core worker opens the gateway stream, and Playwright 1.61.1's
+  // Firefox driver drops a worker's WebSocket handshake request (it has no
+  // page frame), then asserts on it in FFPage._onWebSocketOpened when the
+  // socket opens: the browser connection closes with "Error: Assertion
+  // error". Remove this when the pinned Playwright handles it.
+  test.skip(
+    info.project.name === 'desktop-firefox',
+    'Playwright 1.61.1 Firefox driver: "Error: Assertion error" in FFPage._onWebSocketOpened for a WebSocket opened by a worker',
+  );
   test.setTimeout(150_000);
-  const baseURL = String(info.project.use.baseURL);
+  const baseURL = String(projectURL);
+  const own = portsOf(info.project.metadata);
+  const port = own ? String(own.gateway) : undefined;
   const dir = mkdtempSync(join(tmpdir(), 'verimap-e2e-gateway-'));
   const db = join(dir, 'scene.sqlite3');
-  let gateway = await startGateway(db, baseURL);
+  let gateway = await startGateway(db, baseURL, port);
   const phoneContext = await browser.newContext({
     ...devices['Pixel 7'],
     baseURL,
@@ -136,7 +172,7 @@ test('a desktop and an emulated phone share one gateway scene through a disconne
     await expect(phone.getByTestId('selection-title')).toHaveText('Marker “Gate”');
 
     // Restarted on the same journal: both reconnect from their last event.
-    gateway = await startGateway(db, baseURL);
+    gateway = await startGateway(db, baseURL, port);
     for (const page of [desktop, phone]) {
       await expect(page.getByTestId('gateway-status')).toHaveText('Current', { timeout: 60_000 });
       await expect(annotation(page, /Gate/)).toBeVisible();

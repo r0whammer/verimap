@@ -10,6 +10,11 @@ const port = Number(process.env['VERIMAP_E2E_PORT'] ?? 4173);
 // start, so they inherit it.
 process.env['VERIMAP_E2E_GATEWAY_PORT'] ??= String(port + 1);
 const gatewayPort = Number(process.env['VERIMAP_E2E_GATEWAY_PORT']);
+// desktop-webkit runs that test too, against its own preview server and
+// gateway port (project metadata), so parallel engines never share a
+// gateway. port + 2 is left for the live server. Copies of the test in one
+// project (--repeat-each) share its port: run those with --workers=1.
+const webkitGateway = { preview: port + 3, gateway: port + 4 };
 const chromium = {
   launchOptions: {
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
@@ -42,13 +47,20 @@ export default defineConfig({
         launchOptions: { firefoxUserPrefs: { 'webgl.force-enabled': true } },
       },
     },
-    { name: 'desktop-webkit', use: { ...devices['Desktop Safari'] } },
+    {
+      name: 'desktop-webkit',
+      use: { ...devices['Desktop Safari'] },
+      metadata: { gateway: webkitGateway },
+    },
   ],
-  webServer: {
-    command: `pnpm exec vite preview --host 127.0.0.1 --port ${port} --strictPort`,
-    url: `http://127.0.0.1:${port}`,
+  webServer: [
+    { at: port, gateway: gatewayPort },
+    { at: webkitGateway.preview, gateway: webkitGateway.gateway },
+  ].map(({ at, gateway }) => ({
+    command: `pnpm exec vite preview --host 127.0.0.1 --port ${at} --strictPort`,
+    url: `http://127.0.0.1:${at}`,
     reuseExistingServer: !process.env['CI'],
     timeout: 30_000,
-    env: { VERIMAP_GATEWAY_URL: `http://127.0.0.1:${gatewayPort}` },
-  },
+    env: { VERIMAP_GATEWAY_URL: `http://127.0.0.1:${gateway}` },
+  })),
 });
