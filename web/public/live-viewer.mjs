@@ -43,6 +43,13 @@ if (depthButton && frames) {
   depthButton.onclick = () => frames.enableDepth(!depthActive);
 }
 const status = get('#status');
+const gap = get('#phone-gap');
+function showStatus(message) {
+  if (message === 'Live' && current?.paused) message = 'Phone paused';
+  else if (message === 'Live' && current?.waiting) message = 'Video stalled';
+  status.classList.toggle('live', message === 'Live');
+  status.textContent = message;
+}
 const code = get('#code');
 const stop = get('#stop');
 const retry = get('#retry');
@@ -132,6 +139,7 @@ function finish(message) {
   showCode();
   get('section').hidden = retry.hidden = false;
   get('h1').textContent = 'Session ended';
+  gap.hidden = true;
   status.classList.remove('live');
   status.textContent = message || 'Phone disconnected.';
 }
@@ -156,7 +164,10 @@ async function pair() {
         status.textContent = 'Waiting for phone…';
       },
       onStatus(message) {
-        if (current === session) status.textContent = message;
+        if (current === session) {
+          session.connection = message;
+          showStatus(message);
+        }
       },
       onStream(stream) {
         if (current !== session) return;
@@ -177,7 +188,13 @@ async function pair() {
         if (current === session) {
           depthButton.hidden = false;
           recording.attach(channel);
-          sensors.attach(channel);
+          sensors.attach(channel, (message, gapUs) => {
+            if (current !== session) return;
+            session.paused = message.state === 'paused';
+            gap.hidden = session.paused;
+            if (!session.paused) gap.textContent = 'Phone gap: ' + gapUs / 1000n + ' ms';
+            showStatus(session.connection ?? 'Live');
+          });
           session.detachMap?.();
           session.detachMap = attachLiveMap(channel, saving);
         } else channel.close();
@@ -190,11 +207,16 @@ async function pair() {
   }
 }
 
+video.onwaiting = () => {
+  if (!current || !video.srcObject || !video.currentTime) return;
+  current.waiting = true;
+  showStatus(current.connection ?? 'Live');
+};
 video.onplaying = () => {
   if (!video.srcObject) return;
   play.hidden = true;
-  status.classList.add('live');
-  status.textContent = 'Live';
+  if (current) current.waiting = false;
+  showStatus(current?.connection ?? 'Live');
 };
 play.onclick = () => video.play().catch(() => finish('Could not play video.'));
 stop.onclick = () => finish('Stopped on this desktop.');

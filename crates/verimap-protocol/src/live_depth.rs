@@ -104,6 +104,8 @@ pub enum LiveDepthRejectCode {
     NoHello,
     /// `t_us` earlier than the hello's.
     BeforeHello,
+    /// Paused, or capture could precede the latest resume.
+    VisibilityConflict,
     /// No admitted pose (GPS mode before a good fix), or the newest GPS
     /// pose is more than 2 s from the frame.
     NoPose,

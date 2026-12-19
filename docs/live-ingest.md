@@ -27,6 +27,7 @@ zeros). Every `t_us` is integer microseconds on the phone's monotonic
 | `gps` | `v`, `seq`, `t_us`, `fix_unix_ms`, `lat_deg`, `lon_deg`, `alt_ellipsoid_m` or null, `h_acc_m`, `v_acc_m` or null, `heading_deg` or null, `speed_mps` or null |
 | `orientation` | `v`, `seq`, `t_us`, `absolute`, `quat_xyzw` (`T_enu_from_device`) |
 | `motion` | `v`, `seq`, `t_us`, `accel_mps2` or null, `accel_incl_gravity_mps2` or null, `gyro_rps` or null, `interval_ms` |
+| `visibility` | `v`, `seq`, `t_us`, `state` (`paused` or `resumed`) |
 | `screen` | `v`, `seq`, `t_us`, `angle_deg` (0, 90, 180 or 270; anything else is `out_of_range`) |
 | `relative_pose` | `v`, `source` (`namespace:name`), `seq`, `t_us`, `tracking`, `reset`, `position_m` or null, `quat_xyzw` or null, `sigma_m` or null ([below](#relative-pose)) |
 
@@ -49,7 +50,7 @@ typed `LiveParseError` with a stable wire code:
 1. size ≤ 2048 bytes (`too_large`);
 2. JSON object with an integer `v` (`malformed`), `v` = 1
    (`unsupported_version`);
-3. `kind` is one of the six (`unknown_kind`);
+3. `kind` is listed above (`unknown_kind`);
 4. exact field set, types and arity (`malformed`; unknown fields are
    refused, nullable fields may be null or absent). JSON cannot carry
    NaN or infinity; a literal that overflows `f64` is `malformed`;
@@ -78,6 +79,12 @@ geometry crate's `1e-9` because browsers report rounded single-precision
 sensor fusion. After normalisation the value is within `1e-12` of unit.
 
 ## Sequencing (per source, `phone-perf` only)
+
+[Phone visibility changes](live-sensors.md#hiding-and-resuming-a-paired-phone)
+bound the interval used for sensor and depth pairing. They consume a
+sequence and increment `counts.visibility` without placing a pose.
+`visibility_conflict` rejects invalid transitions, samples outside the
+current interval and depth captures that could overlap the pause.
 
 `LiveSession` binds the first hello. An identical repeat is a duplicate;
 a different hello (another source, or the same source with another
@@ -151,6 +158,14 @@ repeat of the newest accepted sample is a duplicate; the same `seq` with
 other content is `conflicting_duplicate`; a lower `seq`, or a `t_us` not
 after the newest, is `out_of_order`. Late relative poses are refused, not
 kept as history, because a reset makes their frame ambiguous.
+
+**Pause and resume.** A relative pose measures a camera frame of the bound
+phone, on the same `phone-perf` clock as its
+[visibility](#sequencing-per-source-phone-perf-only) samples. While the page
+is paused, and after a resume for any `t_us` at or before the latest pause
+or resume, a pose is `visibility_conflict` (`t_us`) with no effect: no frame
+is captured while the page is hidden, and one stamped at the boundary could
+predate it. A pose's own `seq` is never compared with the phone's.
 
 **Tracking state.** `tracking` and `limited` carry a pose; `lost` carries
 none and is a distinct state in the status (`status.relative.tracking`).
@@ -307,7 +322,7 @@ When the inbox is full, room is made in this order:
 | 1 | oldest queued motion sample, else the incoming one | `shed_motion` | motion is retained only; no scene state depends on it |
 | 2 | oldest queued invalid message, else the incoming one | `shed_invalid` | it would only have been rejected |
 | 3 | oldest queued orientation, if a newer queued or incoming orientation supersedes it | `coalesced_orientation` | only the newest attitude sets the bearing; a fix may pair with a later orientation, or none |
-| 4 | the incoming message | `refused` | the inbox is full of hello, GPS, screen and unsuperseded orientation messages, which it never removes |
+| 4 | the incoming message | `refused` | the inbox is full of hello, GPS, visibility, screen and unsuperseded orientation messages, which it never removes |
 
 Every offered message is counted exactly once: `offered` = `queued` +
 `drained` + the five loss counters (a unit and a property test check this).
@@ -378,7 +393,7 @@ an 8 m minimum view, and labels a relative (non-compass) camera bearing as
 such; a GPS reference, if any, appears in the status. Outdoors the map waits
 for an altitude and a horizontal accuracy of 20 m or better. Changing the
 mode starts a fresh ingest for the same channel, replaying the remembered
-hello and newest screen message; earlier samples are not replayed.
+hello, latest pause and resume (if any), and current screen message. Earlier measurements are not replayed.
 
 Each sensor channel gets its own worker and `LiveIngest` session.
 The viewer forwards messages to the worker every 100 ms, or at once when

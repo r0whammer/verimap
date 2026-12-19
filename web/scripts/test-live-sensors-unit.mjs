@@ -9,6 +9,7 @@ import {
   truncateChars,
 } from '../public/live-sensors.mjs';
 import {
+  createSensorSetup,
   createSensorTracker,
   headingDeg,
   validateSensorMessage,
@@ -236,6 +237,34 @@ for (const [data, reason] of [
   assert.ok(tracker.receive(hello('b'), 3000));
   assert.ok(tracker.receive(at(0), 3000));
   assert.equal(tracker.snapshot(3000).orientation.count, 1);
+}
+// A pause is sequenced even under back-pressure. A recording or map
+// started mid-stream keeps the boundary, without a stale screen angle.
+{
+  const channel = fakeChannel();
+  const sender = createSensorSender(channel, { originMs: 0 });
+  sender.submit('screen', { angle_deg: 90 }, 1);
+  channel.bufferedAmount = 1_000_000;
+  sender.submit('visibility', { state: 'paused' }, 2);
+  sender.submit('visibility', { state: 'resumed' }, 12);
+  sender.submit('screen', { angle_deg: 0 }, 13);
+  const changes = [];
+  const tracker = createSensorTracker((m, gap) => changes.push([m.state, gap]));
+  const setup = createSensorSetup();
+  for (const text of channel.sent) {
+    assert.ok(tracker.receive(text, 0));
+    setup.receive(text);
+  }
+  assert.deepEqual(setup.messages(), [channel.sent[0], ...channel.sent.slice(2)]);
+  const transition = (state, t_us) =>
+    JSON.stringify({ v: 1, kind: 'visibility', seq: '4', t_us, state });
+  assert.ok(!tracker.receive(transition('resumed', '15000'), 1));
+  assert.ok(!tracker.receive(transition('paused', '10000'), 1));
+  assert.ok(!tracker.receive(transition('hidden', '15000'), 1));
+  assert.deepEqual(changes, [
+    ['paused', undefined],
+    ['resumed', 10000n],
+  ]);
 }
 console.log('Live sensor contract checks passed');
 
