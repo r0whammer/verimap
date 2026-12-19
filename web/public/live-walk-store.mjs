@@ -74,6 +74,22 @@ export function openWalk() {
   });
 }
 
+/** BroadcastChannel on which every committed change of the slot is announced. */
+export const CHANNEL = 'verimap-live-walk';
+
+// Tells the other pages and workers of this origin that the slot changed:
+// `{ walk }` names the walk now saved, or is null after a discard. Pages
+// re-read the slot rather than trust the message.
+function announce(walk) {
+  try {
+    const channel = new BroadcastChannel(CHANNEL);
+    channel.postMessage({ walk });
+    channel.close();
+  } catch {
+    // No BroadcastChannel: pages still re-read the slot when shown again.
+  }
+}
+
 /** A refused write or discard: the slot no longer holds the expected head. */
 export function conflict() {
   const error = Error('The saved walk changed in another tab. Reload to continue.');
@@ -81,19 +97,64 @@ export function conflict() {
   return error;
 }
 
-// Structural equality of two stored (structured-clone) values. Used for a
-// damaged head, which has no fields this format can rely on.
-function equal(a, b) {
+// Bytes of an ArrayBuffer or of a view of one.
+const bytesOf = (value) =>
+  ArrayBuffer.isView(value)
+    ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    : new Uint8Array(value);
+
+/**
+ * Structural equality of two stored (structured-clone) values, used for a
+ * damaged head, which has no fields this format can rely on. Every kind of
+ * value is compared by its contents: Map and Set entries in order (a clone
+ * keeps insertion order), dates and boxed primitives by value, buffers and
+ * typed arrays byte for byte. A value whose contents cannot be read here
+ * (Blob, File, ImageData, …) never equals another, so a discard checked
+ * against it is refused rather than allowed on a guess.
+ */
+export function equal(a, b, seen = new Map()) {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   const tag = Object.prototype.toString.call(a);
   if (tag !== Object.prototype.toString.call(b)) return false;
-  if (tag !== '[object Object]' && tag !== '[object Array]') return String(a) === String(b);
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && equal(a[key], b[key]))
-  );
+  // A clone may be cyclic: a pair already under comparison is decided by
+  // the comparison in progress.
+  if (seen.get(a) === b) return true;
+  seen.set(a, b);
+  const same = (x, y) => equal(x, y, seen);
+  switch (tag) {
+    case '[object Object]':
+    case '[object Array]': {
+      const keys = Object.keys(a);
+      return (
+        keys.length === Object.keys(b).length &&
+        keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]))
+      );
+    }
+    case '[object Map]':
+    case '[object Set]': {
+      if (a.size !== b.size) return false;
+      const right = [...b.entries()];
+      return [...a.entries()].every(
+        ([key, value], i) => same(key, right[i][0]) && same(value, right[i][1]),
+      );
+    }
+    case '[object Date]':
+    case '[object Number]':
+    case '[object String]':
+    case '[object Boolean]':
+    case '[object BigInt]':
+      return Object.is(a.valueOf(), b.valueOf());
+    case '[object RegExp]':
+      return a.source === b.source && a.flags === b.flags;
+    case '[object Error]':
+      return a.name === b.name && a.message === b.message && same(a.cause, b.cause);
+    default: {
+      if (!(a instanceof ArrayBuffer || ArrayBuffer.isView(a))) return false;
+      const [x, y] = [bytesOf(a), bytesOf(b)];
+      return x.length === y.length && x.every((byte, i) => byte === y[i]);
+    }
+  }
 }
 
 // Whether the stored head is the one a writer last saw: null for an empty
@@ -128,7 +189,10 @@ export function writeWalk(db, { before, after, batches, replace }) {
     const store = tx.objectStore(STORE);
     const read = store.get(0);
     let refused;
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      announce(after.walk);
+      resolve();
+    };
     tx.onabort = () => reject(refused ?? tx.error ?? Error('Saving the walk was aborted.'));
     read.onsuccess = () => {
       try {
@@ -155,7 +219,10 @@ export function clearWalk(db, expected) {
     const store = tx.objectStore(STORE);
     const read = store.get(0);
     let refused;
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      announce(null);
+      resolve();
+    };
     tx.onabort = () => reject(refused ?? tx.error ?? Error('Discarding the walk was aborted.'));
     read.onsuccess = () => {
       if (!same(read.result, expected)) {

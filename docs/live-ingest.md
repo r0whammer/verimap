@@ -474,8 +474,8 @@ an explicitly unsaved session. The 32 MiB budget (the recording limit) does
 the same. A write refused because another tab changed the slot is different:
 what this walk wrote may be gone, so the line says `NOT SAVED: The saved walk
 changed in another tab. … Nothing from this map is saved in this browser`,
-and the saved-walk panel stops describing a saved walk until a reload. If
-storage cannot be opened, new maps run labelled `Not saved`.
+and the saved-walk panel re-reads the slot and describes what IndexedDB
+holds now. If storage cannot be opened, new maps run labelled `Not saved`.
 
 After a reload a stored walk is offered, never opened or replaced
 automatically. **View saved walk** stops pairing and re-executes every step in a
@@ -501,6 +501,18 @@ same stored value), so a stale tab cannot discard a newer walk. Changing the map
 walk starts a new walk that replaces it. **Download saved inputs** writes the
 steps as a `verimap-map-inputs` v1 file for `replay-map-inputs.mjs`.
 
+The saved-walk status describes the slot, not a claim from an earlier read.
+A discard or a completed write announces the change on a `BroadcastChannel`
+(`verimap-live-walk`); every page of this origin re-reads IndexedDB and
+updates `#saved-walk-status`. The same re-read runs when the page is shown
+again or focused, in case an announcement was missed. Discarding on the page
+that is still saving stops that map claiming anything: the save line says
+`NOT SAVED` and later drains are not written. A damaged head is compared by
+contents (`equal()` in `live-walk-store.mjs`): Map and Set entries, typed
+arrays and dates, not `String()` of the objects. A value whose contents
+cannot be read (Blob, File, …) never equals another, so a discard is refused
+rather than allowed on a guess.
+
 Limits: restore re-executes the whole walk; there are no checkpoints, so a
 walk near 32 MiB takes as long to restore as its depth frames take to fuse.
 The saved data includes location and room layout in clear text in the
@@ -517,7 +529,13 @@ IndexedDB transaction to check the line says `Saving…` while new cells are
 drawn, refuses heads with a false batch or depth-frame count, refuses a
 stale tab's discard of a damaged head after another tab saved a new walk,
 starts a map before the slot read completes, and replays the downloaded
-saved inputs with `replay-map-inputs.mjs`. Not tested
+saved inputs with `replay-map-inputs.mjs`. It also checks that a discard on
+the saving page, or in another tab, updates every panel without a reload;
+that an unannounced clear is seen when the page is shown again; and that a
+walk positioned by the synthetic relative-pose fixture
+(`fixtures/live-relative-pose-v1`) restores to the same scene hash and
+trail. `web/scripts/test-live-walk-unit.mjs` (part of `pnpm test`) checks
+`equal()`, `slot()` and `reconcile()`. Not tested
 with a phone-paired real walk or in browsers other than Chromium.
 
 ## Depth frames
