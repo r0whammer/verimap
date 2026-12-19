@@ -81,6 +81,7 @@ function createSaver(mode, { state, before }) {
     globalThis.postMessage({
       type: 'save',
       state,
+      walk,
       head,
       reason,
       held: steps.length,
@@ -130,7 +131,9 @@ function createSaver(mode, { state, before }) {
         batches: [batch],
         replace: !head,
       });
-      head = after;
+      // A walk the viewer declared lost meanwhile claims nothing, even if
+      // this write was ordered before the change it saw.
+      if (!conflict) head = after;
       // Saving may have been stopped while this batch was written.
       report(state === 'save' ? { state: steps.length ? 'saving' : 'saved' } : {});
     } catch (error) {
@@ -168,8 +171,16 @@ function createSaver(mode, { state, before }) {
       } else report();
     },
     // From hold: save (replacing `before`). From hold or save: stop saving;
-    // what was already written stays saved.
+    // what was already written stays saved. `lost` (while saving): the
+    // viewer saw the slot discarded or replaced, so nothing this walk wrote
+    // is claimed as saved any more, as after a refused write.
     set(next, before, why) {
+      if (next === 'lost' && state === 'save') {
+        conflict = true;
+        head = null;
+        stop('failed', String(why ?? 'The saved walk changed.').slice(0, 200));
+        return;
+      }
       if (next === 'save' && state === 'hold') {
         expected = before ?? null;
         state = 'save';
