@@ -570,12 +570,34 @@ Phone-path tracking: #63. Simulated LiDAR
   segment, and shows tracking loss as its own state; depth frames during a
   loss are refused. The desktop page can inject them
   (`injectRelativePose`). Rust tests and `test-live-map.mjs` (a synthetic
-  walk moving the indoor trail) cover it. Limits: no estimator exists yet
-  (#106), so only the synthetic fixture produces them; the producer's yaw
+  walk moving the indoor trail) cover it. Limits: the only estimator is the
+  experimental desktop spike (next item), untested on real video; the producer's yaw
   is assumed to match the scene axes; a reset assumes no motion since the
   last pose; the quaternion is reported but depth still uses the phone
   orientation; outdoors they are not placed; not tested with any real VIO
   output or device.
+- [Desktop visual odometry spike](live-vo.md) (#106, experimental, off by
+  default): a checkbox in the map panel runs sparse floor-feature tracking
+  (Shi–Tomasi corners, pyramidal Lucas–Kanade, floor-plane depth from the
+  phone orientation and declared camera height, RANSAC translation with a
+  small orientation correction) in a worker on the frame tap and injects
+  `relative_pose` samples stamped with the frame's phone capture time;
+  Rust validates and places them. It reports `lost` instead of inventing
+  motion, and caps CPU (5 frames/s, one frame in flight, drops rather than
+  queues). Verified only on synthetic rendered frames: a 5.04 m walk stays
+  within the documented bound (final error ≤ 5 % of path, every pose
+  ≤ 0.25 m; measured 0.4 %) in `test-live-vo-unit.mjs`, and
+  `test-live-vo.mjs` (headless Chromium, real workers and WASM core) shows
+  the trail moving only while it is on. A refused or inbox-dropped loss is
+  retried with its original timestamp; a phone pause queues resume before
+  the closing loss, stamped after resume so delayed depth is not placed.
+  An in-flight pose from before the pause is dropped, and the VO line
+  shows `lost` after that close. A worker crash during that pause still
+  delivers the held loss on resume. A map mode change stops that
+  estimator on the old session and does not replay its poses onto the
+  replacement map. ~50–75 ms per frame on WSL2. Not
+  SLAM: no loop closure, drift grows, scale depends on a flat textured
+  floor and the declared height. **Untested on a real phone or real video.**
 - [Live walk recording and replay](live-recording.md) (part of #30, #31):
   A separate [map input capture](live-recording.md#verify-a-depth-map-offline)
   preserves the order of sensor batches, depth frames and inbox drains.

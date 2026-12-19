@@ -1,5 +1,6 @@
 /* global document, Worker */
 import { createSensorSetup } from './live-sensors-view.mjs';
+import { createVoController, voSummary } from './live-vo-client.mjs';
 // The live server serves the local Cesium distribution. Defer loading it
 // until a pose is admitted, so video still works without map assets.
 let bundle;
@@ -37,6 +38,33 @@ const RECEIVE_LATENCY_US = 80_000;
 const RECEIVE_UNCERTAINTY_US = 150_000;
 
 /**
+ * Phone `phone-perf` capture time of a frame tap frame in µs, with its
+ * uncertainty, or undefined before the phone clock is mapped.
+ */
+export function phoneFrameTime(time = {}) {
+  let tUs, uncertaintyUs;
+  if (Number.isSafeInteger(time.phoneCaptureUs)) {
+    tUs = time.phoneCaptureUs;
+    uncertaintyUs = time.clockUncertaintyUs ?? RECEIVE_UNCERTAINTY_US;
+  } else if (Number.isSafeInteger(time.phoneReceiveUs)) {
+    tUs = time.phoneReceiveUs - RECEIVE_LATENCY_US;
+    uncertaintyUs = (time.clockUncertaintyUs ?? 0) + RECEIVE_UNCERTAINTY_US;
+  } else return undefined;
+  return tUs < 0 ? undefined : { tUs, uncertaintyUs };
+}
+
+/** The frame's calibrated pinhole, or one with the assumed field of view. */
+export function frameCamera(frame) {
+  if (frame.camera) return { camera: frame.camera, fovAssumed: false };
+  const focal =
+    Math.max(frame.width, frame.height) / (2 * Math.tan((ASSUMED_LONG_FOV_DEG * Math.PI) / 360));
+  return {
+    camera: { fx: focal, fy: focal, cx: frame.width / 2, cy: frame.height / 2 },
+    fovAssumed: true,
+  };
+}
+
+/**
  * The core's depth frame for one depth result, or the reason it can't be
  * built. Scale and placement are decided in Rust; this only packages the
  * pooled grid with its time and pinhole at grid resolution.
@@ -45,23 +73,10 @@ export function depthFrame(result, frame, { counter, cameraHeightM }) {
   const grid = result?.grid;
   if (!grid || !(grid.values?.length === grid.width * grid.height))
     return { skip: 'no depth grid' };
-  const t = frame?.time ?? {};
-  let tUs, uncertaintyUs;
-  if (Number.isSafeInteger(t.phoneCaptureUs)) {
-    tUs = t.phoneCaptureUs;
-    uncertaintyUs = t.clockUncertaintyUs ?? RECEIVE_UNCERTAINTY_US;
-  } else if (Number.isSafeInteger(t.phoneReceiveUs)) {
-    tUs = t.phoneReceiveUs - RECEIVE_LATENCY_US;
-    uncertaintyUs = (t.clockUncertaintyUs ?? 0) + RECEIVE_UNCERTAINTY_US;
-  } else return { skip: 'waiting for the phone clock' };
-  if (tUs < 0) return { skip: 'waiting for the phone clock' };
-  let camera = frame.camera;
-  const fovAssumed = !camera;
-  if (!camera) {
-    const focal =
-      Math.max(frame.width, frame.height) / (2 * Math.tan((ASSUMED_LONG_FOV_DEG * Math.PI) / 360));
-    camera = { fx: focal, fy: focal };
-  }
+  const time = phoneFrameTime(frame?.time);
+  if (!time) return { skip: 'waiting for the phone clock' };
+  const { tUs, uncertaintyUs } = time;
+  const { camera, fovAssumed } = frameCamera(frame);
   return {
     json: JSON.stringify({
       v: 1,
@@ -466,11 +481,21 @@ export function saveSummary(report) {
  * Attaches the map to a sensor channel. `save()` gives the worker's save
  * options for each new map and `onSave(report, map)` receives its save
  * reports (live-walk.mjs). With `restore`, the saved walk is re-executed
- * read-only instead and `channel` is ignored.
+ * read-only instead and `channel` is ignored. `createVo` makes the visual
+ * odometry controller (tests wrap it). `onVisibility` receives the Rust
+ * phone boundary; `onError` reports a stopped map.
  */
 export function attachLiveMap(
   channel,
-  { replay = false, restore = false, save, onSave, onVisibility, onError } = {},
+  {
+    replay = false,
+    restore = false,
+    save,
+    onSave,
+    onVisibility,
+    onError,
+    createVo = createVoController,
+  } = {},
 ) {
   const panel = document.querySelector('#map-panel');
   const saveLine = document.querySelector('#map-save');
@@ -506,6 +531,7 @@ export function attachLiveMap(
     timer,
     phone,
     pendingMode,
+    modeSwitching = false,
     saveSettled = true,
     settlePosted = false,
     boundaryPosted = 0,
@@ -529,6 +555,12 @@ export function attachLiveMap(
   const path = [];
   const chunks = new Map();
   let trace;
+  const voBox = document.querySelector('#map-vo');
+  const voLine = document.querySelector('#map-vo-status');
+  let vo,
+    voStopping,
+    voSeq = 0;
+  if (voBox) voBox.disabled = replay || restore;
   function stopWorker() {
     trace?.end();
     trace = undefined;
@@ -584,6 +616,70 @@ export function attachLiveMap(
     worker.postMessage({ type: 'init', mode, trace: !!trace, save: options, phone });
     if (walkSave) walkSave.disabled = false;
     flush();
+    // A new core session: a new relative pose producer sequence.
+    disposeVo();
+    voSeq = 0;
+    startVo();
+  }
+  // EXPERIMENTAL visual odometry (docs/live-vo.md), off unless #map-vo is
+  // checked. Its relative poses join the sensor stream like any producer's.
+  function startVo() {
+    if (closed || vo || !voBox?.checked) return;
+    if (replay || restore) {
+      voLine.textContent = 'Visual odometry needs live video.';
+      return;
+    }
+    if (mode !== 'local') {
+      voLine.textContent = 'Visual odometry (experimental) works only in the indoor map.';
+      return;
+    }
+    const own = createVo({
+      firstSeq: voSeq,
+      holdLosses: true,
+      inject: relativePose,
+      onUpdate(summary) {
+        // While stopping, its retries and their outcome still show.
+        if (vo !== own && voStopping !== own) return;
+        voSeq = summary.nextSeq;
+        voLine.textContent = voSummary(summary);
+      },
+    });
+    vo = own;
+    voLine.textContent = 'Visual odometry (experimental): waiting for video frames.';
+  }
+  function stopVo() {
+    const own = vo;
+    vo = undefined;
+    if (!own) {
+      voLine.textContent = '';
+      return;
+    }
+    voLine.textContent = 'Visual odometry off: stopping…';
+    voStopping = own;
+    const current = generation;
+    void own.stop().then(() => {
+      if (voStopping !== own) return;
+      voStopping = undefined;
+      if (current !== generation) return;
+      const last = own.summary();
+      voSeq = Math.max(voSeq, last.nextSeq);
+      voLine.textContent = last.lossUndelivered
+        ? 'Visual odometry off; loss not delivered: the map may hold the last pose.'
+        : 'Visual odometry off; the trail holds still.';
+      // A mode switch restarts VO only after the replacement session starts.
+      if (pendingMode) switchWhenDrained();
+      else if (!modeSwitching) startVo();
+    });
+  }
+  function disposeVo() {
+    vo?.dispose();
+    voStopping?.dispose();
+    vo = voStopping = undefined;
+    if (voLine) voLine.textContent = '';
+  }
+  function toggleVo() {
+    if (!voBox.checked) stopVo();
+    else if (!voStopping) startVo();
   }
   function flush() {
     if (!worker || !batch.length) return;
@@ -595,11 +691,14 @@ export function attachLiveMap(
     if (closed) return;
     closed = true;
     clearInterval(timer);
+    disposeVo();
     stopWorker();
     select.disabled = true;
     if (restore && saveLine && !error) saveLine.textContent = '';
     if (walkSave) walkSave.disabled = true;
     select.removeEventListener('change', change);
+    voBox?.removeEventListener('change', toggleVo);
+    if (voBox) voBox.disabled = true;
     heightInput?.removeEventListener('change', saveHeight);
     channel.removeEventListener('message', receive);
     channel.removeEventListener('close', disconnect);
@@ -622,13 +721,19 @@ export function attachLiveMap(
   function change() {
     flush();
     select.disabled = true;
+    modeSwitching = true;
     pendingMode = [];
+    // Stop the old session's VO first. Its closing loss belongs to the old
+    // worker, not the replacement map.
+    if (vo) stopVo();
     saveSettled = !worker;
     settlePosted = false;
     switchWhenDrained();
   }
   function switchWhenDrained() {
     if (!pendingMode) return;
+    // Wait until the old estimator has delivered its closing loss.
+    if (voStopping) return;
     // Offer acks are not enough: saver.add() runs only after the drain that
     // reports them, and a stale inbox.queued can still look empty.
     if (posted !== acked || inbox?.queued) return;
@@ -646,7 +751,18 @@ export function attachLiveMap(
     mode = select.value === 'gps' ? 'gps' : 'local';
     saveMode(mode);
     start();
-    for (const data of held) receive({ data });
+    modeSwitching = false;
+    for (const data of held) {
+      // Phone messages wait for the new session. Desktop VO poses belong
+      // to the old producer and must not be replayed.
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed?.kind === 'relative_pose' && parsed.source === 'desktop-vio:frame-tap') continue;
+      } catch {
+        // receive() already ignores malformed payloads.
+      }
+      receive({ data });
+    }
   }
   function receive({ data }) {
     // The sensor panel counts invalid and oversized wire payloads.
@@ -673,8 +789,21 @@ export function attachLiveMap(
       boundaryPosted = posted + 1;
       if (depthHeld !== undefined) depthStalled += 1;
       depthHeld = undefined;
+      const notifyVo = () => {
+        try {
+          (vo ?? voStopping)?.visibility(JSON.parse(data));
+        } catch {
+          // The sensor panel already counted a malformed payload.
+        }
+      };
+      // Pause: stop VO before the boundary is queued, so a pose cannot
+      // follow it. Resume: queue the boundary first. Rust refuses a loss
+      // while the session is still paused, even if the loss is stamped
+      // after the upcoming resume time.
+      if (transition === 'paused') notifyVo();
       posted += 1;
       worker.postMessage({ type: 'visibility', messages: [data] });
+      if (transition !== 'paused') notifyVo();
       return;
     }
     batch.push(data);
@@ -815,6 +944,12 @@ export function attachLiveMap(
       detach('Map stopped: ' + data.code);
       return;
     }
+    if (data.type === 'vo-offered') {
+      const target = vo ?? voStopping;
+      if (data.refused?.length) for (const message of data.refused) target?.refused(message);
+      else target?.confirm();
+      return;
+    }
     if (data.type === 'save') {
       if (saveLine) {
         saveLine.textContent = saveSummary(data);
@@ -899,6 +1034,7 @@ export function attachLiveMap(
       lastOrientation = performance.now();
       relative = mode === 'local' && !data.orientation.absolute;
       heading = bearing(data.orientation, mode === 'local');
+      vo?.orientation(data.orientation);
     }
     if (data.poses.length) {
       anchor = data.status.anchor;
@@ -917,6 +1053,7 @@ export function attachLiveMap(
   }
   heightInput?.addEventListener('change', saveHeight);
   select.addEventListener('change', change);
+  voBox?.addEventListener('change', toggleVo);
   channel.addEventListener('message', receive);
   channel.addEventListener('close', disconnect);
   start();
@@ -969,21 +1106,39 @@ export function attachLiveMap(
   // produced on this desktop, for example by an estimator on the frame tap,
   // join the sensor stream here and reach the core's bounded inbox in order.
   // Returns false when the map is closed or the transport is full.
-  disconnect.relativePose = (text) => {
+  function relativePose(text) {
     if (closed || !worker || typeof text !== 'string' || text.length > 2048) return false;
-    if (pendingMode) {
-      if (pendingMode.length >= TRANSIT_LIMIT) return false;
-      pendingMode.push(text);
-      return true;
-    }
+    // During a mode switch the current worker is still the old session.
+    // Do not hold desktop VO poses for replay onto the replacement map.
     if (posted - acked + batch.length >= TRANSIT_LIMIT) {
       dropped += 1;
       return false;
     }
     batch.push(text);
-    if (batch.length >= POST_BATCH) flush();
+    // Losses must reach the inbox before a later depth frame, and the
+    // controller waits for the worker's offer result.
+    flush();
+    return true;
+  }
+  disconnect.relativePose = relativePose;
+  // Frame tap frames for the experimental visual odometry, only while it is
+  // on (the tap copies pixels only when this says so). The frame's pixels
+  // are transferred to the estimator worker. A crashed estimator wants none.
+  disconnect.wantsFrames = () => !closed && !pendingMode && !!vo?.alive();
+  disconnect.videoFrame = (frame) => {
+    if (closed || pendingMode || !vo?.alive() || !frame?.image) return false;
+    vo.frame({
+      image: frame.image.data ?? frame.image,
+      width: frame.width,
+      height: frame.height,
+      camera: frameCamera(frame).camera,
+      tUs: phoneFrameTime(frame.time)?.tUs,
+      heightM: cameraHeight(heightInput),
+    });
     return true;
   };
+  // Admitted positions on the drawn trail (scene millimetres), for tests.
+  disconnect.trail = () => path.map((pose) => pose.position);
   // Messages waiting for the worker, so a replay can pace itself.
   disconnect.pending = () => pendingMode?.length ?? batch.length;
   // Changes the current map's saving (live-walk.mjs).

@@ -24,6 +24,8 @@ import {
 // drained per task, so a slow drain backs input up in Rust, where it is shed
 // by meaning and counted, not in this worker. Each answer carries `acked` and
 // `depthAcked`: messages and depth frames taken off the transport so far.
+// A batch that contains a `relative_pose` loss also answers
+// `{ type: 'vo-offered', refused }`: those losses the inbox did not queue.
 //
 // { type: 'init', restore: true } instead re-executes the saved walk
 // (docs/live-ingest.md#saved-walk) and accepts no input.
@@ -430,7 +432,20 @@ globalThis.onmessage = ({ data }) => {
       } else {
         const messages = Array.isArray(data?.messages) ? data.messages : [];
         offers?.push(messages);
-        const queued = ingest.offer(messages);
+        const refused = [];
+        let queued = 0;
+        let sawVoLoss = false;
+        for (const text of messages) {
+          const ok = ingest.offer([text]) > 0;
+          if (ok) queued += 1;
+          else refused.push(text);
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed?.kind === 'relative_pose' && parsed.tracking === 'lost') sawVoLoss = true;
+          } catch {
+            // Invalid payloads are counted by the inbox, not here.
+          }
+        }
         const visibility =
           data.type === 'visibility' ||
           messages.some((text) => {
@@ -446,6 +461,17 @@ globalThis.onmessage = ({ data }) => {
             code: 'visibility change refused by full inbox',
           });
           return;
+        }
+        if (sawVoLoss) {
+          const refusedLosses = refused.filter((text) => {
+            try {
+              const parsed = JSON.parse(text);
+              return parsed?.kind === 'relative_pose' && parsed.tracking === 'lost';
+            } catch {
+              return false;
+            }
+          });
+          globalThis.postMessage({ type: 'vo-offered', refused: refusedLosses });
         }
         acked += messages.length;
       }

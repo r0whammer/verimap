@@ -125,10 +125,11 @@ accepted orientation or GPS fix advances it with an ordinary
 ## Relative pose
 
 `relative_pose` carries a pose from an external relative pose product: the
-desktop visual odometry estimator planned in #106, or a future VIO app on
-the phone. No estimator exists in this repository yet; the only producer
-today is the synthetic fixture
-[`fixtures/live-relative-pose-v1`](../fixtures/live-relative-pose-v1/README.md).
+experimental [desktop visual odometry spike](live-vo.md) (#106, off by
+default, untested on a real phone), or a future VIO app on the phone. The
+synthetic fixture
+[`fixtures/live-relative-pose-v1`](../fixtures/live-relative-pose-v1/README.md)
+is the other producer.
 
 ```json
 {"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap","seq":"0","t_us":"7300000","tracking":"tracking","reset":false,"position_m":[0.2,0,0],"quat_xyzw":[0,0,0,1],"sigma_m":0.05}
@@ -405,8 +406,10 @@ mode drains outstanding sensor messages, then starts a fresh ingest for
 the same channel. The viewer transfers Rust's `status.phone` through
 `LiveIngest.restorePhone` before replaying the hello and current screen
 message. A later pause can still use a fix accepted before the switch.
-The transfer itself never anchors or moves the new map. Messages arriving
-during the switch wait in order, up to the 4096-message transport limit.
+The transfer itself never anchors or moves the new map. Phone messages
+arriving during the switch wait in order, up to the 4096-message
+transport limit. Desktop visual-odometry poses are not held for that
+replay: they belong to the old session.
 
 Each sensor channel gets its own worker and `LiveIngest` session.
 The viewer forwards messages to the worker every 100 ms, or at once when

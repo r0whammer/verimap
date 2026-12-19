@@ -159,8 +159,26 @@ try {
     const { createFrameTap } = await import('/live-frames.mjs');
     let concurrent = 0;
     let maxConcurrent = 0;
+    // A sampler (the visual odometry hook) that asks only for the first 2 s.
+    let wanted = true;
+    let taken = 0;
+    let ownPixels = true;
+    let lastImage;
+    setTimeout(() => (wanted = false), 2000);
     const tap = createFrameTap(globalThis.sink, {
       maxFps: 20,
+      sampler: {
+        wants: () => wanted,
+        take(frame) {
+          taken++;
+          if (
+            frame.image === lastImage ||
+            !(frame.image.data.length === frame.width * frame.height * 4)
+          )
+            ownPixels = false;
+          lastImage = frame.image;
+        },
+      },
       processor: {
         name: 'slow',
         async process() {
@@ -181,6 +199,9 @@ try {
       sampled: s.sampled,
       meanLatencyMs: s.meanLatencyMs,
       maxConcurrent,
+      taken,
+      sampledOut: s.sampledOut,
+      ownPixels,
     };
   });
   const slow = results.slow;
@@ -189,6 +210,10 @@ try {
   assert.ok(slow.dropped > 0, 'busy frames counted as dropped');
   assert.equal(slow.sampled, slow.processed + slow.dropped);
   assert.ok(slow.meanLatencyMs >= 395);
+  // The sampler gets frames the busy processor drops, until it stops asking.
+  assert.equal(slow.taken, slow.sampledOut);
+  assert.ok(slow.taken > slow.processed && slow.taken < slow.sampled, `sampler took ${slow.taken}`);
+  assert.ok(slow.ownPixels, 'each sampled frame has its own pixels');
 
   // 3. Test the depth UI over the live sink, including aborting a load.
   await desktop.evaluate(async () => {

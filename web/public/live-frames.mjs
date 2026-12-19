@@ -91,6 +91,7 @@ export function createFrameTap(video, options = {}) {
     rateSkipped: 0, // not sampled because of the rate cap (expected, not a drop)
     sampled: 0, // passed the rate cap
     dropped: 0, // sampled while the processor was busy: discarded
+    sampledOut: 0, // also handed to the sampler (experimental visual odometry)
     processed: 0,
     errors: 0,
     lastLatencyMs: undefined,
@@ -125,11 +126,13 @@ export function createFrameTap(video, options = {}) {
     }
     lastAccepted = now;
     stats.sampled++;
-    if (!processor) return; // none selected (e.g. still loading): nothing to drop
-    if (busy) {
-      stats.dropped++;
-      return;
-    }
+    // A second consumer (the experimental visual odometry) gets every
+    // sampled frame while it asks, independent of the processor being busy.
+    const sample = options.sampler?.wants() === true;
+    const process = !!processor && !busy;
+    if (processor && busy) stats.dropped++;
+    // No processor selected (e.g. still loading): nothing to drop.
+    if (!process && !sample) return;
     const size = fitWithin(video.videoWidth, video.videoHeight, config.maxWidth, config.maxHeight);
     if (!canvas || canvas.width !== size.width || canvas.height !== size.height) {
       canvas = makeCanvas(size.width, size.height);
@@ -147,8 +150,9 @@ export function createFrameTap(video, options = {}) {
       presentedFrames: finite(metadata?.presentedFrames),
     };
     Object.assign(time, clockForStream(video.srcObject)?.frameTime(time));
-    /** @type {TapFrame} */
-    const frame = {
+    // Each consumer gets its own pixels (the sampler may transfer them).
+    /** @returns {TapFrame} */
+    const describe = () => ({
       index: stats.processed + stats.errors,
       image: context.getImageData(0, 0, size.width, size.height),
       width: size.width,
@@ -158,10 +162,14 @@ export function createFrameTap(video, options = {}) {
       sourceHeight: video.videoHeight,
       source: metadata ? 'rvfc' : 'timer',
       time,
-    };
-    stats.source = frame.source;
+    });
+    stats.source = metadata ? 'rvfc' : 'timer';
     stats.lastTime = time;
-    void run(processor, frame);
+    if (sample) {
+      stats.sampledOut++;
+      options.sampler.take(describe());
+    }
+    if (process) void run(processor, describe());
   }
 
   async function run(target, frame) {
@@ -428,6 +436,7 @@ export function mountFrameTap(container, video, { extraProcessors = {}, ...optio
       `cap ${tap.config.maxFps} fps · ${tap.config.maxWidth}×${tap.config.maxHeight} · ${s.source ?? '—'}`,
       `processed ${s.fps.toFixed(1)} fps · total ${s.processed}`,
       `dropped (busy) ${s.dropped} · rate-skipped ${s.rateSkipped} · errors ${s.errors}`,
+      s.sampledOut ? `also to visual odometry ${s.sampledOut}` : '',
       `latency last ${formatMs(s.lastLatencyMs)} · mean ${formatMs(s.meanLatencyMs)} · max ${formatMs(s.maxLatencyMs)}`,
       `mediaTime ${t.mediaTime?.toFixed(3) ?? '—'} s · rtp ${t.rtpTimestamp ?? '—'}`,
       `capture−receive ${t.captureTime !== undefined && t.receiveTime !== undefined ? (t.receiveTime - t.captureTime).toFixed(1) + ' ms' : '—'}`,
@@ -468,12 +477,13 @@ export const DEPTH_LABEL = 'Depth (experimental, local model)';
 export function attachLiveFrames(
   video,
   container = document.getElementById('frame-tap'),
-  { onResult, onDepthState } = {},
+  { onResult, onDepthState, sampler } = {},
 ) {
   if (!container) return undefined;
   const mounted = mountFrameTap(container, video, {
     onResult,
     onDepthState,
+    sampler,
     extraProcessors: {
       [DEPTH_LABEL]: async ({ signal }) =>
         (await import('./live-depth.mjs')).createDepthProcessor({ signal }),
