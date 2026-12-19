@@ -1,12 +1,14 @@
 //! The scene store: the reducer that applies committed events to scene
 //! state. Every object write goes through the kernel's revision rules
-//! (`slot_upsert`, `slot_delete`); `docs/verification.md` says which of
+//! (`slot_upsert`, `slot_delete`, and `chunk_replace` for chunk
+//! replacements); `docs/verification.md` says which of
 //! their properties are proved.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use verimap_kernel::{
-    ClockUpdate, Decision, Slot, advance_clock, next_sequence, slot_delete, slot_upsert,
+    ChunkReplace, ChunkReplacement, ClockUpdate, Decision, Slot, advance_clock, chunk_replace,
+    next_sequence, slot_delete, slot_upsert,
 };
 
 use crate::{
@@ -606,17 +608,20 @@ impl SceneStore {
                 EventPayload::ChunkReplaced { chunk },
                 Provenance::Operator | Provenance::Observation(_),
             ) => {
-                self.check_time(event, self.tick)?;
-                if !chunk.id().intersects_xy(self.site.bounds()) {
-                    return Err(ApplyError::ChunkOutsideSite { id: chunk.id() });
-                }
                 let id = chunk.id();
                 let current = self.chunks.get(&id);
                 let same_content = current
                     .and_then(Record::live)
                     .is_some_and(|(_, stored)| stored == chunk);
-                let t = slot_upsert(Record::slot(current), seq, same_content);
-                let revision = applied_chunk(&id, t.decision, t.slot)?;
+                let r = chunk_replace(
+                    Record::slot(current),
+                    seq,
+                    self.tick,
+                    event.tick,
+                    id.intersects_xy(self.site.bounds()),
+                    same_content,
+                );
+                let revision = replaced_chunk(&id, r, self.tick, event.tick)?;
                 Ok(Plan::Chunk {
                     id,
                     record: Record::Live {
@@ -681,10 +686,21 @@ fn deleted(id: &ObjectId, decision: Decision, slot: Slot) -> Result<u64, ApplyEr
     }
 }
 
-fn applied_chunk(id: &ChunkId, decision: Decision, slot: Slot) -> Result<u64, ApplyError> {
-    match (decision, slot) {
-        (Decision::Apply, Slot::Live { revision }) => Ok(revision),
-        (decision, _) => Err(chunk_refused(id, decision)),
+/// The revision of an accepted chunk replacement, or why the kernel's
+/// `chunk_replace` refused it (docs/verification.md row 6b).
+fn replaced_chunk(
+    id: &ChunkId,
+    r: ChunkReplacement,
+    expected: u64,
+    found: u64,
+) -> Result<u64, ApplyError> {
+    match (r.outcome, r.slot) {
+        (ChunkReplace::Replaced, Slot::Live { revision }) => Ok(revision),
+        (ChunkReplace::WrongTime, _) => Err(ApplyError::WrongTime { expected, found }),
+        (ChunkReplace::OutsideSite, _) => Err(ApplyError::ChunkOutsideSite { id: *id }),
+        (ChunkReplace::Refused(decision), _) => Err(chunk_refused(id, decision)),
+        // The proved contract (row 6b) pairs `Replaced` with a live slot.
+        (ChunkReplace::Replaced, _) => Err(chunk_refused(id, Decision::Apply)),
     }
 }
 
@@ -790,6 +806,40 @@ pub(crate) mod tests {
                 fix: at,
             },
         }
+    }
+
+    #[test]
+    fn replaced_chunk_maps_every_kernel_outcome() {
+        let chunk = ChunkId::new(0, 0).unwrap();
+        let with = |outcome, slot| replaced_chunk(&chunk, ChunkReplacement { outcome, slot }, 3, 4);
+        let live = Slot::Live { revision: 7 };
+        assert_eq!(with(ChunkReplace::Replaced, live), Ok(7));
+        assert_eq!(
+            with(ChunkReplace::WrongTime, live),
+            Err(ApplyError::WrongTime {
+                expected: 3,
+                found: 4
+            })
+        );
+        assert_eq!(
+            with(ChunkReplace::OutsideSite, live),
+            Err(ApplyError::ChunkOutsideSite { id: chunk })
+        );
+        assert_eq!(
+            with(ChunkReplace::Refused(Decision::Stale), live),
+            Err(ApplyError::ChunkRefused {
+                id: chunk,
+                refusal: Refusal::Stale
+            })
+        );
+        // Not reachable through `chunk_replace` (row 6b), but never a panic.
+        assert_eq!(
+            with(ChunkReplace::Replaced, Slot::Vacant),
+            Err(ApplyError::ChunkRefused {
+                id: chunk,
+                refusal: Refusal::Conflict
+            })
+        );
     }
 
     #[test]

@@ -12,3 +12,4 @@ public import VeriMap.Spec.Slots
 public import VeriMap.Properties.Revisions
 public import VeriMap.Spec.Cells
 public import VeriMap.Properties.Cells
+public import VeriMap.Properties.Chunks

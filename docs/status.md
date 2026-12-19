@@ -294,7 +294,8 @@ components stay with the Playwright suite.
 | Regression gate against the PR base: deleted/downgraded properties, dropped theorems or symbols, changed statements or `Spec/` files, new assumptions/axioms/exemptions need a new review record | done | `just proof-diff`; CI step with the job-summary report |
 | Negative fixtures | done | `fixtures/proof-inventory/`, `just proof-gate-test` (34 cases) |
 | Accessor theorems (row 1e) | done, proof checked | `Properties/Guards.lean` |
-| Row 6b, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-update-no-effect` |
+| Row 6b, a refused bounded chunk replacement leaves that chunk's slot unchanged (one chunk, not the whole scene; issue #108) | done, proof checked | `verimap_kernel::chunk_replace`, called by `SceneStore::plan`; `Properties/Chunks.lean`; inventory `store.invalid-update-no-effect` |
+| Row 6c, invalid update has no effect on the whole scene | not modeled; follow-up #20 | inventory `store.invalid-event-no-effect` |
 
 Limits: the gate checks that a changed statement was declared and that a
 theorem mentions the generated symbol, not that the new statement is as

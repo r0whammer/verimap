@@ -16,7 +16,7 @@ committed snapshot of the compiled theorems (see
 [Inventory and regression gate](#inventory-and-regression-gate)). Every
 public function in `crates/verimap-kernel`, by its fully qualified path,
 is a production symbol of a property; `just audit` fails if one is not.
-The current kernel has 16 public functions, and each has a checked
+The current kernel has 17 public functions, and each has a checked
 property. Nothing outside this crate is extracted, so proof coverage of
 the rest of the program is zero by the boundary in the next section, not
 by a missing theorem.
@@ -55,7 +55,8 @@ accuracy, geodesy, rendering, persistence, or the application as a whole.
 | 4 | `slot.tombstone` | A tombstone is never overwritten or re-deleted: no upsert applies to a deleted slot, and a delete leaves it unchanged. Upsert applies exactly when the slot is vacant or live at a lower revision; delete exactly when live at a lower revision | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_delete`, `VeriMap.slot_upsert` | one scene epoch (the slot type has no epoch) | `Revisions.lean`: `slot_upsert_keeps_tombstone`, `slot_delete_keeps_tombstone`, `slot_upsert_apply_iff`, `slot_delete_apply_iff` | the store keeps every tombstone for the session (tested) | proof checked | see below |
 | 5 | `slot.revision-monotone` | The revision a slot records never decreases | `verimap_kernel::slot_upsert`, `verimap_kernel::slot_delete` | `VeriMap.slot_delete`, `VeriMap.slot_upsert` | none (`Vacant` counts as revision 0, `Spec/Slots.lean`) | `Revisions.lean`: `slot_upsert_revision_monotone`, `slot_delete_revision_monotone` | none | proof checked | see below |
 | 6a | `clock.advance` | A rejected clock update returns the current tick. An accepted update advances to the requested tick with a matching timestamp | `verimap_kernel::advance_clock` | `VeriMap.advance_clock` | none (all `u64` triples) | `Clock.lean`: `advance_clock_spec` | none | proof checked | see below |
-| 6b | `store.invalid-update-no-effect` | Invalid update has no effect (whole command or event) | — | — | — | — | none | not modeled (#20) | — |
+| 6b | `store.invalid-update-no-effect` | One bounded chunk replacement: a refused replacement (wrong tick, footprint outside the site, or refused by the revision rules) returns the previous slot unchanged; it is accepted exactly when at the scene tick, inside the site, and the slot is vacant or live at a lower revision, leaving it live at the write's revision. One chunk, not a whole scene | `verimap_kernel::chunk_replace` | `VeriMap.chunk_replace` | none (all slots, `u64` ticks and revisions, `inside_site`, `same_content`) | `Chunks.lean`: `chunk_replace_refusal_preserves`, `chunk_replace_replaced_iff`, `chunk_replace_wrong_time`, `chunk_replace_outside_site`, `chunk_replace_refused_not_apply` | the caller passes the slot it holds for that object; `inside_site` (the chunk footprint meets the site bounds) and `same_content` (equal stored chunk) are computed by the domain store, which writes the chunk only on `Replaced`; that use is tested, not proved | proof checked | see below |
+| 6c | `store.invalid-event-no-effect` | Invalid update has no effect (whole command or event) | — | — | — | — | none | not modeled (#20) | — |
 | 7 | `sequence.next` | The authority sequence step is `last + 1` below `u64::MAX` and reports `SequenceExhausted` at the maximum; it never wraps | `verimap_kernel::next_sequence` | `VeriMap.next_sequence` | none | `Revisions.lean`: `next_sequence_spec` | none | proof checked | see below |
 | 8 | `slot.base-revision` | An edit's base revision matches exactly when the object is live at that revision | `verimap_kernel::base_revision_matches` | `VeriMap.base_revision_matches` | none | `Revisions.lean`: `base_revision_matches_spec` | none | proof checked | see below |
 | 9a | `cell.index` | Floor division by 1000 within ±100 km, rejecting coordinates outside the range without panic | `verimap_kernel::cell_index` | `VeriMap.cell_index` | none (all i64) | `Cells.lean`: `cell_index_spec`, `cell_index_in_range` | none | proof checked | fd23c93 |
@@ -85,8 +86,29 @@ the requested tick and the event timestamp. It uses the accepted tick to
 plan freshness changes and returns an error on either rejection. Row 2
 covers refused slot writes. Neither proof covers how the store composes
 these transitions with sequence checks, change tracking or map mutations.
-That integration is tested. Chunk revision and bounds checks are candidates
-for the next transitions.
+That integration is tested.
+
+Row 6b is the validate-then-apply decision for **one bounded chunk
+replacement** (`ChunkReplaced`), `verimap_kernel::chunk_replace`. It checks,
+in order, the event tick against the scene tick, whether the chunk meets the
+site, and the revision rules of `slot_upsert`. The theorems say that every
+refusal returns the chunk's previous slot unchanged, that only `Replaced`
+changes it (to `Live` at the write's revision), exactly when it is accepted,
+which check reports first, and that a refusal never names `Apply`. The store
+(`SceneStore::plan`) calls it with the chunk's held slot, writes the chunk
+record only on `Replaced` (`replaced_chunk`), and otherwise returns an error
+before any mutation. Three things stay outside the model and are tested:
+the store computes `inside_site` (`ChunkId::intersects_xy`) and
+`same_content` (equal stored chunk); the cell payload is validated when the
+`SurfaceChunk` is built, before the event exists; and the epoch and
+sequence checks that run before the payload. The theorem is about one
+chunk's slot. It does not say that an invalid event leaves the whole scene
+unchanged; that is row 6c, still *not modeled* (#20).
+
+**Row 6b checked:** on 2026-12-19, at the tree of the change that
+introduced it (issue #108, on base `bd63931`), `just extract`, `just
+translate`, `just proofs`, `just audit` and `just check-generated` passed;
+the audit covered 200 theorems including auxiliary lemmas.
 
 **Last checked:** On 2026-12-13, `just check-generated` and `just audit`
 checked the kernel and proofs at `db196de`, including row 6a. The audit
@@ -167,7 +189,7 @@ the base do not count, and none may be deleted or edited):
 
 A new public kernel function needs a property in the same change: proof
 checked, or *not modeled*/*model generated*/*proof pending* with a rationale
-and a follow-up issue. Row 6b is tracked this way under #20. The step also
+and a follow-up issue. Row 6c is tracked this way under #20. The step also
 writes a report to the job summary: property counts by status in the base and
 the head, audited theorems, kernel functions with a checked property, and the
 list of changes.
