@@ -428,8 +428,58 @@ function beginTrace(mode, worker) {
   };
 }
 
-export function attachLiveMap(channel, { replay = false } = {}) {
+/** One line for the map panel describing a save report from the worker. */
+export function saveSummary(report) {
+  const head = report.head;
+  const saved = head
+    ? head.events +
+      (head.events === 1 ? ' event' : ' events') +
+      ' (' +
+      (head.bytes / 1048576).toFixed(2) +
+      ' MiB)'
+    : 'nothing';
+  switch (report.state) {
+    case 'saved':
+      return 'Saved in this browser: ' + saved + ' · up to date';
+    case 'save':
+    case 'saving':
+      return 'Saving in this browser… saved so far: ' + saved;
+    case 'hold':
+      return (
+        'Not saved yet: keep or discard the earlier saved walk first (' +
+        report.held +
+        ' steps held in memory)'
+      );
+    case 'full':
+    case 'failed':
+      if (report.conflict)
+        return (
+          'NOT SAVED: ' +
+          report.reason +
+          ' Nothing from this map is saved in this browser; it is lost on reload.'
+        );
+      return (
+        'NOT SAVED: ' + report.reason + ' Saved: ' + saved + '. Later changes are lost on reload.'
+      );
+    default:
+      return (
+        'Not saved' +
+        (report.reason ? ': ' + report.reason : '') +
+        ' · this map is lost on reload' +
+        (head ? ' after ' + saved : '')
+      );
+  }
+}
+
+/**
+ * Attaches the map to a sensor channel. `save()` gives the worker's save
+ * options for each new map and `onSave(report, map)` receives its save
+ * reports (live-walk.mjs). With `restore`, the saved walk is re-executed
+ * read-only instead and `channel` is ignored.
+ */
+export function attachLiveMap(channel, { replay = false, restore = false, save, onSave } = {}) {
   const panel = document.querySelector('#map-panel');
+  const saveLine = document.querySelector('#map-save');
   const status = document.querySelector('#map-status');
   const element = document.querySelector('#map');
   const title = document.querySelector('#map-title');
@@ -447,7 +497,7 @@ export function attachLiveMap(channel, { replay = false } = {}) {
   }
   let mode = savedMode();
   select.value = mode;
-  select.disabled = false;
+  select.disabled = restore;
   let worker,
     closed = false,
     drawing = false,
@@ -509,13 +559,27 @@ export function attachLiveMap(channel, { replay = false } = {}) {
     depthStatus = '';
     title.textContent = mode === 'gps' ? 'Phone trail · North up' : 'Indoor map · Start = origin';
     status.textContent = mode === 'gps' ? 'Starting live GPS…' : 'Starting indoor map…';
+    if (saveLine) {
+      saveLine.textContent = '';
+      delete saveLine.dataset.hash;
+      delete saveLine.dataset.state;
+    }
     worker = new Worker('./live-map-worker.mjs', { type: 'module' });
-    if (!replay) trace = beginTrace(mode, worker);
+    if (!replay && !restore) trace = beginTrace(mode, worker);
     worker.onerror = fail;
     worker.onmessage = ({ data }) => {
       if (current === generation) handle(data);
     };
-    worker.postMessage({ type: 'init', mode, trace: !!trace });
+    if (restore) {
+      title.textContent = 'Saved walk · read-only';
+      status.textContent = 'Restoring the saved walk…';
+      worker.postMessage({ type: 'init', restore: true });
+      return;
+    }
+    const options = replay
+      ? { state: 'off', reason: 'Replays are not saved.' }
+      : (save?.() ?? { state: 'off' });
+    worker.postMessage({ type: 'init', mode, trace: !!trace, save: options });
     if (walkSave) walkSave.disabled = false;
     flush();
   }
@@ -531,6 +595,7 @@ export function attachLiveMap(channel, { replay = false } = {}) {
     clearInterval(timer);
     stopWorker();
     select.disabled = true;
+    if (restore && saveLine && !error) saveLine.textContent = '';
     if (walkSave) walkSave.disabled = true;
     select.removeEventListener('change', change);
     heightInput?.removeEventListener('change', saveHeight);
@@ -701,7 +766,47 @@ export function attachLiveMap(channel, { replay = false } = {}) {
       detach('Map stopped: ' + data.code);
       return;
     }
+    if (data.type === 'save') {
+      if (saveLine) {
+        saveLine.textContent = saveSummary(data);
+        saveLine.dataset.state = data.state;
+        if (data.head) saveLine.dataset.hash = data.head.hash ?? '';
+        else delete saveLine.dataset.hash;
+      }
+      onSave?.(data, disconnect);
+      return;
+    }
+    if (data.type === 'restoring') {
+      saveLine.textContent =
+        'Restoring the saved walk… ' + data.done + '/' + data.total + ' batches';
+      return;
+    }
+    if (data.type === 'restored') {
+      const head = data.head;
+      saveLine.textContent =
+        'Saved walk · read-only · ' +
+        head.events +
+        ' events, ' +
+        head.depthFrames +
+        ' depth frames re-executed · scene ' +
+        (head.hash ?? 'not anchored');
+      saveLine.dataset.state = 'restored';
+      saveLine.dataset.hash = head.hash ?? '';
+      if (!path.length) status.textContent = 'The saved walk has no position yet.';
+      return;
+    }
+    if (data.type === 'restore-failed') {
+      detach('Saved walk not restored: ' + data.reason);
+      if (saveLine) saveLine.dataset.state = 'restore-failed';
+      return;
+    }
     if (data.type === 'ready') {
+      if (data.restoring) {
+        mode = data.mode === 'gps' ? 'gps' : 'local';
+        select.value = mode;
+        status.textContent = 'Restoring the saved walk…';
+        return;
+      }
       status.textContent =
         data.mode === 'gps'
           ? 'Waiting for GPS with altitude and accuracy within 20 m.'
@@ -801,5 +906,8 @@ export function attachLiveMap(channel, { replay = false } = {}) {
   };
   // Messages waiting for the worker, so a replay can pace itself.
   disconnect.pending = () => batch.length;
+  // Changes the current map's saving (live-walk.mjs).
+  disconnect.save = (state, before, reason) =>
+    worker?.postMessage({ type: 'save', state, before, reason });
   return disconnect;
 }

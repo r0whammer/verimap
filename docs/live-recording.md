@@ -55,6 +55,8 @@ recording** and **Download map inputs**. A download taken while recording
 contains the completed processing steps so far. Disconnecting preserves
 the recording in this tab. Download it before reloading or pressing
 **Discard map inputs**. The latter lets you arm the next session.
+A [saved walk](live-ingest.md#saved-walk) keeps the same steps, and its
+**Download saved inputs** writes them in this format, also after a reload.
 
 Treat the file as private. It contains the sensor messages delivered to
 the map worker (including location if available), pooled depth grids,
