@@ -445,7 +445,10 @@ Phone-path tracking: #63. Simulated LiDAR
   (quaternion angles, sender throttle/drop/size, validator, sequencing) and
   `web/scripts/test-live-sensors.mjs` (two headless pages over a real data
   channel with synthetic DOM sensor events and emulated geolocation, plus
-  malformed messages and forced drops). **Not yet tried on a real phone**:
+  malformed messages and forced drops). The sensor panel reports phone-source
+  health as healthy, degraded or missing from receipt age and rejects; GPS
+  remains optional indoors. Sample times stay on the phone clock.
+  **Not yet tried on a real phone**:
   sensor permissions (including GrapheneOS's Sensors permission), event
   timestamps, rates and the reported altitude datum are unverified.
 - [Phone pause and resume](live-sensors.md#hiding-and-resuming-a-paired-phone)

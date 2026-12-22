@@ -191,6 +191,20 @@ export function createSensorTracker() {
   return { receive, snapshot };
 }
 
+/**
+ * Phone-source health for the live viewer. `missing` means the channel is
+ * gone or no hello has arrived. `degraded` means orientation or motion is
+ * stale, or the panel has rejected messages. GPS is optional indoors, so a
+ * missing GPS fix alone does not degrade the source. Clocks stay on the
+ * phone's `phone-perf` domain; this check uses desktop receipt age only.
+ */
+export function sourceHealth(snapshot, linkState) {
+  if (linkState === 'closed' || !snapshot?.hello) return 'missing';
+  if (snapshot.counts.rejected > 0 || snapshot.orientation.stale || snapshot.motion.stale)
+    return 'degraded';
+  return 'healthy';
+}
+
 /** Heading of the device's top edge (+y) clockwise from north, in degrees. */
 export function headingDeg([x, y, z, w]) {
   // Second column of the rotation matrix: device +y expressed in ENU.
@@ -239,6 +253,7 @@ export function createSensorView(container, { now = () => performance.now() } = 
     ['orientation', 'Orientation'],
     ['motion', 'Motion'],
     ['screen', 'Screen'],
+    ['health', 'Health'],
     ['link', 'Channel'],
   ]) {
     const term = document.createElement('dt');
@@ -308,6 +323,14 @@ export function createSensorView(container, { now = () => performance.now() } = 
         ? `landscape (${m.angle_deg}°)`
         : `portrait (${m.angle_deg}°)`,
     );
+    const health = sourceHealth(snap, state);
+    fields.health.textContent =
+      health === 'healthy'
+        ? 'healthy'
+        : health === 'degraded'
+          ? 'degraded: orientation or motion is stale, or messages were rejected'
+          : 'missing: waiting for the phone hello';
+    fields.health.dataset.health = health;
     const c = snap.counts;
     fields.link.textContent = [
       state,

@@ -12,6 +12,7 @@ import {
   createSensorSetup,
   createSensorTracker,
   headingDeg,
+  sourceHealth,
   validateSensorMessage,
 } from '../public/live-sensors-view.mjs';
 
@@ -237,6 +238,21 @@ for (const [data, reason] of [
   assert.ok(tracker.receive(hello('b'), 3000));
   assert.ok(tracker.receive(at(0), 3000));
   assert.equal(tracker.snapshot(3000).orientation.count, 1);
+}
+// Phone-source health uses receipt age and rejects, not GPS indoors.
+{
+  const tracker = createSensorTracker();
+  const hello = `{"v":1,"kind":"hello","source":"${'c'.repeat(32)}","clock":"phone-perf","wall_unix_ms":"1","t_us":"1","ua":"x"}`;
+  assert.equal(sourceHealth(tracker.snapshot(0), 'connecting'), 'missing');
+  assert.ok(tracker.receive(hello, 0));
+  assert.equal(sourceHealth(tracker.snapshot(0), 'open'), 'degraded');
+  const orientation = `{"v":1,"kind":"orientation","seq":"0","t_us":"2","absolute":false,"quat_xyzw":[0,0,0,1]}`;
+  const motion = `{"v":1,"kind":"motion","seq":"1","t_us":"3","accel_mps2":[0,0,0],"accel_incl_gravity_mps2":null,"gyro_rps":null,"interval_ms":16}`;
+  assert.ok(tracker.receive(orientation, 10));
+  assert.ok(tracker.receive(motion, 10));
+  assert.equal(sourceHealth(tracker.snapshot(10), 'open'), 'healthy');
+  assert.equal(sourceHealth(tracker.snapshot(2011), 'open'), 'degraded');
+  assert.equal(sourceHealth(tracker.snapshot(10), 'closed'), 'missing');
 }
 // A pause is sequenced even under back-pressure. A recording or map
 // started mid-stream keeps the boundary, without a stale screen angle.
