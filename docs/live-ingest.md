@@ -633,6 +633,8 @@ changing one byte leaves the previously opened walk intact on refusal.
 - Re-hello: a reconnect or page reload cannot continue a session, because
   nothing says whether `t_us` keeps its origin. A stream epoch (or a rule
   that `source` is regenerated per page load) would allow resumption.
+  If the same session stays up and already accepted samples are sent
+  again, they are duplicates and do not change the scene.
 - Samples whose `t_us` precedes the hello are refused; the phone should
   send the hello before forwarding any sample captured earlier.
 - `heading_deg` and `speed_mps` are retained but unused.

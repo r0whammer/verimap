@@ -379,15 +379,17 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
       status.textContent = `Recorded ${size}${skipped}${s.saved ? ' · downloaded' : ' · not downloaded'}`;
     else status.textContent = 'Off. Nothing is recorded.' + skipped;
   }
+  const record = (data) => {
+    if (!recorder.state().recording) return false;
+    const kept = recorder.record(data);
+    render();
+    return kept;
+  };
   const onMessage = (event) => {
-    const data = event.data;
-    if (recorder.state().recording) {
-      recorder.record(data);
-      render();
-    }
+    record(event.data);
     // The phone sends hello only once. Keep just the channel setup for
     // recordings begun after pairing, as the map does on a mode change.
-    setup.receive(data);
+    setup.receive(event.data);
   };
   function attach(next) {
     if (channel) detach();
@@ -503,5 +505,5 @@ export function attachRecordingPanel({ onReplay, recorder = createRecorder() }) 
   };
   stopReplayButton.onclick = () => stopReplay('Replay stopped.');
   render();
-  return { attach, detach, stopReplay };
+  return { attach, detach, stopReplay, record };
 }

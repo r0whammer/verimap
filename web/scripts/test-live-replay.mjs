@@ -105,6 +105,44 @@ try {
   );
   await page.locator('#record').click();
   assert.match(await page.locator('#record-status').textContent(), /Recording: 1 message ·/);
+  // A reconnect that resends already accepted samples must not move the map
+  // again: Rust counts them as duplicates.
+  await page.evaluate(async () => {
+    globalThis.localStorage.setItem('verimap.live.mapMode', 'local');
+    const { attachLiveMap } = await import('/live-map.mjs');
+    const channel = new EventTarget();
+    globalThis.reconnectMap = attachLiveMap(channel);
+    globalThis.reconnectChannel = channel;
+  });
+  const parsed = parseRecording(await readFile(fixture, 'utf8'));
+  await page.evaluate(
+    (messages) => {
+      for (const data of messages)
+        globalThis.reconnectChannel.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    parsed.messages.map((m) => m.data),
+  );
+  await page.waitForFunction(() =>
+    document.querySelector('#map-status').textContent.startsWith('Local frame'),
+  );
+  const before = await page.evaluate(() => ({
+    status: document.querySelector('#map-status').textContent,
+    trail: globalThis.reconnectMap.trail(),
+  }));
+  await page.evaluate(
+    (messages) => {
+      for (const data of messages)
+        globalThis.reconnectChannel.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    parsed.messages.map((m) => m.data),
+  );
+  await page.waitForTimeout(500);
+  const after = await page.evaluate(() => ({
+    status: document.querySelector('#map-status').textContent,
+    trail: globalThis.reconnectMap.trail(),
+  }));
+  assert.deepEqual(after, before);
+
   assert.deepEqual(failures, []);
   console.log('live replay browser test passed');
 } finally {
