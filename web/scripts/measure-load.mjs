@@ -13,6 +13,8 @@
 //   throttled   the same over emulated 9 Mbit/s down, 150 ms round trip
 //   cached      new pages in one context after the offline bundle is
 //               cached, so the service worker answers from Cache Storage
+// After the cached loads it also installs a same-file update with a new
+// bundle id and records whether the Cesium chunk was requested again.
 // LOAD_CDP_URL attaches to a running Chromium instead, such as a phone
 // browser through `adb forward` (docs/benchmarks/phone.md). Each cold run
 // then clears the app origin's site data (cache, service worker, IndexedDB
@@ -28,10 +30,12 @@
 //   BENCH_DEVICE  hardware description stored with the result
 import { chromium } from '@playwright/test';
 import { preview } from 'vite';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { cpus, platform, release, loadavg } from 'node:os';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 
 const runs = Number(process.env.LOAD_RUNS ?? 5);
 if (!Number.isSafeInteger(runs) || runs < 1 || runs > 50) throw new Error('Invalid LOAD_RUNS');
@@ -301,11 +305,80 @@ try {
     console.log('cached', i + 1, JSON.stringify(samples.at(-1)));
   }
   modes.cached = { median: summarize(samples), samples, offlineStatus: offline };
+
+  // An app-identical update: same files, new bundle id. Unchanged chunks
+  // such as Cesium should be copied from the previous cache.
+  const sw = await readFile(join(dist, 'sw.js'), 'utf8');
+  const start = sw.indexOf('"{\\"version\\":1');
+  if (start < 0) throw new Error('no manifest in sw.js');
+  let end = start + 1;
+  while (sw[end] !== '"') end += sw[end] === '\\' ? 2 : 1;
+  const manifest = JSON.parse(JSON.parse(sw.slice(start, end + 1)));
+  manifest.bundle = createHash('sha256')
+    .update(`${manifest.bundle} reuse`)
+    .digest('hex')
+    .slice(0, 32);
+  const nextSw = sw.slice(0, start) + JSON.stringify(JSON.stringify(manifest)) + sw.slice(end + 1);
+  // Service-worker update checks bypass page routes, so replace the preview
+  // server with one that can serve the next sw.js on the same origin.
+  await server.close();
+  const downloaded = [];
+  const types = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript',
+    '.css': 'text/css',
+    '.wasm': 'application/wasm',
+    '.json': 'application/json',
+    '.webmanifest': 'application/manifest+json',
+  };
+  const updateServer = createServer((req, res) => {
+    const pathname = new URL(req.url ?? '/', 'http://x').pathname;
+    downloaded.push(pathname);
+    const path = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+    const send = (body, type) => {
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
+      res.end(body);
+    };
+    if (path === 'sw.js') {
+      send(nextSw, 'text/javascript');
+      return;
+    }
+    readFile(join(dist, path))
+      .then((body) => send(body, types[extname(path)] ?? 'application/octet-stream'))
+      .catch(() => {
+        res.writeHead(404).end();
+      });
+  });
+  await new Promise((resolve) => updateServer.listen(port, '127.0.0.1', resolve));
+  const updatePage = await context.newPage();
+  opened.add(updatePage);
+  await updatePage.goto(url);
+  await updatePage.getByTestId('offline-status').waitFor({ timeout: LOAD_TIMEOUT_MS });
+  downloaded.length = 0;
+  await updatePage.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    await registration?.update().catch(() => undefined);
+  });
+  await updatePage.getByTestId('update-ready').waitFor({ timeout: LOAD_TIMEOUT_MS });
+  const cesium = sizes.files
+    .map((f) => `/${f.path}`)
+    .filter((path) => /\/cesium-[^/]+\.js$/.test(path));
+  modes.updateReuse = {
+    bundle: manifest.bundle,
+    downloaded: [...new Set(downloaded)].sort(),
+    cesiumRequested: cesium.filter((path) => downloaded.includes(path)),
+    reusedCesium: cesium.length > 0 && cesium.every((path) => !downloaded.includes(path)),
+  };
+  console.log('updateReuse', JSON.stringify(modes.updateReuse));
+  if (!modes.updateReuse.reusedCesium) errors.push('offline update re-downloaded the Cesium chunk');
+  opened.delete(updatePage);
+  await updatePage.close();
+  await new Promise((resolve) => updateServer.close(resolve));
   if (!attached) await context.close();
 } finally {
   for (const page of opened) await page.close().catch(() => undefined);
   await browser.close().catch(() => undefined);
-  await server.close();
+  await server.close().catch(() => undefined);
 }
 
 const result = {
@@ -348,7 +421,8 @@ await writeFile(file, JSON.stringify(result, null, 2) + '\n');
 const kb = (n) => (n / 1000).toFixed(1) + ' kB';
 for (const group of ['shell', 'preloaded', 'later', 'all'])
   console.log(group, kb(sizes[group].bytes), `(gzip ${kb(sizes[group].gzip)})`);
-for (const [mode, { median: m }] of Object.entries(modes)) console.log(mode, JSON.stringify(m));
+for (const [mode, sample] of Object.entries(modes))
+  console.log(mode, JSON.stringify(sample.median ?? sample));
 console.log(`wrote ${file}`);
 if (errors.length) {
   console.error(errors.join('\n'));
