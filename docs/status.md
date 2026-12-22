@@ -662,7 +662,9 @@ Phone-path tracking: #63. Simulated LiDAR
   phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
-  events. Sensor input and durable checkpoints remain planned.
+  events. Recovery uses a durable checkpoint every 256 events, then
+  replays the remaining journal; a crash after commit still recovers
+  every acknowledged event. Sensor input and asset storage remain planned.
 - Replica sync (#28): `verimap_domain::Replica` and
   `verimap_protocol::replica::ReplicaClient` bootstrap from
   `GET /v1/checkpoint`, detect gaps and fetch missing events, ignore equal

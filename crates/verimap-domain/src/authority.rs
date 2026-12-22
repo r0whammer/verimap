@@ -236,6 +236,13 @@ pub enum RestoreError {
         /// Why it was refused.
         error: ApplyError,
     },
+    /// The checkpoint sequence is past the recorded journal.
+    CheckpointAhead {
+        /// Checkpoint sequence.
+        sequence: u64,
+        /// Last recorded event, or 0 when the journal is empty.
+        journal: u64,
+    },
 }
 
 impl core::fmt::Display for RestoreError {
@@ -247,6 +254,10 @@ impl core::fmt::Display for RestoreError {
             Self::Rejected { sequence, error } => {
                 write!(f, "recorded event {sequence} does not apply: {error}")
             }
+            Self::CheckpointAhead { sequence, journal } => write!(
+                f,
+                "checkpoint sequence {sequence} is ahead of the journal ({journal})"
+            ),
         }
     }
 }
@@ -604,6 +615,55 @@ impl Authority {
         Ok(authority)
     }
 
+    /// Rebuilds an authority from a checkpointed store and the complete
+    /// journal. Events at or below the checkpoint sequence are kept for
+    /// replay and undo; later events are applied with the shared reducer.
+    /// Seek snapshots are rebuilt only for events after the checkpoint.
+    pub fn restore_from_checkpoint(
+        store: SceneStore,
+        journal_limit: usize,
+        events: impl IntoIterator<Item = CommittedEvent>,
+    ) -> Result<Self, RestoreError> {
+        let events: Vec<CommittedEvent> = events.into_iter().collect();
+        if events.len() > journal_limit {
+            return Err(RestoreError::JournalFull {
+                limit: journal_limit,
+            });
+        }
+        let journal_end = events.last().map_or(0, |event| event.sequence);
+        let start = store.last_sequence();
+        if start > journal_end {
+            return Err(RestoreError::CheckpointAhead {
+                sequence: start,
+                journal: journal_end,
+            });
+        }
+        let mut authority = Self {
+            store,
+            journal: events,
+            journal_limit,
+            checkpoints: Vec::new(),
+            interval: 256,
+        };
+        let skip = usize::try_from(start).unwrap_or(usize::MAX);
+        let tail: Vec<CommittedEvent> = authority.journal.iter().skip(skip).cloned().collect();
+        for event in tail {
+            let sequence = event.sequence;
+            authority
+                .store
+                .apply(&event)
+                .map_err(|error| RestoreError::Rejected { sequence, error })?;
+            if sequence.is_multiple_of(authority.interval) {
+                authority.checkpoints.push(Checkpoint {
+                    schema: CHECKPOINT_SCHEMA,
+                    reducer: crate::EVENT_SCHEMA_VERSION,
+                    state: authority.store.clone(),
+                });
+            }
+        }
+        Ok(authority)
+    }
+
     /// Applies a sequenced event, then journals it and takes a seek
     /// checkpoint when due. A refused event changes nothing.
     fn commit(&mut self, event: CommittedEvent) -> Result<Changes, ApplyError> {
@@ -757,6 +817,19 @@ mod tests {
         assert_eq!(restored.store(), live.store());
         assert_eq!(restored.journal(), live.journal());
         assert_eq!(restored.interval, live.interval);
+        let prefix = live.replay_to(256).unwrap();
+        let from_checkpoint =
+            Authority::restore_from_checkpoint(prefix, 600, events.clone()).unwrap();
+        assert_eq!(from_checkpoint.store(), live.store());
+        assert_eq!(from_checkpoint.journal(), live.journal());
+        assert_eq!(
+            Authority::restore_from_checkpoint(live.store().clone(), 600, events[..10].to_vec())
+                .unwrap_err(),
+            RestoreError::CheckpointAhead {
+                sequence: live.store().last_sequence(),
+                journal: 10,
+            }
+        );
         assert_eq!(restored.checkpoints.len(), live.checkpoints.len());
         // The restored authority keeps sequencing where the journal ended.
         restored
@@ -780,6 +853,26 @@ mod tests {
                     found: 2
                 }
             }
+        );
+        let prefix = restored.replay_to(256).unwrap();
+        assert_eq!(
+            Authority::restore_from_checkpoint(prefix.clone(), 300, restored.journal().to_vec())
+                .unwrap_err(),
+            RestoreError::JournalFull { limit: 300 }
+        );
+        let mut broken = restored.journal().to_vec();
+        broken[256].sequence = 999;
+        assert!(matches!(
+            Authority::restore_from_checkpoint(prefix, 600, broken).unwrap_err(),
+            RestoreError::Rejected { sequence: 999, .. }
+        ));
+        assert_eq!(
+            RestoreError::CheckpointAhead {
+                sequence: 4,
+                journal: 2,
+            }
+            .to_string(),
+            "checkpoint sequence 4 is ahead of the journal (2)"
         );
         assert_eq!(
             gap.to_string(),

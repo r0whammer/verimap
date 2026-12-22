@@ -22,7 +22,10 @@ use verimap_protocol::journal::{EventDecodeError, decode_event, encode_event};
 use verimap_protocol::site::SiteDto;
 
 /// Version of the table layout below.
-pub const JOURNAL_FORMAT: u32 = 1;
+pub const JOURNAL_FORMAT: u32 = 2;
+
+/// Durable checkpoint interval, matching the authority's seek snapshots.
+pub const CHECKPOINT_INTERVAL: u64 = 256;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -34,6 +37,12 @@ CREATE TABLE IF NOT EXISTS events (
     epoch INTEGER NOT NULL,
     event TEXT NOT NULL,
     state_hash TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS checkpoints (
+    sequence INTEGER PRIMARY KEY,
+    epoch INTEGER NOT NULL,
+    state_hash TEXT NOT NULL,
+    state BLOB NOT NULL
 ) STRICT;
 ";
 
@@ -84,6 +93,19 @@ pub struct Recorded {
     pub events: Vec<CommittedEvent>,
     /// Recorded state hash after the last event, if any.
     pub head_hash: Option<u64>,
+}
+
+/// A durable reducer snapshot at one journal sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCheckpoint {
+    /// Last event included in the snapshot.
+    pub sequence: u64,
+    /// Scene epoch.
+    pub epoch: u32,
+    /// Canonical state hash recorded with the snapshot.
+    pub state_hash: u64,
+    /// `SceneStore::canonical_bytes` at that sequence.
+    pub state: Vec<u8>,
 }
 
 /// An open, exclusively locked journal file.
@@ -144,6 +166,10 @@ impl Journal {
             }
         }
         tx.commit()?;
+        let format = self.meta("format")?;
+        if format == "1" {
+            self.migrate_from_v1()?;
+        }
         for (key, expected) in [
             ("format", JOURNAL_FORMAT.to_string()),
             ("event_schema", EVENT_SCHEMA_VERSION.to_string()),
@@ -155,6 +181,27 @@ impl Journal {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Adds the checkpoints table to a format-1 journal. Existing events stay.
+    fn migrate_from_v1(&mut self) -> Result<(), JournalError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS checkpoints (
+                sequence INTEGER PRIMARY KEY,
+                epoch INTEGER NOT NULL,
+                state_hash TEXT NOT NULL,
+                state BLOB NOT NULL
+            ) STRICT;",
+        )?;
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'format'",
+            params![JOURNAL_FORMAT.to_string()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -227,6 +274,17 @@ impl Journal {
     /// Appends one committed event and the canonical state hash after it,
     /// in one transaction. Returns only after the commit.
     pub fn append(&mut self, event: &CommittedEvent, state_hash: u64) -> Result<(), JournalError> {
+        self.append_with_checkpoint(event, state_hash, None)
+    }
+
+    /// Appends one event and, when `checkpoint` is present, the canonical
+    /// state at that sequence. Both writes share one transaction.
+    pub fn append_with_checkpoint(
+        &mut self,
+        event: &CommittedEvent,
+        state_hash: u64,
+        checkpoint: Option<&[u8]>,
+    ) -> Result<(), JournalError> {
         let sequence = to_i64("sequence", event.sequence)?;
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -238,8 +296,45 @@ impl Journal {
                 verimap_protocol::gateway::hash_hex(state_hash)
             ],
         )?;
+        if let Some(state) = checkpoint {
+            tx.execute(
+                "INSERT OR REPLACE INTO checkpoints (sequence, epoch, state_hash, state)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    sequence,
+                    i64::from(event.epoch),
+                    verimap_protocol::gateway::hash_hex(state_hash),
+                    state
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The newest durable checkpoint, if any.
+    pub fn latest_checkpoint(&self) -> Result<Option<StoredCheckpoint>, JournalError> {
+        let mut statement = self.conn.prepare(
+            "SELECT sequence, epoch, state_hash, state FROM checkpoints
+             ORDER BY sequence DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query([])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let sequence: i64 = row.get(0)?;
+        let epoch: i64 = row.get(1)?;
+        let hash: String = row.get(2)?;
+        let state: Vec<u8> = row.get(3)?;
+        Ok(Some(StoredCheckpoint {
+            sequence: u64::try_from(sequence)
+                .map_err(|_| format_error("checkpoint sequence is not a u64"))?,
+            epoch: u32::try_from(epoch)
+                .map_err(|_| format_error("checkpoint epoch is not a u32"))?,
+            state_hash: u64::from_str_radix(&hash, 16)
+                .map_err(|_| format_error("checkpoint state hash is unreadable"))?,
+            state,
+        }))
     }
 
     /// The SQLite connection, for tests that inject storage faults.
@@ -452,6 +547,63 @@ pub(crate) mod tests {
         let path = temp_db("not-sqlite");
         std::fs::write(&path, b"not a database, just text that is long enough").unwrap();
         assert!(Journal::open(&path, &site(), 1).is_err());
+    }
+
+    #[test]
+    fn a_format_1_journal_gains_a_checkpoints_table() {
+        let path = temp_db("migrate");
+        {
+            let mut j = Journal::open(&path, &site(), 1).unwrap();
+            j.append(&clock(1), 1).unwrap();
+            j.connection()
+                .execute_batch(
+                    "DROP TABLE checkpoints;
+                     UPDATE meta SET value = '1' WHERE key = 'format';",
+                )
+                .unwrap();
+        }
+        let j = Journal::open(&path, &site(), 1).unwrap();
+        assert_eq!(j.meta("format").unwrap(), "2");
+        assert_eq!(j.read(10).unwrap().events, vec![clock(1)]);
+        assert_eq!(j.latest_checkpoint().unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_row_is_refused() {
+        let path = temp_db("bad-checkpoint-row");
+        let mut j = Journal::open(&path, &site(), 1).unwrap();
+        j.append_with_checkpoint(&clock(1), 1, Some(&[1, 2, 3]))
+            .unwrap();
+        j.connection()
+            .execute("UPDATE checkpoints SET state_hash = 'zz'", [])
+            .unwrap();
+        assert!(
+            j.latest_checkpoint()
+                .unwrap_err()
+                .to_string()
+                .contains("state hash")
+        );
+        j.connection()
+            .execute(
+                "UPDATE checkpoints SET state_hash = '0000000000000001', sequence = -1",
+                [],
+            )
+            .unwrap();
+        assert!(
+            j.latest_checkpoint()
+                .unwrap_err()
+                .to_string()
+                .contains("sequence")
+        );
+        j.connection()
+            .execute("UPDATE checkpoints SET sequence = 1, epoch = -1", [])
+            .unwrap();
+        assert!(
+            j.latest_checkpoint()
+                .unwrap_err()
+                .to_string()
+                .contains("epoch")
+        );
     }
 
     #[test]

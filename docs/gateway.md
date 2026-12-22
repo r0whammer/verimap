@@ -41,8 +41,7 @@ and `journal` define the wire format independently of the worker bridge.
   head: site, epoch, sequence N, tick, state hash, and the canonical state
   encoding as lowercase hex. Unlike the snapshot, it includes tombstones,
   observation histories and restored deletions, so a replica can apply
-  events N+1 onward to it. It is built from the live state on request;
-  durable server-side checkpoints are still follow-up work.
+  events N+1 onward to it. It is built from the live state on request.
 - `GET /v1/events?after=N&limit=1000` returns events starting at N+1
   and the current head. Continue after the last received sequence. The
   page size is clamped to 1–1,000. A future cursor gets 409.
@@ -125,12 +124,15 @@ recovery. Use local storage. On a write failure the gateway reloads from
 disk. If reload fails, health reports `storage_failed` and commands get
 503 until restart.
 
-Startup checks format, schema, epoch and sequence continuity, replays
-through the shared reducer and compares the final hash. A mismatch stops
-startup. This detects corruption and provides no authentication. The
-200,000-event limit returns 507 when full. Startup time grows with history.
-Durable checkpoints, sensor ingestion and asset storage are follow-up
-work.
+Startup checks format, schema, epoch and sequence continuity. When a
+durable checkpoint exists, recovery decodes that snapshot, applies only
+the later events, and still compares the final hash with the last
+recorded event. A missing checkpoint falls back to a full replay. A
+mismatch or unreadable checkpoint stops startup. This detects corruption
+and provides no authentication. The gateway writes a checkpoint every
+256 events in the same transaction as that event. Format-1 journals
+migrate by adding the checkpoints table. The 200,000-event limit returns
+507 when full. Sensor ingestion and asset storage are follow-up work.
 
 Tokio supplies the native runtime, blocking pool and bounded broadcast.
 Axum serves HTTP and WebSockets. Bundled rusqlite pins SQLite without a
