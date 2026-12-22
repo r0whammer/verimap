@@ -653,11 +653,11 @@ Phone-path tracking: #63. Simulated LiDAR
   entity updates/s, 5 dirty chunks/s) in headless Chromium for ten minutes
   and writes JSON with FPS, p50/p95/max accepted-to-rendered latency, queue
   peaks, page heap (CDP) and WASM capacity samples, and target verdicts.
-  `just bench-smoke` runs it for 15 s. The 2026-12-17 run on WSL2 with
-  SwiftShader on a shared, loaded host ([results](benchmarks/README.md))
-  met the load and showed no heap growth, but reached 0.97 FPS and 5,890 ms
-  p95, far from the 30 FPS and 200 ms targets. It cannot qualify GPU
-  hardware. Not run: a reference laptop with a GPU, and any physical phone.
+  `just bench-smoke` runs it for 15 s. The 2026-12-22 run on WSL2 with
+  SwiftShader ([results](benchmarks/README.md)) met the load and showed no
+  heap growth, but reached 0.88 FPS and 4,873 ms p95, far from the 30 FPS
+  and 200 ms targets. It cannot qualify GPU hardware. Not run: a reference
+  laptop with a GPU, and any physical phone.
   The [phone procedure](benchmarks/phone.md) attaches the same script to a
   phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite

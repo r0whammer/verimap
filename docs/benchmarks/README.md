@@ -19,6 +19,7 @@ regression testing but cannot qualify a laptop or physical phone.
 
 | Date | Device | Browser / GPU | Mode | FPS | p95 latency | Heap | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | WSL2, i7-9700K | Chromium 149 headless, SwiftShader | reference, 603 s | 0.88 | 4,873 ms | 50.4–56.3 MB, not growing | [JSON](2026-12-22-wsl2-i7-9700k-reference.json); current `main` at `8e24711` |
 | 2026-12-17 | WSL2, i7-9700K | Chromium 149 headless, SwiftShader | reference, 610 s | 0.97 | 5,890 ms | 41.9–57.0 MB, not growing | [JSON](2026-12-17-wsl2-i7-9700k-reference.json); shared, loaded host |
 | 2026-12-15 | WSL2, i7-9700K | Chromium 149 headless, SwiftShader | 603 s | 1.39 | 3,525 ms | 58–83 MB | [JSON](2026-12-15-wsl2.json); builds ran concurrently |
 | — | Physical phone | — | — | — | — | — | **Not run.** See [phone.md](phone.md) |
@@ -28,6 +29,32 @@ Targets (CLAUDE.md §11): at least 30 FPS during interaction, p95
 accepted-event-to-visible latency below 200 ms, bounded queues, no steadily
 increasing retained memory over ten minutes. No recorded run meets the FPS
 or latency target.
+
+### Desktop observation, 2026-12-22
+
+[Raw results](2026-12-22-wsl2-i7-9700k-reference.json): 603 seconds on
+WSL2 (Linux 6.18) with headless Chromium 149.0.7827.55 and SwiftShader
+(Vulkan, Subzero) WebGL, 1280 × 800 at device pixel ratio 1, mouse drag.
+Build `8e247112b565` (`main` at `8e24711`). This is still software
+rendering on WSL and cannot qualify a laptop GPU or a phone.
+
+- **Reference load met:** 1,000 retained renderer entities, 49.99 entity
+  updates/s and 5.00 dirty chunks/s.
+- **FPS: 0.88** (target 30) during the drag.
+- **Latency: p50 3,155 ms, p95 4,873 ms, max 5,752 ms** (target p95 < 200
+  ms). 239 of 274 accepted batches reached a distinct rendered frame.
+- **Queues:** input peak 7/16, normalized 4/4, 72 backpressure events, no
+  drops.
+- **Memory:** page JS heap after forced collection stayed between 50.4 and
+  56.3 MB. The second half's maximum was 1.02 × the first half's, so the
+  heap did not grow under the heuristic below. Worker WASM capacity grew
+  from 4.59 to 4.92 MB.
+- **Simulated time:** the scene advanced from tick 336 to 609 over ten
+  minutes of wall time, about 27 s of simulated time at 1×.
+- **10× profile:** 43.26 ticks/s and 4.72 detail replies/s.
+
+A 15-second smoke run of the same workload on this host reached 0.91 FPS
+and 2,936 ms p95, with the same load and queue bounds.
 
 ### Desktop observation, 2026-12-17
 
