@@ -26,6 +26,8 @@ import {
 // `depthAcked`: messages and depth frames taken off the transport so far.
 // A batch that contains a `relative_pose` loss also answers
 // `{ type: 'vo-offered', refused }`: those losses the inbox did not queue.
+// A desktop VO pose the inbox did not queue answers
+// `{ type: 'vo-pose-refused' }` so the estimator can start a new segment.
 //
 // { type: 'init', restore: true } instead re-executes the saved walk
 // (docs/live-ingest.md#saved-walk) and accepts no input.
@@ -435,6 +437,7 @@ globalThis.onmessage = ({ data }) => {
         const refused = [];
         let queued = 0;
         let sawVoLoss = false;
+        let refusedVoPose = false;
         for (const text of messages) {
           const ok = ingest.offer([text]) > 0;
           if (ok) queued += 1;
@@ -442,6 +445,13 @@ globalThis.onmessage = ({ data }) => {
           try {
             const parsed = JSON.parse(text);
             if (parsed?.kind === 'relative_pose' && parsed.tracking === 'lost') sawVoLoss = true;
+            if (
+              !ok &&
+              parsed?.kind === 'relative_pose' &&
+              parsed.tracking !== 'lost' &&
+              parsed.source === 'desktop-vio:frame-tap'
+            )
+              refusedVoPose = true;
           } catch {
             // Invalid payloads are counted by the inbox, not here.
           }
@@ -473,6 +483,7 @@ globalThis.onmessage = ({ data }) => {
           });
           globalThis.postMessage({ type: 'vo-offered', refused: refusedLosses });
         }
+        if (refusedVoPose) globalThis.postMessage({ type: 'vo-pose-refused' });
         acked += messages.length;
       }
       schedule();

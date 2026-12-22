@@ -592,6 +592,41 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
     );
     return c;
   }
+  // The map refused a pose the page had already injected. The estimator
+  // starts a new segment, and an in-flight frame is dropped.
+  {
+    const c = await tracked();
+    c.vo.coreRefused();
+    assert.equal(c.vo.summary().undelivered, 1);
+    assert.equal(c.vo.summary().state, 'lost');
+    assert.equal(c.vo.summary().reason, 'map refused the pose');
+    assert.ok(c.worker.posted.some((m) => m.type === 'undelivered'));
+    assert.equal(c.injected.at(-1).tracking, 'lost', 'the map is told tracking ended');
+    await flush();
+    c.vo.orientation(orient(2, 50_000));
+    clock += 1000;
+    c.vo.frame(input(2));
+    await flush();
+    assert.equal(c.injected.at(-1).reset, true, 'the next pose starts a segment');
+    assert.equal(c.injected.at(-1).tracking, 'tracking');
+    c.vo.dispose();
+  }
+  {
+    const c = await tracked();
+    c.vo.orientation(orient(2, 50_000));
+    clock += 1000;
+    c.vo.frame(input(2));
+    c.vo.coreRefused();
+    await flush();
+    assert.equal(
+      c.injected.filter((m) => m.tracking !== 'lost').length,
+      1,
+      'the in-flight pose after a refusal is dropped',
+    );
+    assert.equal(c.injected.at(-1).tracking, 'lost');
+    assert.equal(c.vo.summary().undelivered, 2);
+    c.vo.dispose();
+  }
   const settled = (promise) => {
     let done = false;
     void promise.then(() => (done = true));

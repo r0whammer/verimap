@@ -1,6 +1,7 @@
 /* global document, Worker */
 import { createSensorSetup } from './live-sensors-view.mjs';
 import { createVoController, voSummary } from './live-vo-client.mjs';
+import { VO_SOURCE } from './live-vo.mjs';
 // The live server serves the local Cesium distribution. Defer loading it
 // until a pose is admitted, so video still works without map assets.
 let bundle;
@@ -950,6 +951,10 @@ export function attachLiveMap(
       else target?.confirm();
       return;
     }
+    if (data.type === 'vo-pose-refused') {
+      (vo ?? voStopping)?.coreRefused();
+      return;
+    }
     if (data.type === 'save') {
       if (saveLine) {
         saveLine.textContent = saveSummary(data);
@@ -1030,6 +1035,11 @@ export function attachLiveMap(
     }
     if (data.georeference) georeference = data.georeference;
     if (data.status?.relative) tracking = data.status.relative;
+    if (
+      data.pose_rejects?.some((reject) => reject.relative_source === VO_SOURCE) &&
+      (vo ?? voStopping)
+    )
+      (vo ?? voStopping).coreRefused();
     if (data.orientation) {
       lastOrientation = performance.now();
       relative = mode === 'local' && !data.orientation.absolute;
