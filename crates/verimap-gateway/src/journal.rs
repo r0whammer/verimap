@@ -278,7 +278,8 @@ impl Journal {
     }
 
     /// Appends one event and, when `checkpoint` is present, the canonical
-    /// state at that sequence. Both writes share one transaction.
+    /// state at that sequence, replacing older checkpoints: recovery reads
+    /// only the newest. All writes share one transaction.
     pub fn append_with_checkpoint(
         &mut self,
         event: &CommittedEvent,
@@ -307,6 +308,7 @@ impl Journal {
                     state
                 ],
             )?;
+            tx.execute("DELETE FROM checkpoints WHERE sequence < ?1", [sequence])?;
         }
         tx.commit()?;
         Ok(())
@@ -566,6 +568,21 @@ pub(crate) mod tests {
         assert_eq!(j.meta("format").unwrap(), "2");
         assert_eq!(j.read(10).unwrap().events, vec![clock(1)]);
         assert_eq!(j.latest_checkpoint().unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_checkpoint_replaces_the_older_one() {
+        let path = temp_db("checkpoint-prune");
+        let mut j = Journal::open(&path, &site(), 1).unwrap();
+        j.append_with_checkpoint(&clock(1), 1, Some(&[1])).unwrap();
+        j.append_with_checkpoint(&clock(2), 2, Some(&[2])).unwrap();
+        let rows: i64 = j
+            .connection()
+            .query_row("SELECT COUNT(*) FROM checkpoints", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let kept = j.latest_checkpoint().unwrap().unwrap();
+        assert_eq!((kept.sequence, kept.state), (2, vec![2]));
     }
 
     #[test]

@@ -822,6 +822,13 @@ mod tests {
             Authority::restore_from_checkpoint(prefix, 600, events.clone()).unwrap();
         assert_eq!(from_checkpoint.store(), live.store());
         assert_eq!(from_checkpoint.journal(), live.journal());
+        // A tail that crosses a snapshot interval takes the same snapshot.
+        assert!(from_checkpoint.checkpoints.is_empty());
+        let early = live.replay_to(100).unwrap();
+        let crossed = Authority::restore_from_checkpoint(early, 600, events.clone()).unwrap();
+        assert_eq!(crossed.store(), live.store());
+        assert_eq!(crossed.checkpoints.len(), live.checkpoints.len());
+        assert_eq!(crossed.checkpoint_at(300), live.checkpoint_at(300));
         assert_eq!(
             Authority::restore_from_checkpoint(live.store().clone(), 600, events[..10].to_vec())
                 .unwrap_err(),

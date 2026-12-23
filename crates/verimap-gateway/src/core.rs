@@ -167,10 +167,9 @@ impl Core {
 fn recover(journal: &Journal, journal_limit: usize) -> Result<Authority, OpenError> {
     let recorded = journal.read(journal_limit).map_err(OpenError::Journal)?;
     let authority = match journal.latest_checkpoint().map_err(OpenError::Journal)? {
-        Some(checkpoint)
-            if checkpoint.epoch == recorded.epoch
-                && checkpoint.sequence <= recorded.events.last().map_or(0, |e| e.sequence) =>
-        {
+        // A checkpoint past the journal's end means acknowledged events are
+        // missing: `restore_from_checkpoint` refuses it below.
+        Some(checkpoint) if checkpoint.epoch == recorded.epoch => {
             let store = SceneStore::from_canonical_bytes(recorded.site.clone(), &checkpoint.state)
                 .map_err(OpenError::Checkpoint)?;
             if store.last_sequence() != checkpoint.sequence
@@ -494,6 +493,54 @@ pub(crate) mod tests {
         drop(core);
         let err = Core::open(&path, &site(), 1000).unwrap_err();
         assert!(err.to_string().contains("has hash"), "{err}");
+    }
+
+    #[test]
+    fn a_checkpoint_sequence_mismatch_stops_startup() {
+        let path = temp_db("checkpoint-sequence");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute("UPDATE checkpoints SET sequence = 255", [])
+            .unwrap();
+        drop(core);
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(
+            matches!(err, OpenError::HashMismatch { sequence: 255, .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_journal_shorter_than_its_checkpoint_stops_startup() {
+        let path = temp_db("checkpoint-ahead");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute(
+                "DELETE FROM events WHERE CAST(sequence AS INTEGER) > 100",
+                [],
+            )
+            .unwrap();
+        drop(core);
+        // Acknowledged events are gone: do not serve the shorter scene.
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OpenError::Replay(RestoreError::CheckpointAhead {
+                    sequence: 256,
+                    journal: 100,
+                })
+            ),
+            "{err}"
+        );
     }
 
     #[test]

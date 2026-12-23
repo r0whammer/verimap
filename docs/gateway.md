@@ -128,10 +128,12 @@ Startup checks format, schema, epoch and sequence continuity. When a
 durable checkpoint exists, recovery decodes that snapshot, applies only
 the later events, and still compares the final hash with the last
 recorded event. A missing checkpoint falls back to a full replay. A
-mismatch or unreadable checkpoint stops startup. This detects corruption
+mismatch, an unreadable checkpoint, or a checkpoint newer than the journal
+(acknowledged events are missing) stops startup. This detects corruption
 and provides no authentication. The gateway writes a checkpoint every
-256 events in the same transaction as that event. Format-1 journals
-migrate by adding the checkpoints table. The 200,000-event limit returns
+256 events in the same transaction as that event and keeps only the newest.
+Format-1 journals migrate by adding the checkpoints table; an older gateway
+cannot open a migrated journal. The 200,000-event limit returns
 507 when full. Sensor ingestion and asset storage are follow-up work.
 
 Tokio supplies the native runtime, blocking pool and bounded broadcast.
