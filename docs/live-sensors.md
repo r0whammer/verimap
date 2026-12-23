@@ -8,6 +8,11 @@ and the stream continues.
 The [live map](live-ingest.md#desktop-map) uses a separate in-memory Rust
 session. It leaves the demo journal untouched.
 
+The desktop panel reports phone-source health as `healthy`, `degraded` or
+`missing`. Health uses desktop receipt age for orientation and motion, plus
+messages rejected in the last ten seconds. GPS is optional indoors. Sample times stay on the
+phone's `phone-perf` clock and are never compared with the desktop clock.
+
 Code: [`live-sensors.mjs`](../web/public/live-sensors.mjs) (phone collector,
 sender, quaternion conversion),
 [`live-sensors-view.mjs`](../web/public/live-sensors-view.mjs) (desktop

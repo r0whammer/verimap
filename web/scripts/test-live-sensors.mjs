@@ -86,6 +86,7 @@ try {
   assert.match(panel.gps, /51\.500700, -0\.124600 · ±7\.0 m/);
   assert.match(panel.orientation, /absolute · heading 270°/);
   assert.match(panel.motion, /\|a\| 9\.81 m\/s²/);
+  assert.match(panel.health, /^healthy$/);
   assert.match(panel.link, /open · \d+ accepted · 0 rejected · 0 lost/);
   // Synthetic events every 50 ms for over 2 s: the rate is near 20 Hz, under the caps.
   const rate = Number(/([\d.]+) Hz/.exec(panel.motion)[1]);

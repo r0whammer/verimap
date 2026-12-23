@@ -12,6 +12,7 @@ import {
   createSensorSetup,
   createSensorTracker,
   headingDeg,
+  sourceHealth,
   validateSensorMessage,
 } from '../public/live-sensors-view.mjs';
 
@@ -245,6 +246,30 @@ for (const [data, reason] of [
   assert.equal(tracker.snapshot(0).counts.rejected, 0);
   tracker.receive('{"v":1,"kind":"other"}', 0);
   assert.equal(tracker.snapshot(0).counts.rejected, 1);
+}
+// Phone-source health uses receipt age and rejects, not GPS indoors.
+{
+  const tracker = createSensorTracker();
+  const hello = `{"v":1,"kind":"hello","source":"${'c'.repeat(32)}","clock":"phone-perf","wall_unix_ms":"1","t_us":"1","ua":"x"}`;
+  assert.equal(sourceHealth(tracker.snapshot(0), 'connecting'), 'missing');
+  assert.ok(tracker.receive(hello, 0));
+  assert.equal(sourceHealth(tracker.snapshot(0), 'open'), 'degraded');
+  const orientation = `{"v":1,"kind":"orientation","seq":"0","t_us":"2","absolute":false,"quat_xyzw":[0,0,0,1]}`;
+  const motion = `{"v":1,"kind":"motion","seq":"1","t_us":"3","accel_mps2":[0,0,0],"accel_incl_gravity_mps2":null,"gyro_rps":null,"interval_ms":16}`;
+  assert.ok(tracker.receive(orientation, 10));
+  assert.ok(tracker.receive(motion, 10));
+  assert.equal(sourceHealth(tracker.snapshot(10), 'open'), 'healthy');
+  assert.equal(sourceHealth(tracker.snapshot(2011), 'open'), 'degraded');
+  assert.equal(sourceHealth(tracker.snapshot(10), 'closed'), 'missing');
+  // One bad message degrades the source for ten seconds, not for good.
+  tracker.receive('not JSON', 20);
+  assert.equal(sourceHealth(tracker.snapshot(20), 'open'), 'degraded');
+  const at = (kind, seq) =>
+    kind.replace(/"seq":"\d+","t_us":"\d+"/, `"seq":"${seq}","t_us":"${seq + 2}"`);
+  assert.ok(tracker.receive(at(orientation, 2), 10_020));
+  assert.ok(tracker.receive(at(motion, 3), 10_020));
+  assert.equal(sourceHealth(tracker.snapshot(10_020), 'open'), 'degraded');
+  assert.equal(sourceHealth(tracker.snapshot(10_021), 'open'), 'healthy');
 }
 // A pause is sequenced even under back-pressure. A recording or map
 // started mid-stream keeps the boundary, without a stale screen angle.
