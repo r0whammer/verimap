@@ -50,10 +50,9 @@ console errors or warnings.
 
 ### Known limitations
 
-- **No real-device matrix yet.** Mobile coverage is Chromium's Pixel 7
-  emulation, which checks layout and touch wiring only. The only physical
-  device run so far is the live-video check below (Pixel 7, GrapheneOS,
-  Vanadium). The [manual checklist](demo-lan.md#manual-real-device-checklist)
+- **No real-device matrix yet.** CI covers only Chromium's Pixel 7
+  emulation. The physical runs so far are the automated map check on a
+  Pixel 4a and the live-video check on a Pixel 7 (both below). The [manual checklist](demo-lan.md#manual-real-device-checklist)
   for Android and iOS map, touch, rotation, safe-area, suspend and offline
   behavior has not been run (#24).
 - No service worker, manifest, or offline cache yet (M3). The CSP meta tag
@@ -438,6 +437,16 @@ Phone-path tracking: #63. Simulated LiDAR
   streaming and receives video over loopback; it also covers an invalid
   fragment, cancellation and Pair again.
   **Not yet tried with a real phone camera scanning a monitor.**
+- [Automated phone check](phone-check.md) (#137): `just phone-check` drives
+  the built map app in the browser of a phone connected by USB. On 2026-12-22
+  (commit `3633ff2` plus the check itself, Windows 11 host) all 12 checks
+  passed on a **physical Pixel 4a**: GrapheneOS 2025012701 (Android 13),
+  Vanadium 132, Adreno 618. Load to Ready took 1.3 s, page frames ran at
+  54/s while panning, and the median tap took 22 ms. The state hash at tick
+  300 matched native Rust, the state survived a 10 s screen lock, and the app
+  restarted offline. **WebAssembly is off in that Vanadium until JavaScript
+  JIT is allowed for the site**; the app now says so. Not checked: iOS,
+  the camera page on this phone, a Pixel 7, or newer Vanadium versions.
 - [Guided phone test](phone-test.md) (#24, #31): `live.html?test=1` pairs a
   phone that then shows nine steps, decides most of them itself and uploads
   raw video, frame times, sensor messages and a report to the gitignored

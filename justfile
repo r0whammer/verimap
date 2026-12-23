@@ -127,6 +127,11 @@ demo-lan host="" mode="app": build
 phone-test ip="":
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-test.ps1 {{ if ip == "" { "" } else { "-Ip " + quote(ip) } }}
 
+# Check the built map app on a phone plugged into this Windows computer
+# (docs/phone-check.md). Needs a finished `just build`, not the Nix shell.
+phone-check browser="app.vanadium.browser":
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Browser {{ quote(browser) }}
+
 # Create the demo-lan certificate for host outside the repository
 # (~/.config/verimap): mkcert if installed, else self-signed with openssl
 demo-lan-cert host:

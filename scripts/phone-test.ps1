@@ -16,16 +16,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Keep in step with Node in the Nix shell (flake.lock). The hash is the
-# win-x64.zip line of https://nodejs.org/dist/v<version>/SHASUMS256.txt.
-$nodeVersion = '24.18.1'
-$nodeSha256 = 'ec56b84a7551893ab2324ebdfdc4ab974a63b4781162600b68a1293cc3e53765'
+. (Join-Path $PSScriptRoot 'windows-tools.ps1')
 $root = Split-Path -Parent $PSScriptRoot
-
-function Stop-WithMessage([string]$Message) {
-    Write-Host "phone-test: $Message" -ForegroundColor Red
-    exit 1
-}
 
 function Get-WifiAddress {
     # The address on the interface that carries normal traffic.
@@ -34,30 +26,6 @@ function Get-WifiAddress {
     if (-not $route) { return $null }
     Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 |
         Select-Object -First 1 -ExpandProperty IPAddress
-}
-
-function Get-PinnedNode {
-    $dir = Join-Path $root ".cache\windows-node\v$nodeVersion"
-    $exe = Join-Path $dir 'node.exe'
-    if (Test-Path $exe) { return $exe }
-    $name = "node-v$nodeVersion-win-x64"
-    $temp = Join-Path $root (".cache\windows-node\download-" + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force $temp | Out-Null
-    try {
-        Write-Host "Downloading Node $nodeVersion for Windows (once)..."
-        $zip = Join-Path $temp 'node.zip'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/v$nodeVersion/$name.zip" -OutFile $zip
-        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $nodeSha256) {
-            Stop-WithMessage 'The Node download does not match its pinned hash. Nothing was installed.'
-        }
-        Expand-Archive $zip (Join-Path $temp 'out')
-        New-Item -ItemType Directory -Force $dir | Out-Null
-        Move-Item (Join-Path $temp "out\$name\node.exe") $exe
-        return $exe
-    } finally {
-        Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
-    }
 }
 
 function Get-OpenSsl {

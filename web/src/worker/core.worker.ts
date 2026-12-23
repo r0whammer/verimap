@@ -478,7 +478,11 @@ if (self.name === 'verimap-debug') {
       core = new Core();
     })
     .catch((error: unknown) => {
-      failure = `Core failed to load: ${String(error)}`;
+      // Vanadium on GrapheneOS turns WebAssembly off with JavaScript JIT.
+      failure =
+        'WebAssembly' in self
+          ? `Core failed to load: ${String(error)}`
+          : 'This browser has WebAssembly turned off, and the map needs it. In Vanadium, tap the icon left of the address, open Permissions, allow JavaScript JIT, then reload.';
     });
 
   self.onmessage = (event: MessageEvent<UiRequest>) => {
