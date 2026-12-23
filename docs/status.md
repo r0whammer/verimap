@@ -698,7 +698,9 @@ Phone-path tracking: #63. Simulated LiDAR
   both show Disconnected, the desktop cannot edit, and the phone can still
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
-  leaves for a local session. **No physical phone was used.** It runs in
+  leaves for a local session. An edit with no answer when the gateway stops
+  shows as Unconfirmed and is never applied locally or resent after the
+  restart (#29). **No physical phone was used.** It runs in
   desktop-chromium (Chromium phone) and desktop-webkit (WebKit phone); the
   WebKit project has its own preview server and gateway port, so the two
   engines can run in parallel (#105). On 2026-12-19 each passed three

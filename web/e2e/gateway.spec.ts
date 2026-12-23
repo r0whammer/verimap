@@ -163,8 +163,28 @@ test('a desktop and an emulated phone share one gateway scene through a disconne
     await expect(annotation(phone, /Gate/)).toBeVisible();
     await desktop.unroute('**/v1/commands');
 
-    // Disconnect: no viewer shows a current link, and none becomes a writer.
+    // A command with no answer when the gateway dies stays unconfirmed and
+    // is never applied as a local write. The route holds the request, so
+    // the gateway never sees it; the desktop cannot tell.
+    let releaseLost: () => void = () => undefined;
+    const heldLost = new Promise<void>((resolve) => (releaseLost = resolve));
+    await desktop.route('**/v1/commands', async (route) => {
+      await heldLost;
+      await route.abort();
+    });
+    await addMarker('Lost');
+    await expect(pending).toContainText('Add marker “Lost”: Sending to the gateway');
+    await expect(annotation(desktop, /Lost/)).toHaveCount(0);
     await gateway.stop();
+    releaseLost();
+    await expect(pending).toContainText('Add marker “Lost”: Unconfirmed');
+    await expect(annotation(desktop, /Lost/)).toHaveCount(0);
+    await expect(annotation(phone, /Lost/)).toHaveCount(0);
+    await pending.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(pending).toHaveCount(0);
+    await desktop.unroute('**/v1/commands');
+
+    // Disconnect: no viewer shows a current link, and none becomes a writer.
     for (const page of [desktop, phone]) {
       await expect(page.getByTestId('gateway-status')).toHaveText('Disconnected');
       await expect(page.getByTestId('gateway-status')).toHaveAttribute('data-current', 'false');
@@ -182,6 +202,7 @@ test('a desktop and an emulated phone share one gateway scene through a disconne
     for (const page of [desktop, phone]) {
       await expect(page.getByTestId('gateway-status')).toHaveText('Current', { timeout: 60_000 });
       await expect(annotation(page, /Gate/)).toBeVisible();
+      await expect(annotation(page, /Lost/)).toHaveCount(0);
     }
     await expect(desktop.getByTestId('gateway-counts')).toHaveText(/, [1-9]\d* disconnects$/);
 
