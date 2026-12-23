@@ -392,6 +392,29 @@ async function interruptedUpdate(
   await expect(page.getByTestId('update-ready')).toHaveCount(0);
 }
 
+test('an unchanged Cesium chunk is reused by the next offline bundle', async ({ page }) => {
+  const server = await BuildServer.start();
+  await cacheAndControl(page, server);
+  const assets = await page.evaluate(async () => {
+    const names = await caches.keys();
+    const cache = await caches.open(names.find((name) => name.startsWith('verimap-bundle-')) ?? '');
+    return (await cache.keys()).map((request) => new URL(request.url).pathname);
+  });
+  const cesium = assets.filter((path) => /\/assets\/cesium-[^/]+\.js$/.test(path));
+  expect(cesium.length).toBeGreaterThan(0);
+  server.requests.length = 0;
+  const next = await nextBuild({});
+  server.overrides.set('sw.js', { body: next.sw });
+  await checkForUpdate(page);
+  await expect(page.getByTestId('update-ready')).toContainText('Update ready', { timeout: 60_000 });
+  expect(server.requests.filter((path) => cesium.includes(path))).toEqual([]);
+  expect(
+    await page.evaluate(async () =>
+      (await caches.keys()).filter((name) => name.startsWith('verimap-bundle-')),
+    ),
+  ).toEqual(expect.arrayContaining([`verimap-bundle-${next.bundle}`]));
+});
+
 test('a complete new bundle offers a reload that the operator controls', async ({
   page,
   context,

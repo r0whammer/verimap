@@ -71,10 +71,12 @@ console errors or warnings.
   contentful paint 416 → 100 ms cold, 1,560 → 536 ms at 9 Mbit/s and 150 ms
   latency, and 356 → 84 ms from the offline cache; the first map frame came
   earlier too (882 → 391, 2,197 → 1,577 and 669 → 267 ms). The total
-  download is unchanged. Not measured: a physical phone (manual
+  download is unchanged. A 2026-12-22 remeasure on the same WSL host kept
+  the split shell (292.5 kB) and recorded that a same-file offline update
+  reused the Cesium chunk. The release WASM core grew from 1.07 MB to
+  1.86 MB since 2026-12-17. Not measured: a physical phone (manual
   [procedure](benchmarks/phone.md#load-time-and-bundle-size-manual) only),
-  a GPU desktop, other browsers, and an offline update reusing the Cesium
-  chunk.
+  a GPU desktop, and other browsers.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
   asset; no ion request is made.
 

@@ -149,7 +149,8 @@ It fails if the service worker's offline manifest omits any of these files.
 Cesium's runtime files under `cesium/` (workers, assets) are outside the
 groups but inside the manifest. It then serves the build with `vite
 preview`, which compresses responses, and loads it in headless Chromium
-(the Playwright flags, 1280 × 800) in three modes:
+(the Playwright flags, 1280 × 800) in three modes, then checks an offline
+update:
 
 - **cold:** a new browser context per load: empty HTTP cache, no service
   worker. The service worker installs during the load and downloads the
@@ -159,6 +160,9 @@ preview`, which compresses responses, and loads it in headless Chromium
 - **cached:** new tabs in one context after the offline bundle reported
   itself cached, so the service worker answers every request from Cache
   Storage.
+- **update reuse:** after those cached loads, a same-file service worker
+  with a new bundle id is installed. The result records which paths the
+  update server received. An unchanged Cesium chunk must not be requested.
 
 Milestones are `performance.now()` from navigation start: first contentful
 paint; **shell**, the status panel in the DOM; **canvas**, the Cesium
@@ -215,6 +219,35 @@ Splitting it further would add requests for a few kilobytes. Cesium is
 already imported by name and built through `CesiumWidget` rather than
 `Viewer`; reducing Cesium itself would need a different renderer build and
 is not attempted here.
+
+### Results, 2026-12-22 (issue #23)
+
+Same host and Chromium as the 2026-12-17 run, five loads per mode, 1-minute
+load average 3.9 at the start
+([JSON](2026-12-22-wsl2-i7-9700k-load-current.json)). Build
+`8e247112b565-dirty`: `main` at `8e24711` plus this branch's measurement
+script. The production bundle itself is unchanged from `8e24711`.
+
+| Files | 2026-12-17 after | 2026-12-22 current |
+| --- | ---: | ---: |
+| Shell | 285.1 kB (88.9 kB gzip) | 292.5 kB (90.9 kB gzip) |
+| Preloaded (map chunk) | 3,925.1 kB (1,035.0 kB gzip) | 3,925.2 kB (1,035.0 kB gzip) |
+| Later (worker, WASM, CSS) | 1,081.1 kB (293.7 kB gzip) | 1,877.6 kB (431.8 kB gzip) |
+| WASM core | 1,068.1 kB (289.2 kB gzip) | 1,861.6 kB (426.5 kB gzip) |
+| Offline manifest | 355 files, 12.34 MB | 355 files, 12.54 MB |
+
+| Median, ms | Cold FCP | Cold map | Throttled FCP | Throttled map | Cached FCP | Cached map |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2026-12-17 after | 100 | 391 | 536 | 1,577 | 84 | 267 |
+| 2026-12-22 current | 124 | 600 | 536 | 1,610 | 92 | 282 |
+
+The shell is still far smaller than the original 4.2 MB bundle. The later
+group grew because the release WASM core is larger. This run did not shrink
+that file.
+
+The same-file update requested only `/sw.js` from the server. The Cesium
+chunk was not downloaded again (`reusedCesium: true`). `offline.spec.ts`
+checks the same reuse.
 
 Not measured: a physical phone (the [procedure](phone.md#load-time-and-bundle-size-manual)
 is written but has not been run), a desktop with a GPU, and browsers other
