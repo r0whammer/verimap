@@ -438,6 +438,18 @@ Phone-path tracking: #63. Simulated LiDAR
   streaming and receives video over loopback; it also covers an invalid
   fragment, cancellation and Pair again.
   **Not yet tried with a real phone camera scanning a monitor.**
+- [Guided phone test](phone-test.md) (#24, #31): `live.html?test=1` pairs a
+  phone that then shows nine steps, decides most of them itself and uploads
+  raw video, frame times, sensor messages and a report to the gitignored
+  `.cache/phone-tests/`. The summary compares a measured walk with the
+  experimental desktop odometry. Tested by `test-phone-test-unit.mjs` (step
+  rules, uploads, storage limits, summary) and `test-phone-test.mjs`
+  (headless Chromium, synthetic camera, sensors and lock). **Not yet run on
+  a real phone**, and nothing replays the saved video yet.
+  `just phone-test` (#134) starts it from Windows with a pinned Node 24.18.1
+  and a certificate per Wi-Fi address. Checked on Windows 11 up to serving
+  the page on the Wi-Fi address; the firewall prompt and a phone connection
+  are untested.
 - Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
   sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
   (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion

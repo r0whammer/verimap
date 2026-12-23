@@ -13,6 +13,7 @@ import {
   typeOf,
 } from "./site.mjs";
 import { gatewayTarget, proxyHttp, proxyUpgrade } from "./gateway-proxy.mjs";
+import { createPhoneTests } from "./phone-tests.mjs";
 
 const args = process.argv.slice(2);
 // Opt-in same-origin gateway proxy (docs/demo-lan.md): --gateway URL, where
@@ -34,9 +35,14 @@ if (
 const host = ip + ":" + port;
 const origin = "https://" + host;
 const streams = new Set();
+const phoneTests = createPhoneTests();
 const files = new Set([
   "camera.html",
   "camera.mjs",
+  "phone-test.mjs",
+  "phone-test-steps.mjs",
+  "phone-test-upload.mjs",
+  "phone-test-desktop.mjs",
   "pixel.html",
   "pixel.mjs",
   "pixel-depth.mjs",
@@ -122,6 +128,11 @@ const server = createServer(
         });
       return proxyHttp(req, res, gateway, origin);
     }
+    if (file.startsWith("phone-test/"))
+      return phoneTests.handle(req, res, origin, () => {
+        expire();
+        return room;
+      });
     // The offline Cesium widget fetches these support files even without imagery.
     if (
       req.method === "GET" &&
@@ -305,9 +316,11 @@ server.on("upgrade", (req, socket, head) => {
   }
   proxyUpgrade(req, socket, head, gateway, origin, streams);
 });
-server.requestTimeout = 10000;
+// Long enough for a phone test's sensor file on slow Wi-Fi.
+server.requestTimeout = 60000;
 server.listen(Number(port), ip, () => {
   console.log("Viewer https://" + host + "/live.html");
+  console.log("Guided phone test https://" + host + "/live.html?test=1");
   if (gateway)
     console.log(
       `Gateway proxy: ${origin}/v1 -> http://${gateway.host}:${gateway.port}/v1 ` +

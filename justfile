@@ -122,6 +122,11 @@ build: web-install wasm
 demo-lan host="" mode="app": build
     scripts/demo-lan.sh "{{ host }}" "{{ mode }}"
 
+# Guided phone test served from Windows itself, for WSL's NAT network
+# (docs/phone-test.md). Needs a finished `just build`, not the Nix shell.
+phone-test ip="":
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-test.ps1 {{ if ip == "" { "" } else { "-Ip " + quote(ip) } }}
+
 # Create the demo-lan certificate for host outside the repository
 # (~/.config/verimap): mkcert if installed, else self-signed with openssl
 demo-lan-cert host:

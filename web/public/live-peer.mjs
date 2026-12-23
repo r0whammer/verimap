@@ -10,6 +10,7 @@ export async function connectLive({
   onStatus,
   onEnd,
   onChannel,
+  onKey,
   signal,
 }) {
   const clock = createClockLink();
@@ -129,6 +130,7 @@ export async function connectLive({
       leave();
       return cancel;
     }
+    onKey?.(key);
     if (phone) {
       watch();
       pc.addTrack(stream.getVideoTracks()[0], stream);

@@ -5,7 +5,7 @@ import {
   requestMotionPermission,
   startPhoneSensors,
 } from './live-sensors.mjs';
-import { readPairingCode } from './live-qr.mjs';
+import { readPairingCode, readTestFlag } from './live-qr.mjs';
 const video = document.querySelector('video');
 const status = document.querySelector('output');
 const record = document.querySelector('#record');
@@ -17,10 +17,14 @@ const code = document.querySelector('#code');
 const start = document.querySelector('#stream');
 const sensorStatus = document.querySelector('#sensor-status');
 let active;
+// The guided phone test, when the scanned link asks for it (docs/phone-test.md).
+let guide;
 
 function showSensors(session) {
   if (active !== session || !session.sensors) return;
-  const lines = describeSensors(session.sensors.snapshot());
+  const snapshot = session.sensors.snapshot();
+  guide?.sensors(snapshot);
+  const lines = describeSensors(snapshot);
   sensorStatus.replaceChildren(
     ...lines.map((text) => {
       const item = document.createElement('li');
@@ -45,7 +49,8 @@ if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
 // A scanned pairing QR code opens camera.html#code=NNNNNN. Pre-fill the form
 // but wait for a tap: camera permission needs a user gesture. Remove the
 // fragment at once so a reload or shared tab cannot reuse a spent code.
-const linked = readPairingCode(location.hash);
+const { test, hash } = readTestFlag(location.hash);
+const linked = readPairingCode(hash);
 if (linked !== undefined) {
   history.replaceState(history.state, '', location.pathname + location.search);
   if (linked === null) {
@@ -56,6 +61,17 @@ if (linked !== undefined) {
     status.textContent = 'Code filled in from the QR code. Tap Start streaming to pair.';
     start.focus();
   }
+}
+if (test && !start.disabled && !pair.hidden) {
+  // Not before the guide is ready: it has to see the whole session.
+  start.disabled = local.hidden = true;
+  const { createPhoneTest } = await import('./phone-test.mjs');
+  guide = createPhoneTest({
+    section: document.querySelector('#guide'),
+    video,
+    onSaved: closeCamera,
+  });
+  start.disabled = false;
 }
 
 function stopTracks(stream) {
@@ -78,9 +94,11 @@ function finish(session, message) {
   video.hidden = save.hidden;
   if (!save.hidden) video.src = save.href;
   stop.hidden = true;
-  pair.hidden = !globalThis.RTCPeerConnection;
-  local.hidden = !globalThis.MediaRecorder;
+  // A test keeps its own page state; a new one needs a fresh scan.
+  pair.hidden = !!guide || !globalThis.RTCPeerConnection;
+  local.hidden = !!guide || !globalThis.MediaRecorder;
   status.textContent = message;
+  guide?.ended(message);
 }
 
 function collect(session, resumedAt) {
@@ -104,6 +122,7 @@ async function streamLive(session, pairingCode) {
     // Sensors are best effort: any failure here leaves the video untouched.
     onChannel(channel) {
       try {
+        guide?.tap(channel);
         session.sender = createSensorSender(channel);
         collect(session);
         session.sensorTimer = setInterval(() => showSensors(session), 1000);
@@ -111,8 +130,15 @@ async function streamLive(session, pairingCode) {
         channel.close();
       }
     },
+    onKey(key) {
+      guide?.paired(key, session.stream).catch((error) => {
+        finish(session, 'Phone test not started: ' + error.message);
+      });
+    },
     onStatus(message) {
-      if (active === session) status.textContent = message;
+      if (active !== session) return;
+      status.textContent = message;
+      guide?.status(message);
     },
     onEnd(message) {
       finish(session, message || 'Stream ended. Camera off.');
@@ -241,6 +267,7 @@ document.addEventListener('visibilitychange', () => {
     return;
   }
   session.paused = hidden;
+  guide?.visibility(hidden, now);
   if (!hidden) {
     track.enabled = true;
     collect(session, now);

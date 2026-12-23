@@ -334,6 +334,18 @@ export function qrPath({ modules }, margin = 4) {
 // to the server or in Referer headers.
 export const pairingUrl = (origin, code) => `${origin}/camera.html#code=${code}`;
 
+/** The same link, opening the guided phone test (docs/phone-test.md). */
+export const phoneTestUrl = (origin, code) => pairingUrl(origin, code) + TEST_SUFFIX;
+const TEST_SUFFIX = '&test=1';
+
+/** Splits a camera page fragment into its pairing part and the test flag. */
+export function readTestFlag(hash) {
+  const text = hash ?? '';
+  return text.endsWith(TEST_SUFFIX)
+    ? { test: true, hash: text.slice(0, -TEST_SUFFIX.length) }
+    : { test: false, hash: text };
+}
+
 /** The six-digit code from a `#code=` fragment, `null` if invalid, `undefined` if absent. */
 export function readPairingCode(hash) {
   const match = /^#code=(.*)$/s.exec(hash ?? '');

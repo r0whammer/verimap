@@ -84,6 +84,42 @@
         color: #c5d7df;
         font-size: 0.95rem;
       }
+      #guide h2 {
+        margin: 0;
+        font-size: 1.35rem;
+      }
+      #guide output {
+        margin: 0.75rem 0;
+        color: #73e8c6;
+        min-height: 1.5em;
+      }
+      #guide .choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+      }
+      #guide .choices button {
+        flex: 1 1 6rem;
+      }
+      #guide .quiet {
+        background: #c4daea;
+      }
+      #guide #guide-main {
+        flex-basis: 100%;
+        min-height: 56px;
+      }
+      #guide input {
+        font: inherit;
+        letter-spacing: normal;
+      }
+      #guide pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 0.85rem;
+      }
+      [hidden] {
+        display: none !important;
+      }
       details {
         margin-top: 1.5rem;
         border-top: 1px solid #284351;
@@ -144,6 +180,29 @@
       Scan the QR code on your desktop viewer, or enter the code shown there.
     </output>
     <ul id="sensor-status" aria-label="Sensor status" hidden></ul>
+    <section id="guide" aria-labelledby="guide-title" hidden>
+      <span id="guide-progress"></span>
+      <h2 id="guide-title"></h2>
+      <p id="guide-text"></p>
+      <div id="guide-distance-row">
+        <label for="guide-distance">Distance in metres</label>
+        <input id="guide-distance" inputmode="decimal" value="5" autocomplete="off" />
+      </div>
+      <output id="guide-live" aria-live="polite"></output>
+      <div class="choices">
+        <button id="guide-main" type="button"></button>
+        <button id="guide-pass" type="button">Pass</button>
+        <button id="guide-fail" type="button" class="quiet">Fail</button>
+        <button id="guide-skip" type="button" class="quiet">Skip</button>
+        <button id="guide-redo" type="button" class="quiet">Redo</button>
+        <button id="guide-save" type="button">Try saving again</button>
+      </div>
+      <div id="guide-note-row">
+        <label for="guide-note">Note (optional)</label>
+        <input id="guide-note" maxlength="500" autocomplete="off" />
+      </div>
+      <pre id="guide-summary" hidden></pre>
+    </section>
     <button id="stop" hidden>Stop recording</button>
     <section id="pair">
       Send live video to your paired desktop on the same Wi-Fi. Hiding this tab pauses the stream.
