@@ -609,11 +609,13 @@ Phone-path tracking: #63. Simulated LiDAR
   preserves the order of sensor batches, depth frames and inbox drains.
   A synthetic room scan reproduced 22 cells with matching scene hashes
   after every drain. Physical capture validation is still pending.
-  `live.html` can record the raw sensor channel (off by default; in memory,
-  stops visibly at 48 MiB or 200,000 messages) and download it as a
-  versioned `.jsonl`, and can replay such a file into a fresh map session
-  without a phone at 1–8× pace, paced so the map's 256-message buffer never
-  overflows. `verimap_protocol::recording` parses the
+  `live.html` can record the raw sensor channel and desktop-produced
+  `relative_pose` messages (off by default; in memory, stops visibly at
+  48 MiB or 200,000 messages) and download it as a versioned `.jsonl`,
+  and can replay such a file into a fresh map session without a phone at
+  1–8× pace, paced so the map's 256-message buffer never overflows.
+  Resending already accepted samples after a reconnect is counted as
+  duplicates and does not move the map again. `verimap_protocol::recording` parses the
   format with bounded reads and typed errors; the
   `verimap-sim` `live_recording` example replays it natively through
   `LiveSession` twice and prints a JSON summary with a determinism check.

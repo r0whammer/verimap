@@ -495,6 +495,7 @@ export function attachLiveMap(
     onSave,
     onVisibility,
     onError,
+    onRelativePose,
     createVo = createVoController,
   } = {},
 ) {
@@ -1125,6 +1126,9 @@ export function attachLiveMap(
       return false;
     }
     batch.push(text);
+    // Sensor recording listens to the phone channel only. Desktop-produced
+    // poses still have to be kept, or a replay cannot rebuild the same walk.
+    onRelativePose?.(text);
     // Losses must reach the inbox before a later depth frame, and the
     // controller waits for the worker's offer result.
     flush();

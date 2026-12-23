@@ -271,4 +271,15 @@ h = harness([], {});
 assert.equal(h.ended(), 1);
 assert.deepEqual(h.progress[0], { sent: 0, total: 0, positionMs: 0, durationMs: 0, behindMs: 0 });
 
+// Desktop-produced relative poses are ordinary recording lines.
+{
+  const poses = createRecorder({ now: () => 0 });
+  poses.start();
+  const line =
+    '{"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap","seq":"0","t_us":"1","tracking":"lost","reset":false,"position_m":null,"quat_xyzw":null,"sigma_m":null}';
+  assert.equal(poses.record(line), true);
+  const parsed = parseRecording(poses.parts({ createdUnixMs: 1, userAgent: null }).join(''));
+  assert.equal(parsed.messages[0].data, line);
+}
+
 console.log('live-record unit tests passed');
