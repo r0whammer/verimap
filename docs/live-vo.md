@@ -70,8 +70,10 @@ within one map session, and restarts with a new map session (mode change
 or new pairing). A mode change stops the old session's estimator first:
 its closing loss goes to the old worker, and desktop VO poses are not
 held for replay onto the replacement map. Phone messages still wait for
-that new session. A pose the map's transport refuses counts as `not
-delivered`, and the next pose starts a new segment.
+that new session. A pose the map's transport, inbox or Rust session refuses
+counts as `not delivered`, the VO line shows `lost — map refused the pose`,
+and the next pose starts a new segment. That pose takes a sequence after the
+closing loss, because Rust refuses a reused one.
 
 A `lost` report the map refuses is kept with its original timestamp and
 retried every 200 ms, up to 25 times, including a mid-session gap loss,
@@ -196,10 +198,11 @@ lost and the trail holds still.
 - Rolling shutter, motion blur, video compression artefacts, exposure
   changes and lens distortion are not modelled.
 - The σ is an assumed drift rate, not a covariance.
-- The Rust session may refuse a pose (for example out of sequence, or
-  outside its checks) without telling the estimator: the estimator keeps
-  integrating as if it had been placed. Only a transport refusal is fed
-  back (`not delivered`).
+- If the Rust inbox or the live session refuses a pose, the estimator is
+  told. The VO line shows `lost — map refused the pose`, a loss is sent so
+  the map does not keep placing depth at the last pose, the next pose
+  starts a new segment, and motion from the refused sample is not treated
+  as placed.
 - The checkbox keeps its state across re-pairing in the same page: a new
   pairing starts visual odometry again (with a new sequence) if it was on.
 

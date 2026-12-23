@@ -688,6 +688,13 @@ export function createEstimator(options = {}) {
       lastTUs += 1;
       return lose(lastTUs, 'stopped').message;
     },
+    /**
+     * The controller sent messages of its own (a closing loss), so the next
+     * message takes at least this sequence. The map refuses a reused one.
+     */
+    continueFrom(nextSeq) {
+      if (Number.isSafeInteger(nextSeq)) seq = Math.max(seq, nextSeq);
+    },
     /** The last message did not reach the map: the next pose starts a segment. */
     notDelivered() {
       needReset = true;

@@ -532,6 +532,28 @@ try {
   console.log(await voLine());
   assert.match(tracked, /Visual tracking \(desktop-vio:frame-tap\)/);
   assert.match(await voLine(), /^VO \(experimental\): tracking/);
+  // An out-of-site pose is refused by Rust. The estimator is told, so it
+  // does not keep integrating as if that pose had been placed.
+  await page.evaluate(
+    (text) => globalThis.map.relativePose(text),
+    JSON.stringify({
+      v: 1,
+      kind: 'relative_pose',
+      source: 'desktop-vio:frame-tap',
+      seq: '999',
+      t_us: String(frameUs(FRAMES - 1) + 50_000),
+      tracking: 'tracking',
+      reset: false,
+      position_m: [1500, 0, 0],
+      quat_xyzw: [0, 0, 0, 1],
+      sigma_m: 0.05,
+    }),
+  );
+  await page.waitForFunction(
+    () => /map refused the pose/.test(document.querySelector('#map-vo-status').textContent),
+    null,
+    { timeout: 10_000 },
+  );
   const trail = await page.evaluate(() => globalThis.map.trail());
   const north = trail.at(-1).y_mm - trail[0].y_mm;
   const east = trail.at(-1).x_mm - trail[0].x_mm;
