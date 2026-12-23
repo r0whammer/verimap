@@ -67,3 +67,17 @@ were dropped in transit to the worker. Rust accepted 5,006 offers, shed
 3,072 motion samples and drained 1,934 messages, leaving none queued. The
 sender completed 100 ticks in 10.014 seconds. This checks recovery from
 the initial stall. The periodic bursts start after 15 seconds.
+
+## Ten-minute run, 2026-12-22
+
+[Raw results](2026-12-22-wsl2-live-ingestion.json): Chromium 149.0.7827.55
+on WSL2, `INGEST_SECONDS=600`. The sender completed 6,000 ticks in
+600.004 s and sent 119,601 messages. The startup stall again dropped 905
+messages in transit and shed 3,072 motion samples. After that, the Rust
+queue stayed at or below its 1,024 capacity (peak 1,024) and was empty at
+every 30 s sample except two moments with 256 queued. Transport drops
+stayed at 905. Page heap after collection stayed between 11.6 and 12.9 MB.
+The second-half peak was 1.003 × the first-half peak, so the 10% growth
+heuristic passed. WASM capacity grew from 1.64 MB to 4.72 MB and then
+stayed flat from 420 s onward. This is a desktop loopback run, not a
+physical Pixel 7 measurement.

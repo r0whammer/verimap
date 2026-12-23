@@ -534,11 +534,13 @@ Phone-path tracking: #63. Simulated LiDAR
   frame and counts the ones it replaces; both counts appear on the ingest
   line. Verified by a Rust unit test (latest frame fitted exactly as
   `push_depth` after the queued sensor batch) and a burst in
-  `test-live-depth-map.mjs`. **Not verified:** a physical Pixel 7 run, a
-  10-minute live soak with memory metrics, and depth-slot behaviour on real
-  phone video. The desktop frame tap still drops frames while the depth
-  model is busy and counts them. The simulated-session path keeps its #74
-  admission bounds.
+  `test-live-depth-map.mjs`. A 2026-12-22 10-minute loopback soak on WSL2
+  ([results](benchmarks/live-ingestion.md#ten-minute-run-2026-12-22)) kept
+  the inbox within 1,024 messages and the page heap within the 10% growth
+  heuristic. **Not verified:** a physical Pixel 7 run and depth-slot
+  behaviour on real phone video. The desktop frame tap still drops frames
+  while the depth model is busy and counts them. The simulated-session path
+  keeps its #74 admission bounds.
 - [Live walk export](live-ingest.md#walk-export) (#103): **Download walk for
   the Map app** on `live.html` saves the live session as a manifest-checked
   file written in Rust from the committed journal (strict event encoding) plus
