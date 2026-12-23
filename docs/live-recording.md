@@ -8,7 +8,9 @@ and #31; the live sensor contract is in [live-ingest.md](live-ingest.md).
 > is on), orientation and motion, with timestamps and the browser's user
 > agent. Treat it as personal location data. Keep recordings private,
 > out of the repository and off GitHub. Only the synthetic fixture in
-> `fixtures/live-recording-v1/` is committed.
+> `fixtures/live-recording-v1/` is committed. A public ADVIO walk can be
+> converted with [the ADVIO adapter](advio-adapter.md); keep that
+> converted file off GitHub as well.
 
 ## Recording on the desktop
 

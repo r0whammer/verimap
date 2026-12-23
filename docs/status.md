@@ -612,10 +612,15 @@ Phone-path tracking: #63. Simulated LiDAR
   `verimap-sim` `live_recording` example replays it natively through
   `LiveSession` twice and prints a JSON summary with a determinism check.
   Tested with a synthetic fixture (Rust unit tests, `just live-recording`,
-  `web/scripts/test-live-replay.mjs` in headless Chromium). Not yet done
-  with a real phone walk, so #30's Pixel 7 capture record (hardware,
-  browser, duration, depth quality, scene hash) is still a manual step;
-  no video recording. Recordings contain location: keep them off GitHub.
+  `web/scripts/test-live-replay.mjs` in headless Chromium). An
+  [ADVIO adapter](advio-adapter.md) (#30) converts one public outdoor
+  iPhone walk's GPS, orientation and motion into the same format; set 20
+  replayed deterministically to 298 GPS poses and state hash
+  `592c8e76ec154302`, with no video and no reconstructed surface. The
+  converted file stays off GitHub. Not yet done with our own phone walk,
+  so #30's Pixel 7 capture record (hardware, browser, duration, depth
+  quality, scene hash) is still a manual step; no video recording.
+  Recordings contain location: keep them off GitHub.
 - [Saved live walk](live-ingest.md#saved-walk) (#102): `live.html` saves
   the latest live map in IndexedDB (`verimap-live`) as drain steps plus the
   committed events Rust produced (`LiveIngest.journalSince`), one checked
