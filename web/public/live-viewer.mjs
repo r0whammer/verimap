@@ -5,7 +5,8 @@ import { attachLiveMap } from './live-map.mjs';
 import { attachLiveFrames } from './live-frames.mjs';
 import { attachRecordingPanel } from './live-record.mjs';
 import { attachWalkPanel } from './live-walk.mjs';
-import { encodeQr, pairingUrl, qrPath } from './live-qr.mjs';
+import { encodeQr, pairingUrl, phoneTestUrl, qrPath } from './live-qr.mjs';
+import { createPoseUpload } from './phone-test-desktop.mjs';
 
 const get = (selector) => document.querySelector(selector);
 const video = get('video');
@@ -88,6 +89,16 @@ const walk = attachWalkPanel({
 });
 const saving = { save: walk.options, onSave: walk.update };
 const qr = get('#qr');
+// The guided phone test (docs/phone-test.md): the QR code opens the steps on
+// the phone, and positions estimated here are saved with the test.
+const testing = new URLSearchParams(location.search).has('test');
+const poses = testing ? createPoseUpload() : undefined;
+get(testing ? '#test-on' : '#test-off').hidden = false;
+if (testing) get('#map-vo').checked = true;
+function keepPose(text) {
+  recording.record(text);
+  poses?.add(text);
+}
 /**
  * Injects one external relative pose message (contract v1 `relative_pose`,
  * docs/live-ingest.md#relative-pose) produced on this desktop into the
@@ -98,7 +109,9 @@ export function injectRelativePose(text) {
   return current?.detachMap?.relativePose?.(text) ?? false;
 }
 function showCode(value) {
-  const url = value ? pairingUrl(location.origin, value) : location.origin + '/camera.html';
+  const url = value
+    ? (testing ? phoneTestUrl : pairingUrl)(location.origin, value)
+    : location.origin + '/camera.html';
   link.href = link.textContent = url;
   code.textContent = value ?? '······';
   qr.classList.toggle('pending', !value);
@@ -131,6 +144,7 @@ function finish(message) {
   frames?.enableDepth(false);
   const session = current;
   current = undefined;
+  poses?.stop();
   session?.close?.();
   session?.detachMap?.();
   recording.detach();
@@ -159,6 +173,7 @@ async function pair() {
   try {
     const close = await connectLive({
       role: 'desktop',
+      onKey: (key) => poses?.start(key),
       onCode(value) {
         if (current !== session || video.srcObject) return;
         showCode(value);
@@ -196,7 +211,7 @@ async function pair() {
           gap.hidden = true;
           session.detachMap = attachLiveMap(channel, {
             ...saving,
-            onRelativePose: recording.record,
+            onRelativePose: keepPose,
             onVisibility(boundary) {
               if (current !== session) return;
               session.visibility = boundary;

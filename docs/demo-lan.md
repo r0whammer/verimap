@@ -28,7 +28,8 @@ Substitute the address of the interface the phone can reach.
   which. With several, it stops and asks you to choose. It refuses `0.0.0.0`,
   public addresses and malformed input, and it never binds every interface.
   Under WSL, a NAT-only `172.16/12` address is flagged because a phone cannot
-  reach it. Use mirrored networking and the Windows Wi-Fi address.
+  reach it. Use mirrored networking and the Windows Wi-Fi address, or run
+  the live pages from Windows with [`just phone-test`](phone-test.md#run-it).
 - **Port.** 4173 by default; set `VERIMAP_LAN_PORT` to change it.
 - **Certificates.** `lan.pem` and `lan-key.pem` live in
   `VERIMAP_CERT_DIR` (default `~/.config/verimap`, mode 700). The script
@@ -221,6 +222,9 @@ An HTTPS smoke test does not establish device support. The real-device
 checks below are manual.
 
 ## Manual real-device checklist
+
+The [guided phone test](phone-test.md) covers most of the Capture items below
+and records the browser and commit for you.
 
 Record each run in [status](status.md): date, commit, host OS, phone model,
 OS and version, browser and version, certificate path (self-signed or local

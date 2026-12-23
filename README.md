@@ -127,6 +127,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just dev` | Build the WASM core, serve the web demo on 127.0.0.1:5173, and rebuild WASM when Rust changes | yes |
 | `just build` | Production build into `web/dist` | yes |
 | `just demo-lan [ip] [app\|live]` | Serve the built app (or the live pairing server) over [local HTTPS](docs/demo-lan.md) on one explicit private address for phone testing; prints the phone URL and certificate-trust steps | yes |
+| `just phone-test [ip]` | On Windows: serve the live pages with a pinned Windows Node and open the [guided phone test](docs/phone-test.md). Run it after `just build` | yes, not yet with a phone |
 | `just demo-lan-cert <ip>` | Create the HTTPS certificate outside the repository: mkcert local CA if installed, else self-signed (accept once) | yes |
 | `just fmt` / `just fmt-check` | Rust, Nix, and web formatting | yes |
 | `just lint` | Clippy (native and wasm32), `tsc -b`, ESLint | yes |
