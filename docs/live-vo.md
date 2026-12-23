@@ -70,9 +70,10 @@ within one map session, and restarts with a new map session (mode change
 or new pairing). A mode change stops the old session's estimator first:
 its closing loss goes to the old worker, and desktop VO poses are not
 held for replay onto the replacement map. Phone messages still wait for
-that new session. A pose the map's transport, inbox or Rust session refuses counts as `not
-delivered`, the VO line shows `lost — map refused the pose`, and the next
-pose starts a new segment.
+that new session. A pose the map's transport, inbox or Rust session refuses
+counts as `not delivered`, the VO line shows `lost — map refused the pose`,
+and the next pose starts a new segment. That pose takes a sequence after the
+closing loss, because Rust refuses a reused one.
 
 A `lost` report the map refuses is kept with its original timestamp and
 retried every 200 ms, up to 25 times, including a mid-session gap loss,

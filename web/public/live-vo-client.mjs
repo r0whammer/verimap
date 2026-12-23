@@ -339,7 +339,7 @@ export function createVoController(options) {
       quat: found?.q ?? null,
       held: !!found?.held,
     };
-    worker.postMessage({ type: 'frame', frame }, image?.buffer ? [image.buffer] : []);
+    worker.postMessage({ type: 'frame', frame, nextSeq }, image?.buffer ? [image.buffer] : []);
   }
 
   return {
