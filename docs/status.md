@@ -71,10 +71,12 @@ console errors or warnings.
   contentful paint 416 → 100 ms cold, 1,560 → 536 ms at 9 Mbit/s and 150 ms
   latency, and 356 → 84 ms from the offline cache; the first map frame came
   earlier too (882 → 391, 2,197 → 1,577 and 669 → 267 ms). The total
-  download is unchanged. Not measured: a physical phone (manual
+  download is unchanged. A 2026-12-22 remeasure on the same WSL host kept
+  the split shell (292.5 kB) and recorded that a same-file offline update
+  reused the Cesium chunk. The release WASM core grew from 1.07 MB to
+  1.86 MB since 2026-12-17. Not measured: a physical phone (manual
   [procedure](benchmarks/phone.md#load-time-and-bundle-size-manual) only),
-  a GPU desktop, other browsers, and an offline update reusing the Cesium
-  chunk.
+  a GPU desktop, and other browsers.
 - The Cesium credit area shows Cesium's bundled logo image. It is a local
   asset; no ion request is made.
 
@@ -537,11 +539,13 @@ Phone-path tracking: #63. Simulated LiDAR
   frame and counts the ones it replaces; both counts appear on the ingest
   line. Verified by a Rust unit test (latest frame fitted exactly as
   `push_depth` after the queued sensor batch) and a burst in
-  `test-live-depth-map.mjs`. **Not verified:** a physical Pixel 7 run, a
-  10-minute live soak with memory metrics, and depth-slot behaviour on real
-  phone video. The desktop frame tap still drops frames while the depth
-  model is busy and counts them. The simulated-session path keeps its #74
-  admission bounds.
+  `test-live-depth-map.mjs`. A 2026-12-22 10-minute loopback soak on WSL2
+  ([results](benchmarks/live-ingestion.md#ten-minute-run-2026-12-22)) kept
+  the inbox within 1,024 messages and the page heap within the 10% growth
+  heuristic. **Not verified:** a physical Pixel 7 run and depth-slot
+  behaviour on real phone video. The desktop frame tap still drops frames
+  while the depth model is busy and counts them. The simulated-session path
+  keeps its #74 admission bounds.
 - [Live walk export](live-ingest.md#walk-export) (#103): **Download walk for
   the Map app** on `live.html` saves the live session as a manifest-checked
   file written in Rust from the committed journal (strict event encoding) plus
@@ -596,7 +600,9 @@ Phone-path tracking: #63. Simulated LiDAR
   the closing loss, stamped after resume so delayed depth is not placed.
   An in-flight pose from before the pause is dropped, and the VO line
   shows `lost` after that close. A worker crash during that pause still
-  delivers the held loss on resume. A map mode change stops that
+  delivers the held loss on resume. If the inbox or Rust refuses a pose,
+  the estimator is told, the VO line shows `lost`, and the next pose
+  starts a new segment. A map mode change stops that
   estimator on the old session and does not replay its poses onto the
   replacement map. ~50–75 ms per frame on WSL2. Not
   SLAM: no loop closure, drift grows, scale depends on a flat textured
@@ -606,19 +612,26 @@ Phone-path tracking: #63. Simulated LiDAR
   preserves the order of sensor batches, depth frames and inbox drains.
   A synthetic room scan reproduced 22 cells with matching scene hashes
   after every drain. Physical capture validation is still pending.
-  `live.html` can record the raw sensor channel (off by default; in memory,
-  stops visibly at 48 MiB or 200,000 messages) and download it as a
-  versioned `.jsonl`, and can replay such a file into a fresh map session
-  without a phone at 1–8× pace, paced so the map's 256-message buffer never
-  overflows. `verimap_protocol::recording` parses the
+  `live.html` can record the raw sensor channel and desktop-produced
+  `relative_pose` messages (off by default; in memory, stops visibly at
+  48 MiB or 200,000 messages) and download it as a versioned `.jsonl`,
+  and can replay such a file into a fresh map session without a phone at
+  1–8× pace, paced so the map's 256-message buffer never overflows.
+  Resending already accepted samples after a reconnect is counted as
+  duplicates and does not move the map again. `verimap_protocol::recording` parses the
   format with bounded reads and typed errors; the
   `verimap-sim` `live_recording` example replays it natively through
   `LiveSession` twice and prints a JSON summary with a determinism check.
   Tested with a synthetic fixture (Rust unit tests, `just live-recording`,
-  `web/scripts/test-live-replay.mjs` in headless Chromium). Not yet done
-  with a real phone walk, so #30's Pixel 7 capture record (hardware,
-  browser, duration, depth quality, scene hash) is still a manual step;
-  no video recording. Recordings contain location: keep them off GitHub.
+  `web/scripts/test-live-replay.mjs` in headless Chromium). An
+  [ADVIO adapter](advio-adapter.md) (#30) converts one public outdoor
+  iPhone walk's GPS, orientation and motion into the same format; set 20
+  replayed deterministically to 298 GPS poses and state hash
+  `592c8e76ec154302`, with no video and no reconstructed surface. The
+  converted file stays off GitHub. Not yet done with our own phone walk,
+  so #30's Pixel 7 capture record (hardware, browser, duration, depth
+  quality, scene hash) is still a manual step; no video recording.
+  Recordings contain location: keep them off GitHub.
 - [Saved live walk](live-ingest.md#saved-walk) (#102): `live.html` saves
   the latest live map in IndexedDB (`verimap-live`) as drain steps plus the
   committed events Rust produced (`LiveIngest.journalSince`), one checked
@@ -656,16 +669,18 @@ Phone-path tracking: #63. Simulated LiDAR
   entity updates/s, 5 dirty chunks/s) in headless Chromium for ten minutes
   and writes JSON with FPS, p50/p95/max accepted-to-rendered latency, queue
   peaks, page heap (CDP) and WASM capacity samples, and target verdicts.
-  `just bench-smoke` runs it for 15 s. The 2026-12-17 run on WSL2 with
-  SwiftShader on a shared, loaded host ([results](benchmarks/README.md))
-  met the load and showed no heap growth, but reached 0.97 FPS and 5,890 ms
-  p95, far from the 30 FPS and 200 ms targets. It cannot qualify GPU
-  hardware. Not run: a reference laptop with a GPU, and any physical phone.
+  `just bench-smoke` runs it for 15 s. The 2026-12-22 run on WSL2 with
+  SwiftShader ([results](benchmarks/README.md)) met the load and showed no
+  heap growth, but reached 0.88 FPS and 4,873 ms p95, far from the 30 FPS
+  and 200 ms targets. It cannot qualify GPU hardware. Not run: a reference
+  laptop with a GPU, and any physical phone.
   The [phone procedure](benchmarks/phone.md) attaches the same script to a
   phone browser over adb and CDP; it has not been tried on a device (#22).
 - [Native gateway](gateway.md) serves a single demo scene with a SQLite
   journal, authenticated commands, HTTP snapshots and ordered WebSocket
-  events. Sensor input and durable checkpoints remain planned.
+  events. Recovery uses a durable checkpoint every 256 events, then
+  replays the remaining journal; a crash after commit still recovers
+  every acknowledged event. Sensor input and asset storage remain planned.
 - Replica sync (#28): `verimap_domain::Replica` and
   `verimap_protocol::replica::ReplicaClient` bootstrap from
   `GET /v1/checkpoint`, detect gaps and fetch missing events, ignore equal
@@ -701,7 +716,9 @@ Phone-path tracking: #63. Simulated LiDAR
   both show Disconnected, the desktop cannot edit, and the phone can still
   select the cached marker. After a restart both are current again, a stale
   token is refused, the desktop reconnects with the new token, and the phone
-  leaves for a local session. **No physical phone was used.** It runs in
+  leaves for a local session. An edit with no answer when the gateway stops
+  shows as Unconfirmed and is never applied locally or resent after the
+  restart (#29). **No physical phone was used.** It runs in
   desktop-chromium (Chromium phone) and desktop-webkit (WebKit phone); the
   WebKit project has its own preview server and gateway port, so the two
   engines can run in parallel (#105). On 2026-12-19 each passed three

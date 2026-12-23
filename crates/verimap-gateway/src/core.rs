@@ -3,9 +3,12 @@
 
 use std::path::Path;
 
-use verimap_domain::{Authority, Command, CommandError, CommittedEvent, RestoreError, SiteFrame};
+use verimap_domain::{
+    Authority, CheckpointError, Command, CommandError, CommittedEvent, RestoreError, SceneStore,
+    SiteFrame,
+};
 
-use crate::journal::{Journal, JournalError};
+use crate::journal::{CHECKPOINT_INTERVAL, Journal, JournalError};
 
 /// Epoch of a newly created session.
 pub const NEW_SESSION_EPOCH: u32 = 1;
@@ -26,6 +29,8 @@ pub enum OpenError {
         /// Hash of the replayed state.
         replayed: u64,
     },
+    /// A durable checkpoint could not be decoded.
+    Checkpoint(CheckpointError),
 }
 
 impl core::fmt::Display for OpenError {
@@ -42,6 +47,7 @@ impl core::fmt::Display for OpenError {
                 "replayed state at event {sequence} has hash {replayed:016x}, \
                  but {recorded:016x} was recorded"
             ),
+            Self::Checkpoint(e) => write!(f, "durable checkpoint is unreadable: {e}"),
         }
     }
 }
@@ -125,7 +131,14 @@ impl Core {
         // `submit` succeeded, so it journaled an event.
         let last = self.authority.journal().last().cloned();
         let event = last.ok_or(SubmitError::Unavailable)?;
-        if let Err(error) = self.journal.append(&event, hash) {
+        let checkpoint = event
+            .sequence
+            .is_multiple_of(CHECKPOINT_INTERVAL)
+            .then(|| self.authority.store().canonical_bytes());
+        if let Err(error) = self
+            .journal
+            .append_with_checkpoint(&event, hash, checkpoint.as_deref())
+        {
             // Drop the undurable event by rebuilding from what is on disk.
             match recover(&self.journal, self.journal_limit) {
                 Ok(authority) => self.authority = authority,
@@ -153,13 +166,32 @@ impl Core {
 
 fn recover(journal: &Journal, journal_limit: usize) -> Result<Authority, OpenError> {
     let recorded = journal.read(journal_limit).map_err(OpenError::Journal)?;
-    let authority = Authority::restore(
-        recorded.site,
-        recorded.epoch,
-        journal_limit,
-        recorded.events,
-    )
-    .map_err(OpenError::Replay)?;
+    let authority = match journal.latest_checkpoint().map_err(OpenError::Journal)? {
+        // A checkpoint past the journal's end means acknowledged events are
+        // missing: `restore_from_checkpoint` refuses it below.
+        Some(checkpoint) if checkpoint.epoch == recorded.epoch => {
+            let store = SceneStore::from_canonical_bytes(recorded.site.clone(), &checkpoint.state)
+                .map_err(OpenError::Checkpoint)?;
+            if store.last_sequence() != checkpoint.sequence
+                || store.state_hash() != checkpoint.state_hash
+            {
+                return Err(OpenError::HashMismatch {
+                    sequence: checkpoint.sequence,
+                    recorded: checkpoint.state_hash,
+                    replayed: store.state_hash(),
+                });
+            }
+            Authority::restore_from_checkpoint(store, journal_limit, recorded.events)
+                .map_err(OpenError::Replay)?
+        }
+        _ => Authority::restore(
+            recorded.site,
+            recorded.epoch,
+            journal_limit,
+            recorded.events,
+        )
+        .map_err(OpenError::Replay)?,
+    };
     if let Some(recorded) = recorded.head_hash {
         let replayed = authority.store().state_hash();
         if replayed != recorded {
@@ -408,5 +440,123 @@ pub(crate) mod tests {
         // The recovered journal also equals an independent replay.
         let replayed = replay(site(), NEW_SESSION_EPOCH, core.authority().journal()).unwrap();
         assert_eq!(&replayed, store);
+    }
+
+    #[test]
+    fn recovery_from_a_durable_checkpoint_matches_full_replay() {
+        let path = temp_db("checkpoint");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.submit(marker("Gate", 1000)).unwrap();
+        let live = core.authority().store().clone();
+        let checkpoint = core.journal().latest_checkpoint().unwrap().unwrap();
+        assert_eq!(checkpoint.sequence, 256);
+        drop(core);
+        let core = Core::open(&path, &site(), 1000).unwrap();
+        assert_eq!(core.authority().store(), &live);
+        let replayed = replay(site(), NEW_SESSION_EPOCH, core.authority().journal()).unwrap();
+        assert_eq!(&replayed, core.authority().store());
+    }
+
+    #[test]
+    fn a_damaged_checkpoint_stops_startup() {
+        let path = temp_db("bad-checkpoint");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute("UPDATE checkpoints SET state = X'00'", [])
+            .unwrap();
+        drop(core);
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(
+            err.to_string().contains("durable checkpoint is unreadable"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_hash_mismatch_stops_startup() {
+        let path = temp_db("checkpoint-hash");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute("UPDATE checkpoints SET state_hash = '0000000000000000'", [])
+            .unwrap();
+        drop(core);
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(err.to_string().contains("has hash"), "{err}");
+    }
+
+    #[test]
+    fn a_checkpoint_sequence_mismatch_stops_startup() {
+        let path = temp_db("checkpoint-sequence");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute("UPDATE checkpoints SET sequence = 255", [])
+            .unwrap();
+        drop(core);
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(
+            matches!(err, OpenError::HashMismatch { sequence: 255, .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_journal_shorter_than_its_checkpoint_stops_startup() {
+        let path = temp_db("checkpoint-ahead");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        core.journal()
+            .connection()
+            .execute(
+                "DELETE FROM events WHERE CAST(sequence AS INTEGER) > 100",
+                [],
+            )
+            .unwrap();
+        drop(core);
+        // Acknowledged events are gone: do not serve the shorter scene.
+        let err = Core::open(&path, &site(), 1000).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OpenError::Replay(RestoreError::CheckpointAhead {
+                    sequence: 256,
+                    journal: 100,
+                })
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_foreign_checkpoint_falls_back_to_full_replay() {
+        let path = temp_db("checkpoint-epoch");
+        let mut core = Core::open(&path, &site(), 1000).unwrap();
+        for to_tick in 1..=256 {
+            core.submit(Command::AdvanceClock { to_tick }).unwrap();
+        }
+        let live = core.authority().store().clone();
+        core.journal()
+            .connection()
+            .execute("UPDATE checkpoints SET epoch = 9", [])
+            .unwrap();
+        drop(core);
+        let core = Core::open(&path, &site(), 1000).unwrap();
+        assert_eq!(core.authority().store(), &live);
     }
 }

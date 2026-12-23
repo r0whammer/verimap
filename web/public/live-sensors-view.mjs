@@ -143,7 +143,13 @@ export function createSensorTracker() {
   }
   function receive(data, now) {
     const result = validateSensorMessage(data);
-    if (!result.ok) return reject(result.reason, now);
+    if (!result.ok) {
+      // A replayed recording also carries poses this desktop produced. They
+      // are not phone samples; the map core validates them.
+      if (result.reason === 'unknown kind' && JSON.parse(data).kind === 'relative_pose')
+        return false;
+      return reject(result.reason, now);
+    }
     const message = result.message;
     if (message.kind === 'hello') {
       if (message.source === source) return reject('duplicate hello', now);

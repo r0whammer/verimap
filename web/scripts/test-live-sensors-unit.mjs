@@ -239,6 +239,14 @@ for (const [data, reason] of [
   assert.ok(tracker.receive(at(0), 3000));
   assert.equal(tracker.snapshot(3000).orientation.count, 1);
 }
+// Desktop poses in a replayed recording are not rejected phone samples.
+{
+  const tracker = createSensorTracker();
+  tracker.receive('{"v":1,"kind":"relative_pose","source":"desktop-vio:frame-tap"}', 0);
+  assert.equal(tracker.snapshot(0).counts.rejected, 0);
+  tracker.receive('{"v":1,"kind":"other"}', 0);
+  assert.equal(tracker.snapshot(0).counts.rejected, 1);
+}
 // Phone-source health uses receipt age and rejects, not GPS indoors.
 {
   const tracker = createSensorTracker();

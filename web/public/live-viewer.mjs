@@ -196,6 +196,7 @@ async function pair() {
           gap.hidden = true;
           session.detachMap = attachLiveMap(channel, {
             ...saving,
+            onRelativePose: recording.record,
             onVisibility(boundary) {
               if (current !== session) return;
               session.visibility = boundary;

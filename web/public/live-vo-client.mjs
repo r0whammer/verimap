@@ -339,7 +339,7 @@ export function createVoController(options) {
       quat: found?.q ?? null,
       held: !!found?.held,
     };
-    worker.postMessage({ type: 'frame', frame }, image?.buffer ? [image.buffer] : []);
+    worker.postMessage({ type: 'frame', frame, nextSeq }, image?.buffer ? [image.buffer] : []);
   }
 
   return {
@@ -432,6 +432,26 @@ export function createVoController(options) {
       if (!kept) return;
       counts.undelivered += 1;
       holdLoss(kept);
+      update();
+    },
+    /**
+     * The map refused a pose the page had already injected: the inbox was
+     * full, or Rust rejected the placement. The estimator must not keep
+     * integrating as if that pose had been placed. The next pose starts a
+     * new segment. An in-flight frame is dropped so it cannot continue the
+     * refused segment.
+     */
+    coreRefused() {
+      if (!worker && !stopping) return;
+      counts.undelivered += 1;
+      worker?.postMessage({ type: 'undelivered' });
+      if (busy) dropInFlight = true;
+      // Rust leaves producer state unchanged on a refused pose, so the map
+      // still believes tracking. Close that interval instead of placing
+      // later depth at the last admitted pose.
+      if (segmentOpen && !owed && !unconfirmed) deliver(closingLoss(), true);
+      else segmentOpen = false;
+      markLost('map refused the pose');
       update();
     },
     /** False once stopping, stopped, disposed or crashed: frames are ignored. */

@@ -8,7 +8,9 @@ and #31; the live sensor contract is in [live-ingest.md](live-ingest.md).
 > is on), orientation and motion, with timestamps and the browser's user
 > agent. Treat it as personal location data. Keep recordings private,
 > out of the repository and off GitHub. Only the synthetic fixture in
-> `fixtures/live-recording-v1/` is committed.
+> `fixtures/live-recording-v1/` is committed. A public ADVIO walk can be
+> converted with [the ADVIO adapter](advio-adapter.md); keep that
+> converted file off GitHub as well.
 
 ## Recording on the desktop
 
@@ -16,9 +18,11 @@ and #31; the live sensor contract is in [live-ingest.md](live-ingest.md).
 by default. While it is on, every text message on the phone's
 `verimap-sensors` data channel is kept verbatim, in memory, with the
 desktop's `performance.now()` receive time in ms since recording started
-(never decreasing). Nothing leaves the browser unless you press
-**Download recording**, which saves a `.jsonl` file. Video is not
-recorded.
+(never decreasing). Desktop-produced `relative_pose` messages, including
+the experimental visual-odometry spike, are recorded the same way so a
+replay can rebuild the same indoor walk. Nothing leaves the browser
+unless you press **Download recording**, which saves a `.jsonl` file.
+Video is not recorded.
 
 For a complete walk, press **Record sensors** before pairing. For a
 mid-session start, the viewer prepends the channel's original `hello` and
@@ -44,7 +48,8 @@ downloaded. Reloading the page loses an undownloaded recording.
 
 ## Verify a depth map offline
 
-The sensor recording above cannot reproduce surfaces. To verify the actual
+The sensor recording above cannot reproduce surfaces. Depth frames are
+kept only by the map-input capture below. To verify the actual
 map, open **Record map inputs for verification** on the desktop and check
 **Record next map** before pairing. Choose your map mode before collecting
 depth. Switching mode starts a new scene and ends the old recording. If you

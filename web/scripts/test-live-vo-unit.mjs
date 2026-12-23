@@ -419,6 +419,7 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
           else if (message.type === 'stop')
             w.onmessage({ data: { type: 'stopped', message: estimator.stop() } });
           else if (message.type === 'frame') {
+            estimator.continueFrom(message.nextSeq);
             const result = estimator.step(message.frame);
             w.onmessage({ data: { type: 'step', result, stats: estimator.stats(), ms: 4 } });
           }
@@ -591,6 +592,73 @@ close(ratio, 1.1, 0.02, 'scale follows the declared height');
       [['0', 'tracking']],
     );
     return c;
+  }
+  // The map refused a pose the page had already injected. The estimator
+  // starts a new segment, and an in-flight frame is dropped.
+  {
+    const c = await tracked();
+    c.vo.coreRefused();
+    assert.equal(c.vo.summary().undelivered, 1);
+    assert.equal(c.vo.summary().state, 'lost');
+    assert.equal(c.vo.summary().reason, 'map refused the pose');
+    assert.ok(c.worker.posted.some((m) => m.type === 'undelivered'));
+    assert.equal(c.injected.at(-1).tracking, 'lost', 'the map is told tracking ended');
+    await flush();
+    c.vo.orientation(orient(2, 50_000));
+    clock += 1000;
+    c.vo.frame(input(2));
+    await flush();
+    assert.equal(c.injected.at(-1).reset, true, 'the next pose starts a segment');
+    assert.equal(c.injected.at(-1).tracking, 'tracking');
+    // Rust refuses a reused sequence as a conflicting duplicate, which
+    // would lose the reset and continue the refused segment.
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking]),
+      [
+        ['0', 'tracking'],
+        ['1', 'lost'],
+        ['2', 'tracking'],
+      ],
+    );
+    c.vo.dispose();
+  }
+  // The same holds when a phone pause closes the segment between frames.
+  {
+    const c = await tracked();
+    c.vo.visibility({ state: 'paused', t_us: String(T0 + 150_000) });
+    c.vo.visibility({ state: 'resumed', t_us: String(T0 + 160_000) });
+    await flush();
+    for (const i of [2, 3]) {
+      c.vo.orientation(orient(i, 50_000));
+      clock += 1000;
+      c.vo.frame(input(i));
+      await flush();
+    }
+    assert.deepEqual(
+      c.injected.map((m) => [m.seq, m.tracking, m.reset]),
+      [
+        ['0', 'tracking', true],
+        ['1', 'lost', false],
+        ['2', 'tracking', true],
+      ],
+    );
+    c.vo.dispose();
+  }
+  {
+    const c = await tracked();
+    c.vo.orientation(orient(2, 50_000));
+    clock += 1000;
+    c.vo.frame(input(2));
+    c.vo.coreRefused();
+    await flush();
+    assert.equal(
+      c.injected.filter((m) => m.tracking !== 'lost').length,
+      1,
+      'the in-flight pose after a refusal is dropped',
+    );
+    assert.equal(c.injected.at(-1).tracking, 'lost');
+    assert.equal(c.vo.summary().undelivered, 2);
+    c.vo.dispose();
   }
   const settled = (promise) => {
     let done = false;

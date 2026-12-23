@@ -16,7 +16,7 @@
     "lint": "eslint --max-warnings 0 .",
     "fmt": "prettier --write .",
     "fmt-check": "prettier --check .",
-    "test": "node scripts/test-live-qr-unit.mjs && node scripts/test-live-walk-unit.mjs && node scripts/test-site-unit.mjs && node scripts/test-live-vo-unit.mjs && node scripts/test-live-sensors-unit.mjs && node scripts/test-gateway-proxy-unit.mjs && vitest run",
+    "test": "node scripts/test-live-qr-unit.mjs && node scripts/test-live-walk-unit.mjs && node scripts/test-site-unit.mjs && node scripts/test-live-vo-unit.mjs && node scripts/test-live-sensors-unit.mjs && node scripts/test-gateway-proxy-unit.mjs && node scripts/test-advio-adapter-unit.mjs && vitest run",
     "e2e": "playwright test",
     "gen-types": "node scripts/gen-types.mjs"
   },
