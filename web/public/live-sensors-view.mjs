@@ -128,23 +128,25 @@ export function createSensorTracker() {
   let expected = 0n;
   let kinds;
   const counts = { accepted: 0, rejected: 0, gaps: 0, reasons: {} };
+  let rejectedAt = null;
   const resetKinds = () => {
     kinds = Object.fromEntries(
       KINDS.map((kind) => [kind, { count: 0, last: null, at: null, times: [] }]),
     );
   };
   resetKinds();
-  function reject(reason) {
+  function reject(reason, now) {
+    rejectedAt = now;
     counts.rejected++;
     counts.reasons[reason] = (counts.reasons[reason] ?? 0) + 1;
     return false;
   }
   function receive(data, now) {
     const result = validateSensorMessage(data);
-    if (!result.ok) return reject(result.reason);
+    if (!result.ok) return reject(result.reason, now);
     const message = result.message;
     if (message.kind === 'hello') {
-      if (message.source === source) return reject('duplicate hello');
+      if (message.source === source) return reject('duplicate hello', now);
       source = message.source;
       hello = message;
       expected = 0n;
@@ -152,9 +154,9 @@ export function createSensorTracker() {
       counts.accepted++;
       return true;
     }
-    if (!source) return reject('before hello');
+    if (!source) return reject('before hello', now);
     const seq = BigInt(message.seq);
-    if (seq < expected) return reject('stale or duplicate seq');
+    if (seq < expected) return reject('stale or duplicate seq', now);
     if (seq > expected)
       counts.gaps += Number(seq - expected > 1000000n ? 1000000n : seq - expected);
     expected = seq + 1n;
@@ -186,22 +188,33 @@ export function createSensorTracker() {
         stale: age === null || age > STALE_MS[name],
       };
     }
-    return { source, hello, counts: { ...counts, reasons: { ...counts.reasons } }, ...perKind };
+    return {
+      source,
+      hello,
+      counts: { ...counts, reasons: { ...counts.reasons } },
+      rejectAgeMs: rejectedAt === null ? null : now - rejectedAt,
+      ...perKind,
+    };
   }
   return { receive, snapshot };
 }
 
+const REJECT_WINDOW_MS = 10_000;
+
 /**
  * Phone-source health for the live viewer. `missing` means the channel is
  * gone or no hello has arrived. `degraded` means orientation or motion is
- * stale, or the panel has rejected messages. GPS is optional indoors, so a
+ * stale, or the panel rejected a message in the last REJECT_WINDOW_MS, so
+ * one bad message does not mark the source for good. GPS is optional
+ * indoors, so a
  * missing GPS fix alone does not degrade the source. Clocks stay on the
  * phone's `phone-perf` domain; this check uses desktop receipt age only.
  */
 export function sourceHealth(snapshot, linkState) {
   if (linkState === 'closed' || !snapshot?.hello) return 'missing';
-  if (snapshot.counts.rejected > 0 || snapshot.orientation.stale || snapshot.motion.stale)
-    return 'degraded';
+  const { rejectAgeMs, orientation, motion } = snapshot;
+  const rejecting = rejectAgeMs !== null && rejectAgeMs <= REJECT_WINDOW_MS;
+  if (rejecting || orientation.stale || motion.stale) return 'degraded';
   return 'healthy';
 }
 
@@ -328,8 +341,10 @@ export function createSensorView(container, { now = () => performance.now() } = 
       health === 'healthy'
         ? 'healthy'
         : health === 'degraded'
-          ? 'degraded: orientation or motion is stale, or messages were rejected'
-          : 'missing: waiting for the phone hello';
+          ? 'degraded: orientation or motion is stale, or messages are being rejected'
+          : state === 'closed'
+            ? 'missing: the phone channel is closed'
+            : 'missing: waiting for the phone hello';
     fields.health.dataset.health = health;
     const c = snap.counts;
     fields.link.textContent = [

@@ -253,6 +253,15 @@ for (const [data, reason] of [
   assert.equal(sourceHealth(tracker.snapshot(10), 'open'), 'healthy');
   assert.equal(sourceHealth(tracker.snapshot(2011), 'open'), 'degraded');
   assert.equal(sourceHealth(tracker.snapshot(10), 'closed'), 'missing');
+  // One bad message degrades the source for ten seconds, not for good.
+  tracker.receive('not JSON', 20);
+  assert.equal(sourceHealth(tracker.snapshot(20), 'open'), 'degraded');
+  const at = (kind, seq) =>
+    kind.replace(/"seq":"\d+","t_us":"\d+"/, `"seq":"${seq}","t_us":"${seq + 2}"`);
+  assert.ok(tracker.receive(at(orientation, 2), 10_020));
+  assert.ok(tracker.receive(at(motion, 3), 10_020));
+  assert.equal(sourceHealth(tracker.snapshot(10_020), 'open'), 'degraded');
+  assert.equal(sourceHealth(tracker.snapshot(10_021), 'open'), 'healthy');
 }
 // A pause is sequenced even under back-pressure. A recording or map
 // started mid-stream keeps the boundary, without a stale screen angle.
