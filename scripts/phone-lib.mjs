@@ -214,47 +214,11 @@ export async function connect(target, origin) {
       await sleep(200);
     }
   }
-  const text = (id) =>
-    evaluate(
-      (id) =>
-        document.querySelector(`[data-testid="${id}"]`)?.textContent ?? "",
-      id,
-    );
-  const waitText = (id, wanted, ms) =>
-    until(
-      `${id} "${wanted}"`,
-      (id, wanted) =>
-        document
-          .querySelector(`[data-testid="${id}"]`)
-          ?.textContent.includes(wanted),
-      [id, wanted],
-      ms,
-    );
-
   const touch = (type, points) =>
     send("Input.dispatchTouchEvent", {
       type,
-      touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+      touchPoints: points.map(({ x, y }) => ({ x, y })),
     });
-  async function tapAt(x, y) {
-    await touch("touchStart", [[x, y]]);
-    await touch("touchEnd", []);
-  }
-  async function gesture(from, to, steps = 12) {
-    await touch("touchStart", from);
-    for (let i = 1; i <= steps; i += 1) {
-      await touch(
-        "touchMove",
-        from.map(([x, y], f) => [
-          x + ((to[f][0] - x) * i) / steps,
-          y + ((to[f][1] - y) * i) / steps,
-        ]),
-      );
-      await sleep(16);
-    }
-    await touch("touchEnd", []);
-  }
-  const taps = [];
   /** Taps an enabled button by its text and waits for the click it causes, as a
    * person would. Fails if something covers it. */
   async function tap(name) {
@@ -276,15 +240,9 @@ export async function connect(target, origin) {
         const r = button.getBoundingClientRect();
         const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
         const hit = document.elementFromPoint(x, y);
-        globalThis.tapped = undefined;
-        button.addEventListener(
-          "click",
-          () => (globalThis.tapped = performance.now()),
-          { once: true },
-        );
-        addEventListener("touchend", (e) => (globalThis.lifted = e.timeStamp), {
+        globalThis.tapped = false;
+        button.addEventListener("click", () => (globalThis.tapped = true), {
           once: true,
-          capture: true,
         });
         return { x, y, covered: !(hit && button.contains(hit)) };
       },
@@ -292,47 +250,16 @@ export async function connect(target, origin) {
     );
     if (point.covered)
       throw Error(`Button "${name}" is covered or off screen.`);
-    await tapAt(point.x, point.y);
-    taps.push(
-      await until(
-        "the click on " + name,
-        () =>
-          globalThis.tapped &&
-          Math.max(1, globalThis.tapped - globalThis.lifted),
-        [],
-        5000,
-      ),
-    );
+    await touch("touchStart", [point]);
+    await touch("touchEnd", []);
+    await until("the click on " + name, () => globalThis.tapped, [], 5000);
   }
-  const setValue = (selector, value) =>
-    evaluate(
-      (selector, value) => {
-        const element = document.querySelector(selector);
-        Object.getOwnPropertyDescriptor(
-          Object.getPrototypeOf(element),
-          "value",
-        ).set.call(element, value);
-        element.dispatchEvent(
-          new Event(element.tagName === "SELECT" ? "change" : "input", {
-            bubbles: true,
-          }),
-        );
-      },
-      selector,
-      value,
-    );
   return {
     send,
     evaluate,
     problems,
     until,
-    text,
-    waitText,
-    gesture,
-    tapAt,
     tap,
-    taps,
-    setValue,
     close: () => socket.close(),
   };
 }

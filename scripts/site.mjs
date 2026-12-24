@@ -1,6 +1,5 @@
-// Site pages for the LAN demo server (scripts/live-server.mjs): the shared
-// navigation, rendered repository docs under /docs/, and safe resolution of
-// built map-app files under web/dist/. See docs/demo-lan.md.
+// Site pages for the LAN server (scripts/live-server.mjs): the shared
+// navigation and rendered repository docs under /docs/. See docs/demo-lan.md.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { render } from "./markdown.mjs";
@@ -9,10 +8,8 @@ const repo = new URL("../", import.meta.url);
 const GITHUB = "https://github.com/r0whammer/verimap/blob/main/";
 
 export const PAGES = [
-  ["/", "Map app"],
   ["/live.html", "Live viewer"],
   ["/camera.html", "Phone camera"],
-  ["/pixel.html", "WebXR depth scan"],
   ["/docs/", "Docs"],
 ];
 
@@ -148,51 +145,16 @@ export function docsIndex() {
   return page("Docs", "/docs/", body);
 }
 
-/** Shown at / when the map app has not been built. */
-export function appMissingPage() {
-  return page(
-    "Map app",
-    "/",
-    "<h1>Map app not built</h1><p>Run <code>just build</code> on this computer, then reload. The live viewer, phone camera and docs work without it.</p>",
-  );
-}
-
 const TYPES = new Map([
   [".html", "text/html; charset=utf-8"],
   [".js", "text/javascript; charset=utf-8"],
   [".mjs", "text/javascript; charset=utf-8"],
   [".css", "text/css; charset=utf-8"],
   [".json", "application/json"],
-  [".webmanifest", "application/manifest+json"],
   [".wasm", "application/wasm"],
-  [".png", "image/png"],
-  [".svg", "image/svg+xml"],
-  [".jpg", "image/jpeg"],
-  [".ttf", "font/ttf"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-  [".xml", "application/xml"],
-  [".glb", "model/gltf-binary"],
-  [".ktx2", "image/ktx2"],
 ]);
 
 /** Content type for a served file name. */
 export function typeOf(file) {
   return TYPES.get(posix.extname(file)) ?? "application/octet-stream";
-}
-
-/**
- * The web/dist/ file for a request path of the built map app, or null.
- * Only the app shell, hashed assets, icons, Cesium runtime, manifest and
- * service worker are served; dot segments and other characters are refused.
- */
-export function appFile(file) {
-  if (file === "" || file === "index.html") return "index.html";
-  if (/^(sw\.js|manifest\.webmanifest)$/.test(file)) return file;
-  if (
-    /^(assets|icons|cesium)\/[\w.@-]+(\/[\w.@-]+)*$/.test(file) &&
-    !file.split("/").some((segment) => segment === "." || segment === "..")
-  )
-    return file;
-  return null;
 }

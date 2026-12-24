@@ -7,7 +7,8 @@ use std::path::PathBuf;
 /// Loopback address and port used when `--bind` is absent.
 pub const DEFAULT_BIND: &str = "127.0.0.1:8740";
 
-/// Browser origins allowed by default on loopback: the `just dev` server.
+/// Browser origins allowed by default on loopback: the development server of
+/// the old Map app, which is gone.
 pub const DEFAULT_ORIGINS: [&str; 2] = ["http://127.0.0.1:5173", "http://localhost:5173"];
 
 /// Most `--allow-origin` values.

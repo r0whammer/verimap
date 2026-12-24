@@ -124,7 +124,7 @@ impl LiveIngest {
         serde_json::to_string(&self.session.status()).unwrap_or_else(|_| SERIALIZE_FAILED.into())
     }
 
-    /// The walk so far as a session file for the Map app
+    /// The walk so far as a session file
     /// (docs/live-ingest.md#walk-export), or why it cannot be exported.
     #[wasm_bindgen(js_name = exportWalk)]
     pub fn export_walk(&self) -> Result<String, String> {

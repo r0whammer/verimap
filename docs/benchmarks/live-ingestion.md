@@ -48,8 +48,7 @@ errors for this loopback run only. Stop the server after the test.
   startup flood. Subsequent samples are 30 seconds apart for a full run,
   with one final sample after draining. Elapsed times include sampling.
   The JSON reports the ratio of second-half to first-half peak page heap.
-  For ten minutes only, it compares this with the existing benchmark's 10%
-  growth heuristic. This comparison is reported separately from the
+  For ten minutes only, it compares this with a 10% growth heuristic. This comparison is reported separately from the
   pass/fail assertions on delivery and queue bounds. Inspect the time
   series as well. A short run cannot
   establish long-term stability.

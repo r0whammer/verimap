@@ -63,7 +63,7 @@ on the physical device before using the timestamps to select poses.
 
 ```sh
 bash scripts/fetch-live-depth.sh   # once; ~130 MB, SHA-256 checked, into .cache/live-depth/
-just demo-lan <LAN-IP> live          # or: node scripts/live-server.mjs <LAN-IP> 4173 <cert-dir>
+just demo-lan <LAN-IP>               # or: node scripts/live-server.mjs <LAN-IP> 4173 <cert-dir>
 ```
 
 Then choose **Depth (experimental, local model)** in Frame stats. The

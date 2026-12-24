@@ -1,9 +1,8 @@
 /* global indexedDB, IDBKeyRange */
 // The saved live walk: one slot per browser origin, in IndexedDB database
-// `verimap-live` v1, store `walk`, separate from the demo journal (`verimap`).
-// Key 0 is the head; keys 1..batches hold the batches. Like the demo journal
-// (docs/live-ingest.md#saved-walk) a batch keeps the deterministic inputs
-// (the map worker's drain steps) and the events Rust committed while
+// `verimap-live` v1, store `walk` (docs/live-ingest.md#saved-walk). Key 0 is
+// the head; keys 1..batches hold the batches. A batch keeps the deterministic
+// inputs (the map worker's drain steps) and the events Rust committed while
 // processing them, and every write checks the head it expects, in the same
 // transaction, so a second tab cannot interleave batches.
 export const DB_NAME = 'verimap-live';

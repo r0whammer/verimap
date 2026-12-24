@@ -1,26 +1,12 @@
 import { createServer } from "node:https";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { randomBytes, randomInt } from "node:crypto";
 import { join } from "node:path";
 import { isIPv4 } from "node:net";
-import {
-  PAGE_CSP,
-  appFile,
-  appMissingPage,
-  docPage,
-  docPath,
-  docsIndex,
-  typeOf,
-} from "./site.mjs";
-import { gatewayTarget, proxyHttp, proxyUpgrade } from "./gateway-proxy.mjs";
+import { PAGE_CSP, docPage, docPath, docsIndex, typeOf } from "./site.mjs";
 import { createPhoneTests } from "./phone-tests.mjs";
 
 const args = process.argv.slice(2);
-// Opt-in same-origin gateway proxy (docs/demo-lan.md): --gateway URL, where
-// URL is a loopback gateway such as http://127.0.0.1:8740.
-const flag = args.indexOf("--gateway");
-const gateway =
-  flag < 0 ? undefined : gatewayTarget(args.splice(flag, 2)[1] ?? "");
 const [ip, port, dir] = args;
 if (
   args.length !== 3 ||
@@ -30,11 +16,10 @@ if (
   !/^\d{1,5}$/.test(port)
 )
   throw Error(
-    "Usage: node scripts/live-server.mjs PRIVATE_IPV4 PORT CERT_DIRECTORY [--gateway http://127.0.0.1:PORT]",
+    "Usage: node scripts/live-server.mjs PRIVATE_IPV4 PORT CERT_DIRECTORY",
   );
 const host = ip + ":" + port;
 const origin = "https://" + host;
-const streams = new Set();
 const phoneTests = createPhoneTests();
 const files = new Set([
   "camera.html",
@@ -43,9 +28,6 @@ const files = new Set([
   "phone-test-steps.mjs",
   "phone-test-upload.mjs",
   "phone-test-desktop.mjs",
-  "pixel.html",
-  "pixel.mjs",
-  "pixel-depth.mjs",
   "live.html",
   "live-viewer.mjs",
   "live-map.mjs",
@@ -121,13 +103,8 @@ const server = createServer(
         .end(JSON.stringify(data));
     if (req.headers.host !== host) return reply(403);
     const file = req.url.split("?")[0].slice(1);
-    if (file === "v1" || file.startsWith("v1/")) {
-      if (!gateway)
-        return reply(404, {
-          error: "Gateway proxy is off. Start with --gateway (docs/demo-lan.md).",
-        });
-      return proxyHttp(req, res, gateway, origin);
-    }
+    if (req.method === "GET" && file === "")
+      return res.writeHead(302, { Location: "/live.html" }).end();
     if (file.startsWith("phone-test/"))
       return phoneTests.handle(req, res, origin, () => {
         expire();
@@ -187,23 +164,6 @@ const server = createServer(
           "Content-Security-Policy": PAGE_CSP,
         })
         .end(html);
-    }
-    // The built map app (just build) from web/dist/, so every page is
-    // reachable from one origin.
-    const app = req.method === "GET" && appFile(file);
-    if (app) {
-      const path = new URL("../web/dist/" + app, import.meta.url);
-      if (!existsSync(path) || !statSync(path).isFile()) {
-        if (app !== "index.html") return reply(404);
-        return res
-          .writeHead(200, {
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Security-Policy": PAGE_CSP,
-          })
-          .end(appMissingPage());
-      }
-      res.writeHead(200, { "Content-Type": typeOf(app) });
-      return createReadStream(path).pipe(res);
     }
     const depth = file.startsWith("live-depth/") && file.slice(11);
     if (["GET", "HEAD"].includes(req.method) && depthFiles.has(depth)) {
@@ -306,24 +266,9 @@ const server = createServer(
     }
   },
 );
-// Only the gateway's /v1/stream upgrades, and only when the proxy is on.
-server.on("upgrade", (req, socket, head) => {
-  if (req.headers.host !== host || !gateway) {
-    socket.on("error", () => socket.destroy());
-    return socket.end(
-      "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-    );
-  }
-  proxyUpgrade(req, socket, head, gateway, origin, streams);
-});
 // Long enough for a phone test's sensor file on slow Wi-Fi.
 server.requestTimeout = 60000;
 server.listen(Number(port), ip, () => {
   console.log("Viewer https://" + host + "/live.html");
   console.log("Guided phone test https://" + host + "/live.html?test=1");
-  if (gateway)
-    console.log(
-      `Gateway proxy: ${origin}/v1 -> http://${gateway.host}:${gateway.port}/v1 ` +
-        `(start the gateway with --allow-origin ${origin})`,
-    );
 });
