@@ -68,14 +68,26 @@ Start the pull request with what a busy owner needs: the result, what was checke
 
 **Until #146 is closed, the owner approves every merge.** Do not merge or turn on automatic merging. Repository settings always need the owner's confirmation.
 
-Once #146 is closed, an agent may merge a pull request if all of these hold:
+Once #146 is closed, an agent may merge a low-risk pull request whose issue is `agent:auto`. The `merge-gate` check decides, from labels and changed files. [docs/merging.md](docs/merging.md) has its rules and limits.
 
-- its issue is labelled `agent:auto`;
-- all checks pass;
-- a separate agent, not the author, has reviewed it and recorded the result as #146 describes;
-- it does not change proofs or their specifications, the saved scan format, dependencies or lockfiles, CI or merge rules, or how the app looks. **These always wait for the owner.**
+1. Write `Closes #N` in the description, for the one issue the pull request finishes.
+2. Wait until `summary` and `scope` pass. If `main` has since changed the same code, merge `main` into the branch and wait again.
+3. Have a separate agent, which had no part in the work, review the newest commit with [this checklist](docs/merging.md#review-as-an-agent) and record the result. Every new commit needs a new review.
+4. Ask the gate, always with the version on `main` (`python` instead of `python3` on Windows):
 
-If an `agent:auto` issue turns out to need such a change, stop, relabel it `agent:review` and say why. Never relabel in the other direction.
+   ```sh
+   git fetch origin && git show origin/main:scripts/merge_gate.py | python3 - check <N>
+   ```
+
+5. Do what it answers:
+   - **allowed:** run the merge command it prints. It names the exact commit.
+   - **not yet:** do what is missing and go back to step 2.
+   - **needs the owner:** write the reason and the commit in the pull request and ask the owner to set the label `owner-approved`. Do not push while waiting. If you must, take the label off and ask again.
+6. Watch the checks on `main` after the merge. If they fail, repair or revert that before anything else.
+
+Changes to proofs or their specifications, the saved scan format, dependencies or lockfiles, CI or merge rules, and how the app looks **always wait for the owner**. The gate knows the files, but only you know the meaning. If an `agent:auto` issue turns out to need such a change, stop, relabel it `agent:review` and say why. Never relabel in the other direction.
+
+Every agent uses the owner's GitHub account, so GitHub cannot stop you from breaking these rules. Never set `owner-approved` or `coverage-scope-approved`, record a review of your own work, merge past a failing check, turn on automatic merging, or change the rulesets.
 
 ## Privacy and safety
 

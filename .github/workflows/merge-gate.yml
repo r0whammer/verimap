@@ -1,0 +1,51 @@
+# Writes the `merge-gate` status on every open pull request: may it be merged?
+# The rules are in scripts/merge_gate.py and docs/merging.md.
+#
+# All of these events run this file and the script from main, so a pull
+# request is never judged by its own version, and its code is never fetched.
+# `pull_request_target` would do the same, but GitHub blocks it by default in
+# public repositories, and a required check that never reports blocks everyone.
+name: merge-gate
+
+on:
+  # coverage-scope runs on every push to a pull request and every change of
+  # its labels. Its result does not matter here.
+  workflow_run:
+    workflows: [coverage-scope]
+    types: [completed]
+  # An agent recorded a review.
+  status:
+  # An issue became agent:auto, or stopped being it.
+  issues:
+    types: [labeled, unlabeled]
+  # By hand, after changing which issue a pull request closes.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each run looks at every open pull request, so of several waiting runs only
+# the newest is needed. That is why no event may be filtered out with `if:`:
+# it could replace a waiting run and then do nothing.
+concurrency:
+  group: merge-gate
+
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A run started by hand could name another branch.
+          ref: main
+          persist-credentials: false
+      - name: Answer for every open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/merge_gate.py sweep

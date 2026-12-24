@@ -103,6 +103,7 @@ Run inside `nix develop`. Run `just` to list every recipe.
 | `just proof-inventory` | Refresh the theorem snapshot and ledger table after a proof change |
 | `just proof-diff [base]` | Fail on unreviewed proof regressions |
 | `just check-generated` | Fail on stale or edited generated files |
+| `just ci-test` | Test the CI scripts, the workflow rules and the [merge gate](docs/merging.md) |
 | `just docs` / `just docs-check` | Build the guide and code reference, and check links |
 | `just verify` | All of the above checks, plus the old browser tests |
 

@@ -259,16 +259,16 @@ class Workflows(unittest.TestCase):
         paths = [*WORKFLOWS.glob("*.yml"), *(ci.ROOT / ".github" / "actions").glob("*/action.yml")]
         for path in paths:
             text = path.read_text(encoding="utf-8")
-            for use in re.findall(r"uses: (\S+)", text):
+            for use in re.findall(r"\buses: (\S+)", text):
                 self.assertRegex(use, r"^(\./|[\w./-]+@[0-9a-f]{40}$)", path.name)
             for script in re.findall(r"^( +)run: \|\n((?:\1  .*\n|\n)+)|^ +run: (.*)$", text, re.M):
                 self.assertNotIn("${{", "".join(script), path.name)
 
-    def test_only_the_nightly_report_may_write(self):
+    def test_only_the_nightly_report_and_the_merge_gate_may_write(self):
+        known = {"nightly.yml": ["      issues: write"], "merge-gate.yml": ["      statuses: write"]}
         for path in WORKFLOWS.glob("*.yml"):
             writes = re.findall(r"^ +[a-z-]+: write$", path.read_text(encoding="utf-8"), re.M)
-            allowed = ["      issues: write"] if path.name == "nightly.yml" else []
-            self.assertEqual(writes, allowed, path.name)
+            self.assertEqual(writes, known.get(path.name, []), path.name)
 
 
 if __name__ == "__main__":
