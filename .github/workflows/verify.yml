@@ -206,7 +206,7 @@ jobs:
         run: just docs-check
 
   # Fresh Lean model of verimap-kernel, then every proof. Without a tool
-  # cache, building Charon and Aeneas adds about 15 minutes.
+  # cache, building Charon and Aeneas adds about 20 minutes.
   proofs:
     needs: plan
     if: needs.plan.outputs.proofs == 'true'

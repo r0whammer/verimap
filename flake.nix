@@ -151,8 +151,9 @@
             codeEnv // browserEnv // { packages = code ++ browser ++ [ (rustToolchain [ ]) ]; }
           );
 
-          # CI: model extraction and Lean proofs. Charon brings its own Rust.
-          proofs = pkgs.mkShell (proofsEnv // { packages = proofs; });
+          # CI: model extraction and Lean proofs. Charon runs its own copy of
+          # Rust; the other is here so the two can be compared.
+          proofs = pkgs.mkShell (proofsEnv // { packages = proofs ++ [ (rustToolchain [ ]) ]; });
 
           default = pkgs.mkShell (
             codeEnv

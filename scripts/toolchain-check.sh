@@ -31,10 +31,7 @@ check_proofs() {
   check "proofs/lakefile.toml Aeneas rev vs flake.lock" "$AENEAS_REV" "$lake_rev"
   manifest_rev="$(jq -r '.packages[] | select(.name == "aeneas") | .rev' proofs/lake-manifest.json)"
   check "proofs/lake-manifest.json Aeneas rev vs flake.lock" "$AENEAS_REV" "$manifest_rev"
-  # Charon brings its own copy of Rust; CI's proofs shell has no other.
-  if command -v rustc > /dev/null; then
-    check "rustc on PATH vs Charon's" "$("$(charon toolchain-path)/bin/rustc" -vV)" "$(rustc -vV)"
-  fi
+  check "rustc vs the one Charon runs" "$("$(charon toolchain-path)/bin/rustc" -vV)" "$(rustc -vV)"
 }
 
 for part in "$@"; do

@@ -208,9 +208,15 @@ class NightlyIssue(unittest.TestCase):
                 {**job, "name": "b", "conclusion": "failure"},
                 {**job, "name": "c", "conclusion": "cancelled"},
                 {**job, "name": "d", "conclusion": None},
+                {**job, "name": "checks / summary", "conclusion": "failure"},
             ]}  # fmt: skip
 
         self.assertEqual(ci.failed_jobs("o/r", "1", "1", api), ["[b](u): failure", "[c](u): cancelled"])
+
+        def summary_only(path):
+            return {"jobs": [api(path)["jobs"][-1]]}
+
+        self.assertEqual(len(ci.failed_jobs("o/r", "1", "1", summary_only)), 1)
 
         def broken(path):
             raise subprocess.CalledProcessError(1, "gh")

@@ -56,16 +56,17 @@ Each job enters the smallest dev shell in `flake.nix` that has its tools:
 | --- | --- | --- |
 | `code` | Rust, web, docs | 2.1 GB |
 | `browser` | the same plus Chromium, Firefox and WebKit | 4.7 GB |
-| `proofs` | Charon, Aeneas, Lean's installer | 10.8 GB |
+| `proofs` | Charon, Aeneas, Lean's installer | 11.1 GB |
 | `default` | everything, for local use | 16 GB |
 
-All of them use the Rust nightly that Charon pins.
+All of them use the Rust nightly that Charon pins; `just toolchain-check`
+compares the two compilers.
 
 `cache.nixos.org` serves most tools. The rest (the Rust toolchain, Charon and
 Aeneas) are kept in the GitHub Actions cache as an ordinary Nix binary cache,
 one per shell, under a key made from `flake.nix` and `flake.lock`. Changing
 either file makes the next `proofs` run build what changed; if that includes
-Charon, it takes about 15 minutes longer.
+Charon, it takes about 20 minutes longer.
 
 Do not rely on `hacl.cachix.org` for anything that must stay available. It
 deletes old builds. The cache used before #145 left out whatever that server

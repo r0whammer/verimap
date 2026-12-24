@@ -234,11 +234,14 @@ def failed_jobs(repo: str, run: str, attempt: str, api=gh_api) -> list[str]:
     except (subprocess.CalledProcessError, ValueError, KeyError) as e:
         print(f"nightly-issue: could not list the jobs: {e}", file=sys.stderr)
         return ["(the job list could not be read; see the run)"]
-    return [
-        f"[{job['name']}]({job['html_url']}): {job['conclusion']}"
+    failed = {
+        job["name"]: f"[{job['name']}]({job['html_url']}): {job['conclusion']}"
         for job in jobs
         if job["conclusion"] not in (None, "success", "skipped", "neutral")
-    ]
+    }
+    # The summary fails whenever another job does.
+    causes = [line for name, line in failed.items() if not name.endswith("/ summary")]
+    return causes or list(failed.values())
 
 
 def report_failure(repo: str, title: str, text: str, api=gh_api) -> str:
