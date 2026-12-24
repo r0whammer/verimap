@@ -27,8 +27,10 @@ tools and every file are still the same.
    while the phone hardly moves, at most 900. Videos are turned upright.
    All pictures of a folder are used, in the order of their names.
 3. **Camera path.** Tries the simple method first and measures the result. Only
-   if that fails a check, it tries the two methods for shaky recordings. It
-   keeps the path with the most pictures that is not plainly wrong.
+   if that fails a check, it tries the methods for shaky recordings: the
+   learned one from up to three starts, because its result depends on chance,
+   and then a stricter one. It stops at the first path that passes every check.
+   Otherwise it keeps the one with the most pictures that is not plainly wrong.
 4. **Flat pictures.** Removes the lens distortion and the misplaced pictures.
 5. **Scan.** Trains the splats, then checks the file: size, count, and that
    every number is finite.

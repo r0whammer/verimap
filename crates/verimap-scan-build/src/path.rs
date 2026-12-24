@@ -22,8 +22,6 @@ use crate::space::{
 const STRONG: u32 = 50;
 /// Largest distance in pixels for the middle one of a pair's points.
 const FITS: f64 = 4.0;
-/// The same for sorting out pairs with [`contradictions`].
-const FITS_TURNS: f64 = 3.0;
 /// Sideways tilt in degrees from which a picture counts as leaning.
 const LEAN: f64 = 12.0;
 
@@ -167,22 +165,6 @@ fn breaks(base: &Database) -> Result<Vec<String>, Problem> {
     Ok(steps.map(|[(name, _), _]| name.clone()).collect())
 }
 
-/// Middle value, over a pair's points, of how far each is from where the
-/// other picture says it should be. In units of the focal length.
-fn error(
-    [first, second]: [&[Vec3]; 2],
-    shared: &[[usize; 2]],
-    off: impl Fn(Vec3, Vec3) -> f64,
-) -> Option<f64> {
-    let off = |[a, b]: &[usize; 2]| Some(off(*first.get(*a)?, *second.get(*b)?));
-    let all: Option<Vec<f64>> = shared.iter().map(off).collect();
-    all.map(median)
-}
-
-fn no_such_point() -> Problem {
-    Problem::bad("COLMAP", "its database links points that do not exist")
-}
-
 type Rays<'a> = HashMap<i64, (&'a Placed, Vec<Vec3>)>;
 
 /// The placed pictures by number, with the directions of their points in the
@@ -211,48 +193,17 @@ fn explained(placed: &[Placed], lens: &Lens, base: &Database) -> Result<(usize, 
         };
         // The two directions and the way between the cameras lie in a plane.
         let way = unit(minus(two.position, one.position));
-        let off = |a, b| {
-            let across = cross(way, a);
-            dot(across, b).abs() / length(across).max(0.05)
+        let off = |[a, b]: &[usize; 2]| {
+            let across = cross(way, *first.get(*a)?);
+            Some(dot(across, *second.get(*b)?).abs() / length(across).max(0.05))
         };
-        let error = error([first, second], &pair.shared, off).ok_or_else(no_such_point)?;
+        let off: Option<Vec<f64>> = pair.shared.iter().map(off).collect();
+        let off = off
+            .ok_or_else(|| Problem::bad("COLMAP", "its database links points that do not exist"))?;
         all += 1;
-        fit += usize::from(error * lens.focal[0] <= FITS);
+        fit += usize::from(median(off) * lens.focal[0] <= FITS);
     }
     Ok((all, share(fit, all)))
-}
-
-/// Pairs that contradict the directions of these pictures, or whose pictures
-/// were not placed.
-///
-/// COLMAP's global mapper finds good directions for a shaky walk but bad
-/// positions. The incremental one finds good positions, but one false pair
-/// makes it join two parts of a room at a wrong angle. Without the pairs that
-/// contradict the first, the second starts clean.
-pub fn contradictions(
-    placed: &[Placed],
-    lens: &Lens,
-    base: &Database,
-) -> Result<Vec<i64>, Problem> {
-    let rays = turned(placed, lens, base)?;
-    let mut wrong = Vec::new();
-    for pair in base.pairs(1)? {
-        let [Some((_, first)), Some((_, second))] = pair.frames.map(|id| rays.get(&id)) else {
-            wrong.push(pair.id);
-            continue;
-        };
-        // With the right directions, one way of travel is square to all of
-        // these.
-        let across = pair.shared.iter();
-        let across = across.filter_map(|[a, b]| Some(cross(*first.get(*a)?, *second.get(*b)?)));
-        let way = square_to(across);
-        let off = |a, b| dot(cross(a, b), way).abs() / length(cross(b, way)).max(0.05);
-        let error = error([first, second], &pair.shared, off).ok_or_else(no_such_point)?;
-        if error * lens.focal[0] > FITS_TURNS {
-            wrong.push(pair.id);
-        }
-    }
-    Ok(wrong)
 }
 
 fn percent(share: f64) -> String {
@@ -362,7 +313,6 @@ pub fn reasons(pictures: &Pictures, check: &Check) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::model::PAIR;
     use crate::model::tests::{LENS, write_database, write_model};
     use crate::pictures::Chosen;
     use crate::space::matrix;
@@ -588,36 +538,12 @@ pub mod tests {
     }
 
     #[test]
-    fn false_pairs_are_sorted_out() {
-        let mut walk = Walk::new(30);
-        // Two pictures that do not show the same, with random links.
-        let false_links = (0..60).map(|n| [n, n * 7 % 60]).collect();
-        walk.pairs.push((0, 29, false_links));
-        // And one picture that was not placed.
-        walk.frames.remove(10);
-        let temp = Temp::new("false");
-        walk.write(&temp.path(""));
-        let base = Database::read(&temp.path("database.db")).unwrap();
-        let wrong = contradictions(&walk.frames, &LENS, &base).unwrap();
-        let wrong: Vec<_> = wrong.iter().map(|id| (id / PAIR, id % PAIR)).collect();
-        assert_eq!(wrong.len(), 9, "{wrong:?}");
-        assert!(wrong.contains(&(1, 30)));
-        let others = wrong.iter().filter(|pair| **pair != (1, 30));
-        assert!(
-            others
-                .into_iter()
-                .all(|(one, two)| *one == 11 || *two == 11)
-        );
-    }
-
-    #[test]
     fn links_to_points_that_do_not_exist_are_refused() {
         let mut walk = Walk::new(30);
         walk.pairs.push((0, 29, vec![[0, 99_999]; 60]));
         let temp = Temp::new("no point");
         walk.write(&temp.path(""));
         let base = Database::read(&temp.path("database.db")).unwrap();
-        assert!(contradictions(&walk.frames, &LENS, &base).is_err());
         assert!(check(30, &temp.path("sparse"), &base).is_err());
     }
 

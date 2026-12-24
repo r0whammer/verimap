@@ -2,7 +2,7 @@
 //!
 //! No single setting worked for every recording in the trial. So this starts
 //! with the simple method, which is exact for calm recordings, checks the
-//! result, and goes on to the two methods for shaky ones only if it failed.
+//! result, and goes on to the methods for shaky ones only if it failed.
 
 use std::ffi::OsString;
 use std::fs;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::files;
-use crate::model::{Database, Lens, read_frames, read_lens, read_models};
-use crate::path::{Check, check, contradictions, reasons};
+use crate::model::{Database, Lens};
+use crate::path::{Check, check, reasons};
 use crate::pictures::Pictures;
 use crate::problem::{Problem, at};
 use crate::run::{Call, Watch};
@@ -23,7 +23,23 @@ use crate::tools::{Toolbox, library_folders};
 /// Typical for phones while filming. COLMAP then finds the real one.
 const FOCAL: &str = "0.75";
 /// The same start gives nearly the same result.
-const SEED: &str = "1";
+const START: &str = "--default_random_seed 1";
+/// From shaky recordings the learned method finds a good path or a wrong one by
+/// chance: 4% or 28% of the pictures of the same room leaned sideways. So it
+/// gets several starts.
+const STARTS: [(&str, &str, &str); 3] = [
+    ("learned, start 1", "learned-1-path", START),
+    (
+        "learned, start 2",
+        "learned-2-path",
+        "--default_random_seed 2",
+    ),
+    (
+        "learned, start 3",
+        "learned-3-path",
+        "--default_random_seed 3",
+    ),
+];
 
 /// One way that was tried.
 #[derive(Debug, Clone, Serialize)]
@@ -105,7 +121,7 @@ impl Colmap<'_> {
             .run(points.name, &[pictures, &settings], |place| {
                 let text = format!(
                     "feature_extractor --database_path {} --image_path pictures/images \
-                     --default_random_seed {SEED} --ImageReader.single_camera 1 \
+                     {START} --ImageReader.single_camera 1 \
                      --ImageReader.camera_model OPENCV \
                      --ImageReader.default_focal_length_factor {FOCAL}",
                     place.arg("database.db")
@@ -119,7 +135,7 @@ impl Colmap<'_> {
     /// of places that the camera came back to.
     fn link(&self, place: &Place, matcher: Vec<OsString>) -> Result<(), Problem> {
         let text = format!(
-            "sequential_matcher --database_path {} --default_random_seed {SEED} \
+            "sequential_matcher --database_path {} {START} \
              --SequentialMatching.overlap 10 --SequentialMatching.loop_detection 1",
             place.arg("database.db")
         );
@@ -138,7 +154,7 @@ impl Colmap<'_> {
 
     /// Finds the camera positions from matched points. Finding nothing is a
     /// result, not a failure.
-    fn map(&self, place: &Place, base: &Path, command: &str) -> Result<(), Problem> {
+    fn map(&self, place: &Place, base: &Path, settings: &str) -> Result<(), Problem> {
         let sparse = place.folder.join("sparse");
         fs::create_dir(&sparse).map_err(at(&sparse))?;
         // The mapper writes to its database, and finished steps never change.
@@ -146,8 +162,7 @@ impl Colmap<'_> {
         fs::create_dir(&own).map_err(at(&own))?;
         files::copy(base, &own.join("database.db"))?;
         let text = format!(
-            "{command} --database_path {} --image_path pictures/images \
-             --output_path {} --default_random_seed {SEED}",
+            "mapper --database_path {} --image_path pictures/images --output_path {} {settings}",
             place.arg("mapper/database.db"),
             place.arg("sparse")
         );
@@ -160,38 +175,18 @@ impl Colmap<'_> {
     }
 
     /// One complete try: positions, and how good they are.
-    fn try_out<T>(
+    fn try_out(
         &self,
         name: &str,
         frames: usize,
-        points: &Done<T>,
+        points: &Done<()>,
         settings: &str,
     ) -> Result<Done<Check>, Problem> {
         self.stages.run(name, &[&points.key, settings], |place| {
-            let command = format!("mapper {settings}");
             let base = points.folder.join("database.db");
-            self.map(place, &base, &command)?;
+            self.map(place, &base, settings)?;
             let base = Database::read(&base)?;
             check(frames, &place.folder.join("sparse"), &base)
-        })
-    }
-
-    /// Copies the points and drops the pairs that contradict the directions of
-    /// the global mapper. False if that found nothing to go by.
-    fn sort_out(&self, points: &Done<()>) -> Result<Done<bool>, Problem> {
-        self.stages.run("sorted-points", &[&points.key], |place| {
-            let base = points.folder.join("database.db");
-            self.map(place, &base, "global_mapper")?;
-            let sparse = place.folder.join("sparse");
-            let Some((model, _)) = read_models(&sparse)?.into_iter().next() else {
-                return Ok(false);
-            };
-            let copy = place.folder.join("database.db");
-            files::copy(&base, &copy)?;
-            let mut base = Database::change(&copy)?;
-            let wrong = contradictions(&read_frames(&model)?, &read_lens(&model)?, &base)?;
-            base.drop_pairs(&wrong)?;
-            Ok(true)
         })
     }
 }
@@ -227,7 +222,7 @@ pub fn find(
             matcher,
         },
     )?;
-    let simple = colmap.try_out("simple-path", frames, &points, "")?;
+    let simple = colmap.try_out("simple-path", frames, &points, START)?;
     let lens = simple.result.lens.filter(Lens::plausible);
     let passed = add(&mut tries, "simple", simple, say);
 
@@ -265,20 +260,17 @@ pub fn find(
                 matcher: every("5"),
             },
         )?;
-        let sorted = colmap.sort_out(&points)?;
-        let mut passed = false;
-        if sorted.result {
-            let sorted = colmap.try_out("sorted-path", frames, &sorted, "")?;
-            passed = add(&mut tries, "sorted", sorted, say);
+        for (method, name, start) in STARTS {
+            let path = colmap.try_out(name, frames, &points, start)?;
+            if add(&mut tries, method, path, say) {
+                return choose(tries, &pictures.result);
+            }
         }
-        if !passed {
-            // In the trial, more links helped the strict method and harmed the
-            // other one.
-            let points = colmap.more_links(&points, every("1"))?;
-            let strict = "--Mapper.min_num_matches 80";
-            let strict = colmap.try_out("strict-path", frames, &points, strict)?;
-            add(&mut tries, "strict", strict, say);
-        }
+        // Accepts only pairs that share many points, so it needs more pairs.
+        let points = colmap.more_links(&points, every("1"))?;
+        let strict = format!("{START} --Mapper.min_num_matches 80");
+        let strict = colmap.try_out("strict-path", frames, &points, &strict)?;
+        add(&mut tries, "strict", strict, say);
     }
     choose(tries, &pictures.result)
 }
@@ -431,8 +423,9 @@ mod tests {
         let room = Room::new("shaky");
         room.finds("simple", &tilted());
         let path = search(&room, false).unwrap();
-        assert_eq!((methods(&path), path.best), (vec!["simple", "sorted"], 1));
-        assert_eq!(path.model, "sorted-path/sparse/0");
+        let two = vec!["simple", "learned, start 1"];
+        assert_eq!((methods(&path), path.best), (two, 1));
+        assert_eq!(path.model, "learned-1-path/sparse/0");
         let calls = room.calls();
         // The lens comes from the simple method.
         assert!(
@@ -444,47 +437,50 @@ mod tests {
     }
 
     #[test]
+    fn the_learned_method_gets_more_starts() {
+        let room = Room::new("starts");
+        room.finds_nothing("simple");
+        room.finds("learned-1", &tilted());
+        let path = search(&room, false).unwrap();
+        let all = vec!["simple", "learned, start 1", "learned, start 2"];
+        assert_eq!((methods(&path), path.best), (all, 2));
+        let calls = room.calls();
+        assert!(!calls.contains("camera_params"));
+        assert!(calls.contains("--default_random_seed 2"), "{calls}");
+    }
+
+    #[test]
     fn the_strict_method_comes_last_with_more_links() {
         let room = Room::new("strict");
         room.finds_nothing("simple");
-        room.finds("sorted", &tilted());
+        for start in ["learned-1", "learned-2", "learned-3"] {
+            room.finds(start, &tilted());
+        }
         let path = search(&room, false).unwrap();
-        let all = vec!["simple", "sorted", "strict"];
-        assert_eq!((methods(&path), path.best), (all, 2));
+        assert_eq!((path.tried.len(), path.best), (5, 4));
         assert_eq!(path.model, "strict-path/sparse/0");
         let calls = room.calls();
-        assert!(!calls.contains("camera_params"));
         let more = "sequential_matcher --database_path dense-points.part/database.db";
         assert!(calls.contains(more), "{calls}");
         assert!(calls.contains("loop_detection_period 1\n"), "{calls}");
-        assert!(
-            calls.contains("mapper --Mapper.min_num_matches 80 "),
-            "{calls}"
-        );
-        // The right path keeps every link.
-        let kept = |folder: &str| {
-            let path = room.0.path("work").join(folder).join("database.db");
-            Database::read(&path).unwrap().pairs(1).unwrap().len()
-        };
-        assert!(kept("sorted-points") > 50);
-        assert_eq!(kept("sorted-points"), kept("learned-points"));
+        assert!(calls.contains("--Mapper.min_num_matches 80 "), "{calls}");
     }
 
     #[test]
     fn the_best_honest_path_is_used_with_its_doubts() {
         let room = Room::new("best");
         room.finds("simple", &part(20));
-        room.finds("strict", &tilted());
-        room.finds_nothing("global");
-        let path = search(&room, false).unwrap();
-        // The tilted one has more pictures but is wrong.
-        assert_eq!((methods(&path), path.best), (vec!["simple", "strict"], 0));
-        assert!(path.tried[0].doubts[0].contains("4 of 24"));
-        // Of equally good ones, the first.
-        let room = Room::new("equal");
-        for method in ["simple", "sorted", "strict"] {
-            room.finds(method, &part(20));
+        for method in ["learned-1", "learned-3", "strict"] {
+            room.finds(method, &tilted());
         }
+        room.finds("learned-2", &part(21));
+        let path = search(&room, false).unwrap();
+        // The tilted ones have more pictures but are wrong.
+        assert_eq!((path.tried.len(), path.best), (5, 2));
+        assert!(path.tried[2].doubts[0].contains("3 of 24"));
+        // Of equally good ones, the first.
+        room.finds("learned-2", &part(20));
+        fs::remove_dir_all(room.0.path("work")).unwrap();
         assert_eq!(search(&room, false).unwrap().best, 0);
     }
 
@@ -505,8 +501,9 @@ mod tests {
         let error = search(&room, true).unwrap_err().to_string();
         assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");
         assert!(error.contains("Walk slowly"), "{error}");
-        room.finds("strict", &part(3));
-        room.finds_nothing("global");
+        for method in ["learned-1", "learned-2", "learned-3", "strict"] {
+            room.finds(method, &part(3));
+        }
         fs::remove_dir_all(room.0.path("work")).unwrap();
         let error = search(&room, false).unwrap_err().to_string();
         assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");

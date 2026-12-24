@@ -115,12 +115,14 @@ on feature_extractor
 copy database.db {--database_path}
 on simple-path.part/sparse
 copy simple {--output_path}
+on learned-1-path.part/sparse
+copy learned-1 {--output_path}
+on learned-2-path.part/sparse
+copy learned-2 {--output_path}
+on learned-3-path.part/sparse
+copy learned-3 {--output_path}
 on strict-path.part/sparse
 copy strict {--output_path}
-on sorted-points.part/sparse
-copy global {--output_path}
-on sorted-path.part/sparse
-copy sorted {--output_path}
 on image_undistorter
 copy flat {--output_path}
 ";
@@ -150,7 +152,7 @@ impl Room {
 
         let walk = Walk::new(PICTURES);
         walk.write(&server);
-        for method in ["simple", "strict", "global", "sorted"] {
+        for method in ["simple", "learned-1", "learned-2", "learned-3", "strict"] {
             room.finds(method, &walk);
         }
         let straight = Lens {

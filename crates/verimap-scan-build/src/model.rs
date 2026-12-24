@@ -217,8 +217,6 @@ fn sql(error: rusqlite::Error) -> Problem {
 
 /// Two pictures and the numbers of the points that they share.
 pub struct Pair {
-    /// Number of the pair.
-    pub id: i64,
     /// The two pictures.
     pub frames: [i64; 2],
     /// Which point of the first is which of the second.
@@ -229,14 +227,6 @@ impl Database {
     /// Opens it for reading only.
     pub fn read(path: &Path) -> Result<Database, Problem> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
-        Connection::open_with_flags(path, flags)
-            .map(Database)
-            .map_err(sql)
-    }
-
-    /// Opens it for changes.
-    pub fn change(path: &Path) -> Result<Database, Problem> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         Connection::open_with_flags(path, flags)
             .map(Database)
             .map_err(sql)
@@ -289,24 +279,11 @@ impl Database {
             let two = |pair: &[[u8; 4]]| Some([number(pair.first()?)?, number(pair.get(1)?)?]);
             let shared: Option<_> = table(rows, cols, &data)?.map(two).collect();
             pairs.push(Pair {
-                id,
                 frames: [id / PAIR, id % PAIR],
                 shared: shared.ok_or_else(|| wrong("a pair has no points"))?,
             });
         }
         Ok(pairs)
-    }
-
-    /// Forgets that these pairs share anything.
-    pub fn drop_pairs(&mut self, ids: &[i64]) -> Result<(), Problem> {
-        let change = self.0.transaction().map_err(sql)?;
-        for id in ids {
-            for table in ["two_view_geometries", "matches"] {
-                let text = format!("DELETE FROM {table} WHERE pair_id = ?");
-                change.execute(&text, [id]).map_err(sql)?;
-            }
-        }
-        change.commit().map_err(sql)
     }
 }
 
@@ -537,13 +514,13 @@ pub mod tests {
     }
 
     #[test]
-    fn points_and_pairs_are_read_and_dropped() {
+    fn points_and_pairs_are_read() {
         let temp = Temp::new("database");
         let path = temp.path("database.db");
         let names = ["1.jpg".to_string(), "2.jpg".to_string()];
         let points = [vec![[180.0, 320.0], [0.0, 0.0]], vec![[180.0, 320.0]]];
         write_database(&path, &names, &points, &[(0, 1, vec![[1, 0]])]);
-        let mut base = Database::change(&path).unwrap();
+        let base = Database::read(&path).unwrap();
         assert_eq!(base.names().unwrap()[&2], "2.jpg");
         let rays = base.rays(&LENS).unwrap();
         assert_eq!(rays[&1][0], [0.0, 0.0, 1.0]);
@@ -555,20 +532,16 @@ pub mod tests {
             ([1, 2], &[[1, 0]][..])
         );
         assert!(base.pairs(2).unwrap().is_empty());
-        base.drop_pairs(&[pairs[0].id]).unwrap();
-        assert!(Database::read(&path).unwrap().pairs(0).unwrap().is_empty());
     }
 
     #[test]
     fn damaged_databases_are_refused() {
         let temp = Temp::new("bad database");
         assert!(Database::read(&temp.path("none.db")).is_err());
-        assert!(Database::change(&temp.path("none.db")).is_err());
         let path = temp.write("text.db", "this is not a database, only a longer text");
         assert!(Database::read(&path).unwrap().names().is_err());
         assert!(Database::read(&path).unwrap().rays(&LENS).is_err());
         assert!(Database::read(&path).unwrap().pairs(0).is_err());
-        assert!(Database::change(&path).unwrap().drop_pairs(&[1]).is_err());
         let path = temp.path("database.db");
         write_database(&path, &["1.jpg".into()], &[vec![[f32::NAN, 0.0]]], &[]);
         let error = Database::read(&path).unwrap().rays(&LENS).unwrap_err();
