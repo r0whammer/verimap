@@ -151,13 +151,15 @@ demo-lan-cert host:
 
 # Browser end-to-end tests (desktop and mobile emulation) against a production build.
 # The shared-scene test starts target/debug/verimap-gateway on its own port.
-e2e: build
+# projects: some of the Playwright projects, e.g. desktop-firefox (default: all)
+e2e *projects: build
     cargo build --locked -p verimap-gateway
-    cd web && verimap-xvfb pnpm run e2e
+    cd web && verimap-xvfb pnpm run e2e {{ prepend("--project=", projects) }}
 
-# Check that exact-match tool pairs agree (wasm-bindgen, Playwright, Lean/Aeneas)
-toolchain-check: _nix
-    scripts/toolchain-check.sh
+# Check that exact-match tool pairs agree: web (wasm-bindgen, Playwright)
+# and proofs (Lean, Aeneas, Rust); default: both
+toolchain-check *parts:
+    scripts/toolchain-check.sh {{ parts }}
 
 # Pin proofs/ to the Aeneas revision in flake.lock (only after an Aeneas upgrade)
 init-proofs: _nix
@@ -205,9 +207,14 @@ proof-diff base="":
 proof-gate-test:
     python3 scripts/proof_inventory_test.py
 
-# Fail if committed generated output is stale, modified, missing, or untracked
-check-generated: _nix
-    scripts/check-generated.sh
+# Fail if committed generated output is stale, modified, missing, or untracked:
+# model (Lean) and schemas (with their TypeScript types); default: both
+check-generated *parts:
+    scripts/check-generated.sh {{ parts }}
+
+# Tests for the CI scripts and the rules the workflows must follow (docs/ci.md)
+ci-test:
+    python3 scripts/ci_test.py
 
 # Build the guide and searchable source reference for every workspace library
 docs:
@@ -218,9 +225,10 @@ docs:
 # Validate the guide and its links into the generated reference
 docs-check: docs
     python3 scripts/check_guide.py
+    node web/scripts/test-site-unit.mjs
 
 # All available required checks
-verify: toolchain-check docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check ci-test docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:

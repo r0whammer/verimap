@@ -1,0 +1,58 @@
+# Installs Nix and prepares one dev shell from flake.nix, so that later steps
+# can run commands in it. See docs/ci.md, "The tool cache".
+name: Prepare a Nix shell
+description: Install Nix and fetch or build one of the dev shells in flake.nix
+
+inputs:
+  shell:
+    description: "Dev shell to prepare: code, browser or proofs"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+      with:
+        github_access_token: ${{ github.token }}
+        # hacl.cachix.org: Charon and its Rust toolchain, published by
+        # upstream CI. It drops old builds, so nothing may depend on it.
+        extra_nix_config: |
+          accept-flake-config = true
+          extra-substituters = https://hacl.cachix.org
+          extra-trusted-public-keys = hacl.cachix.org-1:FzsZ2xsByOwKwIWNPII7yMOelJNDZ12mDAj3d1eGX0c=
+          # Daemon-level: http2 is restricted, so a client flag is not enough.
+          # See docs/adr/0001-toolchain.md (Binary cache downloads).
+          http2 = false
+          fallback = true
+
+    # An older entry still supplies every tool that did not change.
+    - name: Restore the tool cache
+      id: tools
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/verimap-tools
+        key: tools-v1-${{ inputs.shell }}-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+        restore-keys: tools-v1-${{ inputs.shell }}-${{ runner.os }}-
+
+    - name: Build the shell
+      shell: bash
+      env:
+        SHELL_NAME: ${{ inputs.shell }}
+        CACHE_HIT: ${{ steps.tools.outputs.cache-hit }}
+      run: .github/actions/nix-shell/build.sh
+
+    # Saved here rather than at the end of the job, so a failing check does
+    # not throw the build away.
+    - name: Save the tool cache
+      if: steps.tools.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/verimap-tools
+        key: ${{ steps.tools.outputs.cache-primary-key }}
+
+    - name: Restore the pnpm store
+      if: inputs.shell != 'proofs'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/pnpm/store
+        key: pnpm-store-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
