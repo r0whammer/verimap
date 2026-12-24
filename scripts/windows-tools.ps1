@@ -52,6 +52,12 @@ function Get-PinnedAdb {
     Join-Path $dir 'adb.exe'
 }
 
+function Get-Edge {
+    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+    if (-not (Test-Path $edge)) { Stop-WithMessage 'Microsoft Edge not found.' }
+    $edge
+}
+
 function Get-WifiAddress {
     # The address on the interface that carries normal traffic.
     $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |

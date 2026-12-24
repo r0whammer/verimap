@@ -73,6 +73,8 @@ test: web-install chunk-replay live-replay live-recording
 # Compare live and replayed WASM state with native fixtures in headless Chromium
 test-wasm: web-install wasm
     cd web && node scripts/test-wasm.mjs
+    cd web && node scripts/test-walk-replay.mjs
+    cd web && node scripts/test-replay-walks.mjs
 
 # Rust and pure-web coverage, unit tests and combined (docs/coverage.md).
 # Fails on an uncovered production line that is not allowlisted, new code
@@ -136,6 +138,11 @@ phone-check browser="app.vanadium.browser":
 # computer (docs/phone-check.md). The phone must be on the same Wi-Fi.
 phone-camera-check browser="app.vanadium.browser":
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Camera -Browser {{ quote(browser) }}
+
+# Replay every saved phone test through odometry and the map core, and compare
+# with its baseline, on Windows (docs/replay-walks.md). Needs `just build`.
+replay-walks *options:
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/replay-walks.ps1 {{ options }}
 
 # Create the demo-lan certificate for host outside the repository
 # (~/.config/verimap): mkcert if installed, else self-signed with openssl

@@ -14,8 +14,7 @@ $node = Get-PinnedNode
 $adb = Get-PinnedAdb
 $arguments = @('scripts/phone-check.mjs', $adb, $Browser)
 if ($Camera) {
-    $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-    if (-not (Test-Path $edge)) { Stop-WithMessage 'Microsoft Edge not found.' }
+    $edge = Get-Edge
     $certs = Get-CertificateDirectory '127.0.0.1'
     $arguments = @('scripts/phone-camera-check.mjs', $adb, $certs, $edge, $Browser)
 }

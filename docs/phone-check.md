@@ -53,7 +53,8 @@ changes. If a phone lying still sends too little within 10 s, the sensor step
 is skipped too, but only when both sensors are sending. The recording
 shows the room: it is deleted after a pass and kept in `.cache/phone-tests/`
 after a failure. Screenshots in `.cache/phone-checks/` also show the camera
-picture and stay until you delete them. Prop the phone up: flat on a desk its
+picture and stay until you delete them. Set `VERIMAP_KEEP_RECORDING=1` to keep
+a passing recording for [replay](replay-walks.md). Prop the phone up: flat on a desk its
 camera sees only black, which the check reports but accepts.
 
 ## How it connects

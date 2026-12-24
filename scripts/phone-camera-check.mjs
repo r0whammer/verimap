@@ -8,16 +8,20 @@
 import { spawn } from "node:child_process";
 import {
   existsSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRecording } from "../web/public/live-record.mjs";
-import { connect, createRun, openPhone, repo, sleep } from "./phone-lib.mjs";
+import {
+  createRun,
+  openBrowser,
+  openPhone,
+  repo,
+  sleep,
+} from "./phone-lib.mjs";
 
 const [adbPath, certs, edgePath, browser = "app.vanadium.browser"] =
   process.argv.slice(2);
@@ -83,15 +87,14 @@ const desktopFrames = () =>
   });
 
 // --- Server and desktop browser on this computer --------------------------
-const children = [];
-const profile = mkdtempSync(join(tmpdir(), "verimap-edge-"));
+let server;
+let edge;
 async function startServer() {
-  const server = spawn(
+  server = spawn(
     process.execPath,
     ["scripts/live-server.mjs", "127.0.0.1", String(PORT), certs],
     { cwd: repo, stdio: ["ignore", "pipe", "pipe"] },
   );
-  children.push(server);
   let log = "";
   server.stderr.on("data", (data) => (log += data));
   await new Promise((resolve, reject) => {
@@ -101,40 +104,11 @@ async function startServer() {
     server.once("exit", () => reject(Error("The server stopped. " + log)));
   });
 }
-async function startDesktop() {
-  children.push(
-    spawn(
-      edgePath,
-      [
-        "--headless=new",
-        "--remote-debugging-port=0",
-        "--user-data-dir=" + profile,
-        // The certificate is self-signed; this profile exists for one run.
-        "--ignore-certificate-errors",
-        "--no-first-run",
-        "about:blank",
-      ],
-      { stdio: "ignore" },
-    ),
-  );
-  const portFile = join(profile, "DevToolsActivePort");
-  for (let i = 0; !existsSync(portFile); i += 1) {
-    if (i > 100) throw Error("Edge did not start.");
-    await sleep(200);
-  }
-  const port = readFileSync(portFile, "utf8").split("\n")[0];
-  const targets = await (
-    await fetch(`http://127.0.0.1:${port}/json/list`)
-  ).json();
-  return connect(
-    targets.find((target) => target.type === "page"),
-    origin,
-  );
-}
-
 try {
   await startServer();
-  desktop = await startDesktop();
+  // The certificate is self-signed, so this browser accepts any.
+  edge = await openBrowser(edgePath, origin, ["--ignore-certificate-errors"]);
+  desktop = edge.page;
   for (const name of [
     "CAMERA",
     "ACCESS_COARSE_LOCATION",
@@ -327,20 +301,17 @@ try {
   } catch {
     // The phone may be unplugged.
   }
-  await desktop?.send("Browser.close").catch(() => {});
-  for (const child of children) child.kill();
-  await sleep(500);
-  rmSync(profile, {
-    recursive: true,
-    force: true,
-    maxRetries: 10,
-    retryDelay: 300,
-  });
+  await edge?.close();
+  server?.kill();
 }
 finish(info);
-// The recording shows the room, so keep it only to look into a failure.
+// The recording shows the room, so keep it only to look into a failure, or on
+// request to replay it (docs/replay-walks.md).
 for (const name of saved().filter((name) => !before.has(name))) {
-  if (results.every((r) => r.status === "pass"))
+  if (
+    results.every((r) => r.status === "pass") &&
+    !process.env.VERIMAP_KEEP_RECORDING
+  )
     rmSync(join(root, name), { recursive: true, force: true });
   else console.log("Recording kept: " + join(root, name));
 }

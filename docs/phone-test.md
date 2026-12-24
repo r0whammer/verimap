@@ -84,14 +84,15 @@ measured distance and stopping points limit the precision.
 
 ## Limits
 
-- **Not yet run on a physical phone.** `web/scripts/test-phone-test.mjs` runs
+- One person has completed it on a real phone
+  ([result](status.md)), and it runs there [by itself](phone-check.md#camera-page).
+  `web/scripts/test-phone-test.mjs` runs
   every step in headless Chromium with a fake camera, synthetic sensors and a
   synthetic lock.
 - It covers the capture path only. Map touch controls, safe areas and offline
   use remain on the [manual checklist](demo-lan.md#manual-real-device-checklist).
-- Video start and frame times are recorded separately, so matching video
-  frames to sensors is approximate. Nothing replays the video through depth
-  or odometry yet.
+- Video start and frame times are recorded separately.
+  [Replaying saved walks](replay-walks.md) matches them and reports the error.
 - Recording video while streaming adds load that a normal session does not
   have.
 - One run stores at most 1 GiB. Video stops, and the summary says so, if the

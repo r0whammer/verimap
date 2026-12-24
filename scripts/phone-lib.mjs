@@ -1,7 +1,15 @@
 // Shared parts of the USB phone checks (docs/phone-check.md): adb, a small
 // DevTools client that drives a page with touch input, and the check runner.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -327,6 +335,64 @@ export async function connect(target, origin) {
     setValue,
     close: () => socket.close(),
   };
+}
+
+/** A headless Chromium or Edge on this computer, with its own new profile. */
+export async function openBrowser(path, origin, flags = []) {
+  const profile = mkdtempSync(join(tmpdir(), "verimap-browser-"));
+  const child = spawn(
+    path,
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      "--user-data-dir=" + profile,
+      "--no-first-run",
+      // CI's Linux runners do not allow Chromium's sandbox. Only pages from
+      // this repository are opened there.
+      ...(process.env.CI && process.platform === "linux"
+        ? ["--no-sandbox"]
+        : []),
+      ...flags,
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let failure;
+  let log = "";
+  child.stderr.on("data", (data) => (log = (log + data).slice(-2000)));
+  child.once("error", (error) => (failure = error));
+  let page;
+  async function close() {
+    await page?.send("Browser.close").catch(() => {});
+    child.kill();
+    await sleep(500);
+    rmSync(profile, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 300,
+    });
+  }
+  try {
+    const portFile = join(profile, "DevToolsActivePort");
+    for (let i = 0; !existsSync(portFile); i += 1) {
+      if (failure) throw failure;
+      if (i > 100) throw Error(`The browser did not start: ${path}\n${log}`);
+      await sleep(200);
+    }
+    const port = readFileSync(portFile, "utf8").split("\n")[0];
+    const targets = await (
+      await fetch(`http://127.0.0.1:${port}/json/list`)
+    ).json();
+    page = await connect(
+      targets.find((target) => target.type === "page"),
+      origin,
+    );
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { page, close };
 }
 
 /** Runs named checks, printing each and saving a screenshot and a report. */

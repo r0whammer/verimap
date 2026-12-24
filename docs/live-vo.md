@@ -5,8 +5,9 @@ the phone moved indoors from the streamed video. It produces
 [`relative_pose`](live-ingest.md#relative-pose) samples. The Rust live
 session validates, sequences and places them, as it would for any other
 producer (#106). **It is a spike.** It has been tested only on synthetic
-rendered frames in Node and headless Chromium. **It has not been tested
-with a real phone or real video.**
+rendered frames in Node and headless Chromium, and on one real 5 m walk,
+**where it lost tracking and gave no distance**. [Saved walks](replay-walks.md)
+can be replayed through it to compare changes.
 
 It is off by default. Check **Visual odometry (experimental)** in the map
 panel to start it. It runs only in the indoor (local) map with live video,
