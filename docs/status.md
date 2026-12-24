@@ -1,6 +1,6 @@
 # Implementation status
 
-What exists on `main` and has been checked. This is the only file that claims
+What exists on `main` and was checked. This is the only file that claims
 progress. Updated 2026-12-24.
 
 **Scanning a room and exploring it in 3D does not work yet.** What runs today
