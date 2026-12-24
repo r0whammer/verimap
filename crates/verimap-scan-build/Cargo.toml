@@ -1,0 +1,21 @@
+[package]
+name = "verimap-scan-build"
+description = "Turns a phone video or a folder of pictures into a 3D scan with outside tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# COLMAP keeps the points it found and matched in an SQLite file, and has no
+# command that prints them. Already used by the gateway.
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+# Hashes of downloads, recordings and results. Already used by the simulator.
+sha2 = "=0.10.9"
+# Ends the tools with this program, and reads the free disk space.
+verimap-windows = { path = "../verimap-windows" }
+
+[lints]
+workspace = true

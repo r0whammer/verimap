@@ -1,0 +1,503 @@
+//! The second step: where each picture was taken.
+//!
+//! No single setting worked for every recording in the trial. So this starts
+//! with the simple method, which is exact for calm recordings, checks the
+//! result, and goes on to the two methods for shaky ones only if it failed.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::files;
+use crate::model::{Database, Lens, read_frames, read_lens, read_models};
+use crate::path::{Check, check, contradictions, reasons};
+use crate::pictures::Pictures;
+use crate::problem::{Problem, at};
+use crate::run::{Call, Watch};
+use crate::stage::{Done, Place, Stages};
+use crate::tools::{Toolbox, library_folders};
+
+/// Focal length to start from, compared with the longer side of a picture.
+/// Typical for phones while filming. COLMAP then finds the real one.
+const FOCAL: &str = "0.75";
+/// The same start gives nearly the same result.
+const SEED: &str = "1";
+
+/// One way that was tried.
+#[derive(Debug, Clone, Serialize)]
+pub struct Tried {
+    /// Its name in the report.
+    pub method: &'static str,
+    /// How it went.
+    pub check: Check,
+    /// What speaks against it.
+    pub doubts: Vec<String>,
+}
+
+/// The path that is used.
+#[derive(Debug)]
+pub struct Path3d {
+    /// Everything that was tried, in order.
+    pub tried: Vec<Tried>,
+    /// Which one of them is used.
+    pub best: usize,
+    /// Its model, as seen from the folder of all steps.
+    pub model: String,
+    /// Stands for everything it was made from.
+    pub key: String,
+}
+
+/// Runs COLMAP.
+pub struct Colmap<'a> {
+    /// The steps of this build.
+    pub stages: &'a Stages<'a>,
+    /// Limits. Its folder is the folder of all steps.
+    pub watch: Watch<'a>,
+    /// The program.
+    pub program: PathBuf,
+    /// Where the libraries for the learned models are.
+    pub libraries: Vec<PathBuf>,
+}
+
+/// Settings for finding and matching points.
+struct Points<'a> {
+    name: &'a str,
+    finder: Vec<OsString>,
+    matcher: Vec<OsString>,
+}
+
+fn words(text: &str) -> Vec<OsString> {
+    text.split_whitespace().map(OsString::from).collect()
+}
+
+impl Colmap<'_> {
+    /// Runs one of its commands. `extra` holds arguments that may contain
+    /// spaces, such as paths.
+    pub fn run(&self, place: &Place, text: &str, extra: Vec<OsString>) -> Result<(), Problem> {
+        let mut args = words(text);
+        let command = args.first().map(|name| name.to_string_lossy().into_owned());
+        let command = command.unwrap_or_default();
+        args.extend(words("--log_target stderr --log_color 0"));
+        args.extend(extra);
+        self.watch.run(&Call {
+            tool: "COLMAP",
+            program: &self.program,
+            args,
+            folder: self.watch.folder,
+            log: place.folder.join(format!("{command}.log")),
+            libraries: &self.libraries,
+        })
+    }
+
+    /// Finds points in every picture and the same points in others.
+    fn points(&self, pictures: &str, points: Points<'_>) -> Result<Done<()>, Problem> {
+        let all = points.finder.iter().chain(&points.matcher);
+        let settings: Vec<_> = all.map(|word| word.to_string_lossy()).collect();
+        // Folders of the tools are not a setting.
+        let names = settings.iter().map(|word| word.rsplit(['/', '\\']).next());
+        let settings = files::hash_texts(names.flatten());
+        self.stages
+            .run(points.name, &[pictures, &settings], |place| {
+                let base = place.arg("database.db");
+                let text = format!(
+                    "feature_extractor --database_path {base} --image_path pictures/images \
+                 --default_random_seed {SEED} --ImageReader.single_camera 1 \
+                 --ImageReader.camera_model OPENCV \
+                 --ImageReader.default_focal_length_factor {FOCAL}"
+                );
+                self.run(place, &text, points.finder)?;
+                let text = format!(
+                    "sequential_matcher --database_path {base} --default_random_seed {SEED} \
+                 --SequentialMatching.overlap 10 --SequentialMatching.loop_detection 1"
+                );
+                self.run(place, &text, points.matcher)
+            })
+    }
+
+    /// Finds the camera positions from matched points. Finding nothing is a
+    /// result, not a failure.
+    fn map(&self, place: &Place, base: &str, command: &str) -> Result<(), Problem> {
+        let sparse = place.folder.join("sparse");
+        fs::create_dir(&sparse).map_err(at(&sparse))?;
+        let text = format!(
+            "{command} --database_path {base} --image_path pictures/images \
+             --output_path {} --default_random_seed {SEED}",
+            place.arg("sparse")
+        );
+        match self.run(place, &text, Vec::new()) {
+            Err(Problem::ToolFailed { code: Some(1), .. }) if files::size(&sparse) == 0 => Ok(()),
+            result => result,
+        }
+    }
+
+    /// One complete try: positions, and how good they are.
+    fn try_out<T>(
+        &self,
+        name: &str,
+        frames: usize,
+        points: &Done<T>,
+        settings: &str,
+    ) -> Result<Done<Check>, Problem> {
+        self.stages.run(name, &[&points.key, settings], |place| {
+            let command = format!("mapper {settings}");
+            self.map(place, &points.arg("database.db"), &command)?;
+            let base = Database::read(&points.folder.join("database.db"))?;
+            check(frames, &place.folder.join("sparse"), &base)
+        })
+    }
+
+    /// Copies the points and drops the pairs that contradict the directions of
+    /// the global mapper. False if that found nothing to go by.
+    fn sort_out(&self, points: &Done<()>) -> Result<Done<bool>, Problem> {
+        self.stages.run("sorted-points", &[&points.key], |place| {
+            self.map(place, &points.arg("database.db"), "global_mapper")?;
+            let sparse = place.folder.join("sparse");
+            let Some((model, _)) = read_models(&sparse)?.into_iter().next() else {
+                return Ok(false);
+            };
+            let copy = place.folder.join("database.db");
+            fs::copy(points.folder.join("database.db"), &copy).map_err(at(&copy))?;
+            let mut base = Database::change(&copy)?;
+            let wrong = contradictions(&read_frames(&model)?, &read_lens(&model)?, &base)?;
+            base.drop_pairs(&wrong)?;
+            Ok(true)
+        })
+    }
+}
+
+/// Finds the camera path, or explains why there is none to build from.
+pub fn find(
+    colmap: &mut Colmap<'_>,
+    toolbox: &Toolbox<'_>,
+    pictures: &Done<Pictures>,
+    simple_only: bool,
+) -> Result<Path3d, Problem> {
+    let say = colmap.watch.say;
+    let frames = pictures.result.chosen.len();
+    let packs = &toolbox.packs;
+    let mut tries = Vec::new();
+
+    say("      Trying the simple method first.");
+    let mut finder = words(
+        "--FeatureExtraction.type SIFT --FeatureExtraction.max_image_size 1920 \
+         --SiftExtraction.max_num_features 8192",
+    );
+    finder.extend(words("--FeatureExtraction.use_gpu 1"));
+    let mut matcher = words(
+        "--FeatureMatching.type SIFT_BRUTEFORCE --SequentialMatching.loop_detection_period 5 \
+         --SequentialMatching.vocab_tree_path",
+    );
+    matcher.push(toolbox.get(&packs.simple_places)?.into());
+    let points = colmap.points(
+        &pictures.key,
+        Points {
+            name: "simple-points",
+            finder,
+            matcher,
+        },
+    )?;
+    let simple = colmap.try_out("simple-path", frames, &points, "")?;
+    let lens = simple.result.lens.filter(Lens::plausible);
+    let passed = add(&mut tries, "simple", simple, say);
+
+    if !passed && !simple_only {
+        say("      The path is not good enough. Trying the methods for shaky recordings.");
+        for pack in &packs.nvidia {
+            let folder = toolbox.get(pack)?;
+            colmap.libraries.extend(library_folders(&folder));
+        }
+        let mut finder = words(
+            "--FeatureExtraction.type ALIKED_N16ROT --FeatureExtraction.max_image_size 1280 \
+             --AlikedExtraction.max_num_features 4096",
+        );
+        if let Some(lens) = lens {
+            finder.extend(["--ImageReader.camera_params".into(), lens.params().into()]);
+        }
+        finder.push("--AlikedExtraction.n16rot_model_path".into());
+        finder.push(toolbox.get(&packs.learned_points)?.into());
+        let mut matcher = words(
+            "--FeatureMatching.type ALIKED_LIGHTGLUE --SequentialMatching.loop_detection_period 1 \
+             --SequentialMatching.vocab_tree_path",
+        );
+        matcher.push(toolbox.get(&packs.learned_places)?.into());
+        matcher.push("--AlikedMatching.lightglue_model_path".into());
+        matcher.push(toolbox.get(&packs.learned_matcher)?.into());
+        let points = colmap.points(
+            &pictures.key,
+            Points {
+                name: "learned-points",
+                finder,
+                matcher,
+            },
+        )?;
+        let strict = "--Mapper.min_num_matches 80";
+        let strict = colmap.try_out("strict-path", frames, &points, strict)?;
+        if !add(&mut tries, "strict", strict, say) {
+            let sorted = colmap.sort_out(&points)?;
+            if sorted.result {
+                let sorted = colmap.try_out("sorted-path", frames, &sorted, "")?;
+                add(&mut tries, "sorted", sorted, say);
+            }
+        }
+    }
+    choose(tries, &pictures.result)
+}
+
+type Try = (Tried, String, String);
+
+/// Tells the user how a try went and keeps it. True if it passed every check.
+fn add(tries: &mut Vec<Try>, method: &'static str, done: Done<Check>, say: &dyn Fn(&str)) -> bool {
+    let model = done.arg(&format!("sparse/{}", done.result.model));
+    let check = done.result;
+    let doubts = check.doubts();
+    say(&format!(
+        "      Placed {} of {} pictures; {:.1}% of the strong links fit.",
+        check.placed,
+        check.frames,
+        check.explained * 100.0
+    ));
+    let passed = doubts.is_empty();
+    let tried = Tried {
+        method,
+        check,
+        doubts,
+    };
+    tries.push((tried, model, done.key));
+    passed
+}
+
+/// Takes the try that placed the most pictures and is not plainly wrong.
+fn choose(tries: Vec<Try>, pictures: &Pictures) -> Result<Path3d, Problem> {
+    let most = |wrong: bool| {
+        let same = tries.iter().enumerate();
+        let same = same.filter(|(_, (tried, ..))| tried.check.wrong() == wrong);
+        // Of equally good ones, the first and simplest.
+        let same = same.map(|(index, (tried, ..))| (index, tried));
+        same.rev().max_by_key(|(_, tried)| tried.check.placed)
+    };
+    let best = match (most(false), most(true)) {
+        (Some((index, tried)), _) if tried.check.enough() => index,
+        (None, Some((_, tried))) if tried.check.enough() => {
+            let why = reasons(pictures, &tried.check);
+            let doubts = tried.doubts.join("\n");
+            return Err(Problem::WrongPath(format!("{doubts}\n{why}")));
+        }
+        (honest, wrong) => {
+            let check = honest.or(wrong).map(|(_, tried)| &tried.check);
+            return Err(Problem::TooFewPlaced {
+                placed: check.map_or(0, |check| check.placed),
+                frames: pictures.chosen.len(),
+                why: check.map_or(String::new(), |check| reasons(pictures, check)),
+            });
+        }
+    };
+    let mut tried = Vec::new();
+    let mut used = (String::new(), String::new());
+    for (index, (one, model, key)) in tries.into_iter().enumerate() {
+        tried.push(one);
+        if index == best {
+            used = (model, key);
+        }
+    }
+    Ok(Path3d {
+        tried,
+        best,
+        model: used.0,
+        key: used.1,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::path::tests::Walk;
+    use crate::pictures::Chosen;
+    use crate::support::{PICTURES, Room, watch};
+    use std::cell::RefCell;
+
+    fn search(room: &Room, simple_only: bool) -> Result<Path3d, Problem> {
+        let work = room.0.path("work");
+        let shelf = room.0.path("shelf");
+        for folder in [&work, &shelf] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let stages = Stages::new(&work, &|_| {}, "");
+        let chosen = |n: usize| Chosen {
+            file: format!("{:06}.jpg", n + 1),
+            time_s: None,
+        };
+        let pictures = stages.run("pictures", &[], |_| {
+            Ok(Pictures {
+                width: 360,
+                height: 640,
+                seen: PICTURES,
+                other_shape: 0,
+                speed: None,
+                brightness: None,
+                chosen: (0..PICTURES).map(chosen).collect(),
+            })
+        })?;
+        let machine = room.machine();
+        let toolbox = Toolbox {
+            packs: machine.packs,
+            curl: machine.curl,
+            tar: machine.tar,
+            watch: watch(&shelf, &|_| {}),
+            used: RefCell::default(),
+        };
+        let mut colmap = Colmap {
+            stages: &stages,
+            watch: watch(&work, &|_| {}),
+            program: toolbox.get(&toolbox.packs.colmap)?,
+            libraries: Vec::new(),
+        };
+        find(&mut colmap, &toolbox, &pictures, simple_only)
+    }
+
+    fn methods(path: &Path3d) -> Vec<&str> {
+        path.tried.iter().map(|tried| tried.method).collect()
+    }
+
+    /// A path that places nearly everything and is wrong.
+    fn tilted() -> Walk {
+        let mut walk = Walk::new(PICTURES);
+        walk.tilt(14, 0.6);
+        walk
+    }
+
+    /// A path that is right as far as it goes.
+    fn part(count: usize) -> Walk {
+        let mut walk = Walk::new(PICTURES);
+        walk.frames.truncate(count);
+        walk
+    }
+
+    #[test]
+    fn a_calm_recording_needs_only_the_simple_method() {
+        let room = Room::new("calm");
+        let path = search(&room, false).unwrap();
+        assert_eq!((methods(&path), path.best), (vec!["simple"], 0));
+        assert_eq!(path.model, "simple-path/sparse/0");
+        let calls = room.calls();
+        assert!(calls.contains("SIFT_BRUTEFORCE") && !calls.contains("ALIKED"));
+        assert!(!calls.contains("nvidia"), "{calls}");
+        for call in calls.lines().filter(|call| call.starts_with("colmap")) {
+            assert!(call.contains("--default_random_seed 1"), "{call}");
+        }
+    }
+
+    #[test]
+    fn a_shaky_recording_gets_the_learned_methods() {
+        let room = Room::new("shaky");
+        room.finds("simple", &tilted());
+        let path = search(&room, false).unwrap();
+        assert_eq!((methods(&path), path.best), (vec!["simple", "strict"], 1));
+        assert_eq!(path.model, "strict-path/sparse/0");
+        let calls = room.calls();
+        // The lens comes from the simple method.
+        assert!(
+            calls.contains("--ImageReader.camera_params 450.000000,"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("mapper --Mapper.min_num_matches 80 "),
+            "{calls}"
+        );
+        assert!(calls.contains("nvidia-cublas-12.9.2.10.part"), "{calls}");
+    }
+
+    #[test]
+    fn false_links_are_sorted_out_last() {
+        let room = Room::new("sorted");
+        room.finds_nothing("simple");
+        room.finds("strict", &tilted());
+        let path = search(&room, false).unwrap();
+        let all = vec!["simple", "strict", "sorted"];
+        assert_eq!((methods(&path), path.best), (all, 2));
+        assert_eq!(path.model, "sorted-path/sparse/0");
+        assert!(!room.calls().contains("camera_params"));
+        // The right path keeps every link.
+        let kept = |folder: &str| {
+            let path = room.0.path("work").join(folder).join("database.db");
+            Database::read(&path).unwrap().pairs(1).unwrap().len()
+        };
+        assert!(kept("sorted-points") > 50);
+        assert_eq!(kept("sorted-points"), kept("learned-points"));
+    }
+
+    #[test]
+    fn the_best_honest_path_is_used_with_its_doubts() {
+        let room = Room::new("best");
+        room.finds("simple", &part(20));
+        room.finds("strict", &tilted());
+        room.finds_nothing("global");
+        let path = search(&room, false).unwrap();
+        // The tilted one has more pictures but is wrong.
+        assert_eq!((methods(&path), path.best), (vec!["simple", "strict"], 0));
+        assert!(path.tried[0].doubts[0].contains("4 of 24"));
+        // Of equally good ones, the first.
+        let room = Room::new("equal");
+        for method in ["simple", "strict", "sorted"] {
+            room.finds(method, &part(20));
+        }
+        assert_eq!(search(&room, false).unwrap().best, 0);
+    }
+
+    #[test]
+    fn a_wrong_path_is_never_used() {
+        let room = Room::new("wrong path");
+        room.finds("simple", &tilted());
+        let error = search(&room, true).unwrap_err();
+        assert!(matches!(error, Problem::WrongPath(_)), "{error}");
+        assert!(error.to_string().contains("lean sideways"), "{error}");
+        assert!(!room.calls().contains("ALIKED"));
+    }
+
+    #[test]
+    fn too_few_placed_pictures_are_explained() {
+        let room = Room::new("few");
+        room.finds("simple", &part(10));
+        let error = search(&room, true).unwrap_err().to_string();
+        assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");
+        assert!(error.contains("Walk slowly"), "{error}");
+        room.finds("strict", &part(3));
+        room.finds_nothing("global");
+        fs::remove_dir_all(room.0.path("work")).unwrap();
+        let error = search(&room, false).unwrap_err().to_string();
+        assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");
+        let pictures = Pictures {
+            width: 1,
+            height: 1,
+            seen: 30,
+            other_shape: 0,
+            speed: None,
+            brightness: None,
+            chosen: Vec::new(),
+        };
+        assert!(choose(Vec::new(), &pictures).is_err());
+    }
+
+    #[test]
+    fn finding_nothing_is_no_crash_but_a_crash_is_reported() {
+        let room = Room::new("nothing found");
+        let nothing = "on feature_extractor\ncopy database.db {--database_path}\n\
+                       on mapper\nsay failed to create sparse model\nexit ";
+        room.plan("colmap", &format!("{nothing}1"));
+        let error = search(&room, true).unwrap_err().to_string();
+        assert!(error.starts_with("Only 0 of 24"), "{error}");
+        fs::remove_dir_all(room.0.path("work")).unwrap();
+        room.plan("colmap", &format!("{nothing}5"));
+        let error = search(&room, true).unwrap_err().to_string();
+        assert!(error.contains("COLMAP stopped with an error"), "{error}");
+        // An error after it wrote something.
+        room.plan(
+            "colmap",
+            "on feature_extractor\ncopy database.db {--database_path}\n\
+             on simple-path.part/sparse\ncopy simple {--output_path}\nexit 1",
+        );
+        let error = search(&room, true).unwrap_err();
+        assert!(matches!(error, Problem::ToolFailed { .. }), "{error}");
+    }
+}
