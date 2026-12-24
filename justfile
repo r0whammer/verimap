@@ -249,3 +249,8 @@ test-room size="small" *options:
 # (crates/verimap-coverage/README.md).
 surface-coverage-bench:
     cargo run --release --locked -p verimap-coverage --example coverage_bench
+
+# Time checking and saving made-up scans of 300 thousand and 2 million splats
+# (docs/scan-format.md).
+scan-check-bench:
+    cargo run --release --locked -p verimap-scan --example scan_check
