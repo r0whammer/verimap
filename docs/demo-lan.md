@@ -224,7 +224,8 @@ checks below are manual.
 ## Manual real-device checklist
 
 The [guided phone test](phone-test.md) covers most of the Capture items below
-and records the browser and commit for you.
+and records the browser and commit for you. The [automated phone
+check](phone-check.md) covers most of the Map items on a phone connected by USB.
 
 Record each run in [status](status.md): date, commit, host OS, phone model,
 OS and version, browser and version, certificate path (self-signed or local
@@ -254,8 +255,7 @@ Map (`app` mode)
       replay state is intact, or any loss is visible.
 - [ ] WebGL context loss (if observed) rebuilds from state.
 - [ ] Offline reload (local CA path only; see the table above). Load
-      online, enable airplane mode, reload. The app has no service worker
-      yet (M3), so a failure is expected; record what happens.
+      online, enable airplane mode, reload. The app must reach Ready.
 
 Capture (`live` mode, and `/pixel.html` where WebXR exists)
 
