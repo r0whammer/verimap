@@ -1,5 +1,7 @@
 # Get started
 
+> This chapter and the next four describe the old simulated demo. It is [being removed](https://github.com/r0whammer/verimap/issues/147) and has nothing to do with scanning rooms.
+
 If someone has already started the demo for you, open their address in a current browser with WebGL 2. You need no sensor hardware or camera permissions.
 
 ## Start a local demo

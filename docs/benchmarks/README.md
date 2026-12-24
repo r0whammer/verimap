@@ -25,7 +25,7 @@ regression testing but cannot qualify a laptop or physical phone.
 | — | Physical phone | — | — | — | — | — | **Not run.** See [phone.md](phone.md) |
 | — | Reference laptop with a GPU | — | — | — | — | — | **Not run** |
 
-Targets (CLAUDE.md §11): at least 30 FPS during interaction, p95
+Targets for the old Map app: at least 30 FPS during interaction, p95
 accepted-event-to-visible latency below 200 ms, bounded queues, no steadily
 increasing retained memory over ten minutes. No recorded run meets the FPS
 or latency target.

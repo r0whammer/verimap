@@ -2,6 +2,8 @@
 
 Start with the behavior you want to change. Each link opens the Rust reference built from this checkout, including private modules and functions. Use **Source** to read the implementation or press **S** to search across crates.
 
+Most of this code belongs to the old demo and is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed). The kernel, the geometry and the annotation rules stay.
+
 | If you're changing… | Start here |
 | --- | --- |
 | Worker requests and session dispatch | [verimap-wasm](api/verimap_wasm/index.html) |
