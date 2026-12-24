@@ -287,3 +287,11 @@ test-room size="small" *options:
 # (crates/verimap-coverage/README.md).
 surface-coverage-bench:
     cargo run --release --locked -p verimap-coverage --example coverage_bench
+
+# Build a 3D scan from a phone video or a folder of pictures with the graphics
+# card of this Windows computer (crates/verimap-scan-build/README.md). Run it
+# from WSL or Git Bash, not from the Nix shell.
+[positional-arguments]
+scan recording *options:
+    @recording="$(wslpath -wa "$1" 2>/dev/null || cygpath -wa "$1")" && shift && \
+    cargo.exe run --quiet --locked --release --target-dir target/windows -p verimap-scan-build -- "$recording" "$@"
