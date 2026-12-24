@@ -25,7 +25,7 @@ prompt was missed, Windows keeps a block rule. The next start then stops and
 prints the administrator command that allows it. The script does not change
 the firewall or WSL itself.
 
-On Linux, or WSL with mirrored networking, use `just demo-lan <ip> live`
+On Linux, or WSL with mirrored networking, use `just demo-lan <ip>`
 ([setup](demo-lan.md)) and open `https://<ip>:4173/live.html?test=1`.
 
 1. Keep the test page visible on the computer.
@@ -89,8 +89,8 @@ measured distance and stopping points limit the precision.
   `web/scripts/test-phone-test.mjs` runs
   every step in headless Chromium with a fake camera, synthetic sensors and a
   synthetic lock.
-- It covers the capture path only. Map touch controls, safe areas and offline
-  use remain on the [manual checklist](demo-lan.md#manual-real-device-checklist).
+- It covers the capture path only. A few more checks of it are on the
+  [manual checklist](demo-lan.md#manual-real-device-checklist).
 - Video start and frame times are recorded separately.
   [Replaying saved walks](replay-walks.md) matches them and reports the error.
 - Recording video while streaming adds load that a normal session does not

@@ -26,7 +26,7 @@ While an issue in the last column is open, its row is a plan, not a fact. [ADR 0
 
 **Same features on both devices.** Exploring, walking, measuring and notes work on the phone and the PC. Only scanning is phone-only, and detailed building is PC-only for now. An issue for a shared feature is done when both are checked.
 
-**Old code.** The simulated Map app, the live and camera pages, the simulator, the tracker and the gateway are still here until #147, #148 and #170 delete them. Keep their checks passing, but add nothing to them. Their documents describe old code and are not requests.
+**Old code.** The live and camera pages, the simulator, the tracker and the gateway are still here until #148 and #170 delete them. Keep their checks passing, but add nothing to them. Their documents describe old code and are not requests.
 
 ## Pick work
 
@@ -56,7 +56,7 @@ Run these inside `nix develop --accept-flake-config`, on Linux or in WSL. `just`
 | --- | --- |
 | Rust | `just fmt-check`, `just lint`, `just rust-test`, `just coverage` |
 | `crates/verimap-kernel` or `proofs/` | Also `just mutations`, `just check-generated`, `just audit`, `just proof-diff` |
-| Old web code or `scripts/` | `just fmt-check`, `just lint`, `just test`, `just test-wasm`, `just e2e` |
+| Old web code or `scripts/` | `just fmt-check`, `just lint`, `just test`, `just test-wasm` |
 | Documents or the guide | `just docs-check`, `just test` |
 | Many things | `just verify` runs everything |
 

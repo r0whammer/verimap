@@ -1,6 +1,13 @@
-# Worker bridge protocol
+# Core message protocol
 
-The messages between the UI thread and the core worker. Version **0.11**.
+The JSON messages that the Rust core (`Core` in `crates/verimap-wasm`)
+answers. Version **0.11**. Their only user, the Map app, is gone
+([#147](https://github.com/r0whammer/verimap/issues/147)). The Rust code is
+still here and tested until
+[#148](https://github.com/r0whammer/verimap/issues/148) decides what stays.
+"The UI" below means any program that sends these messages; none does today
+except tests. The live page uses its own [sensor contract](live-ingest.md).
+
 The source of truth is `crates/verimap-protocol`. Never edit the generated
 files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 `web/src/generated/protocol.ts` by hand. Regenerate them with `just gen`;
@@ -8,38 +15,18 @@ files `schemas/worker-bridge.schema.json` (JSON Schema 2020-12) and
 
 ## Transport
 
-The UI starts a dedicated module worker (`web/src/worker/core.worker.ts`).
-The worker loads the WASM core and passes each small message to `Core.handle` as a
-JSON string. Each request produces exactly one event, and events come back
-in request order. The worker posts the parsed event back to the UI.
-Messages are JSON objects tagged by `type`.
+`Core.handle` takes one request as a JSON string and returns exactly one
+event. Messages are JSON objects tagged by `type`. Large files use separate
+entry points (`Core.import_session`, `Core.open_capture`).
 
-The one exception is `recovering`. Before it answers `hello`, the worker
-replays and checks the session saved in IndexedDB (docs/status.md), and it
-posts `recovering` progress at the start and then at least once a second
-while that runs. These events answer no request. The UI fails startup if
-the core gives no sign of life for 15 s (`HANDSHAKE_TIMEOUT_MS`): to load
-and first answer, and then between two progress events. A long recovery
-can therefore take longer than 15 s in total, but a stalled one cannot
-hang startup. `recovering` after the handshake fails the session.
+Two events answer no request: `recovering` (0.4) reports progress while a
+host replays a saved session before it answers `hello`, and `gateway` (0.10,
+below).
 
-The `recovering` event introduced in 0.4 remains part of the 0.11 bridge.
-The `gateway` event (0.10, below) is the second unsolicited event.
-
-After the handshake, an `error` with code `internal` stops the writer. The
-UI sets Failed, terminates the worker, and stays there until reload.
-Dismissing a notice does not return to Ready. Playback, Step, and edits stay
-disabled. Other error codes are refused requests: the session stays Ready.
-
-The UI (`web/src/worker/bridge.ts`) matches answers to requests by that
-order: it keeps a FIFO of pending requests, and an event with no pending
-request fails the session. Requests sent before the handshake completes, or
-pending when the worker fails, resolve with an `internal` error instead of
-hanging.
-
-TypeScript types describe the messages but validate nothing at runtime. The
-Rust side parses and validates every request. The UI checks that an event
-has a known `type` and fails the session if it does not.
+An `error` with code `internal` means the session cannot continue. Other error
+codes are refused requests: the session stays usable. Rust parses and
+validates every request. The TypeScript types describe the messages but
+validate nothing at runtime.
 
 ## Transient point preview (0.7)
 
@@ -54,11 +41,9 @@ identity, persistence, picking target or effect on canonical hashes.
 ## Simulated source faults (0.8)
 
 Each live `advance` accepts independent `camera_fault` and `pose_fault` modes.
-Omission means `off`, including when recovering old requests. The UI resets
-both controls on reload or successful import. Previously injected faults
-replay from the durable request stream, and reports held before a mode
-change still drain. Demo file export refuses affected sessions because the
-file format regenerates clean inputs. Export before testing.
+Omission means `off`, including when recovering old requests. Reports held
+before a mode change still drain. Demo file export refuses affected sessions
+because the file format regenerates clean inputs.
 
 The injector operates on camera fixes and poses before queue admission.
 Image-only evidence bypasses it. The session seed, source salt and sequence
@@ -128,7 +113,7 @@ Events (core → UI):
 | --- | --- | --- |
 | `recovering` | `done`, `total` | Nothing; progress before `ready` (above). Committed events checked so far, of those saved. |
 | `ready` | `protocol`, `core_build`, `site`, `session`, `scene` | `hello` accepted. `scene` is a complete (replacing) view. |
-| `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. The UI terminates the worker. |
+| `incompatible` | `core_protocol`, `ui_protocol` | `hello` refused. |
 | `session_export` | `archive` | Successful export as UTF-8 text. |
 | `scene` | `update` | Every request that changes or switches the view. |
 | `entity_detail` | `detail` | `inspect_entity`. |
@@ -139,17 +124,12 @@ Events (core → UI):
 
 ### Following a gateway (0.10)
 
-`connect_gateway` puts the worker into connected mode. The worker hosts
-the Rust replica (`verimap_domain::Replica` with
-`verimap_protocol::replica::ReplicaClient`, docs/gateway.md) and performs
-its actions with `fetch` and a `WebSocket` on the page's own origin
-(`/v1/checkpoint`, `/v1/events`, `/v1/stream`, `/v1/commands`). The
-gateway sends no CORS headers, so it must be served from the same origin,
-for example through the Vite proxy (`VERIMAP_GATEWAY_URL`) or, for a LAN
-phone over TLS, the live server's gateway proxy (docs/demo-lan.md). Rust
-decides what to fetch and when to retry. TypeScript only moves bytes and
-reports a monotonic time (`Core.gateway_input`,
-`Core.gateway_tick`, `Core.gateway_outbox`).
+`connect_gateway` makes the core follow a gateway with the Rust replica
+(`verimap_domain::Replica` with `verimap_protocol::replica::ReplicaClient`,
+[gateway](gateway.md)). Rust decides what to fetch and when to retry. The host
+performs the requests (`/v1/checkpoint`, `/v1/events`, `/v1/stream`,
+`/v1/commands`), moves the bytes and reports a monotonic time
+(`Core.gateway_input`, `Core.gateway_tick`, `Core.gateway_outbox`).
 
 Browsers cannot read the HTTP refusal of a WebSocket upgrade. A stream
 that closes before it ever opened is therefore probed with
@@ -165,8 +145,8 @@ with `wrong_mode`. `inspect_entity` and `state_hash` read the replica.
 
 `status.current` is true only when the stream is open, nothing is
 missing, buffered or behind the known head, and the checkpoint belongs to
-the same site. The UI shows green only then. A gap, a resync, a refused
-stream, a wrong site or a disconnect is shown as not current.
+the same site. A gap, a resync, a refused stream, a wrong site or a disconnect
+is not current.
 
 Operator edits (`add_marker`, `edit_marker`, `put_path`,
 `put_correction`, `delete_annotation`, `undo_annotation`) are validated in
@@ -224,8 +204,7 @@ it.
 - `problem`: set when a request stopped part way and the update holds only
   what was done. For example, a full journal stops `advance`.
 
-The UI applies updates in arrival order (`web/src/scene/model.ts`). It makes
-no domain decisions.
+Updates apply in arrival order.
 
 ### Live and review
 
@@ -238,8 +217,7 @@ before `tick`. While reviewing:
 - the live session does not advance, so scene time is paused;
 - `go_live` discards the review store and shows the unchanged live state.
 
-Reviewing therefore never mutates the live session. The e2e suite checks
-this by comparing the live state hash before and after a review.
+Reviewing therefore never mutates the live session.
 
 ### Edits and revisions
 
@@ -288,7 +266,7 @@ and maps in ID order, so native and WASM builds produce the same bytes for
 the same events. It is a checksum for comparing replays, not a
 cryptographic digest. `fixtures/replay/demo-seed-1.json` records native
 hashes of the seeded demo session at several ticks. The Rust tests and the
-browser e2e suite (WASM) both compare against it.
+WASM build in Chromium (`just test-wasm`) both compare against it.
 
 ## Validation before use
 
@@ -329,11 +307,8 @@ core are built from the same constant. This build speaks **0.11**. The
 
 The build IDs (`ui_build`, `core_build`) come from
 `git describe --always --dirty` at build time, or `dev`. They are exchanged
-and shown in the details panel for diagnosis. **They are not compared**:
-the protocol version alone decides compatibility. The app has no offline
-cache yet, so the UI and core always come from the same server build. When
-the service worker arrives (M3), the cache will be versioned as one complete
-UI/worker/WASM bundle, so a mixed-version bundle is never activated.
+for diagnosis. **They are not compared**: the protocol version alone decides
+compatibility.
 
 ## Encoding rules
 
@@ -343,9 +318,7 @@ UI/worker/WASM bundle, so a mixed-version bundle is never activated.
 - 64-bit values (sequences, revisions, ticks, counts, the seed) are
   `U64String`: a canonical decimal string with no sign, no leading zeros
   (except `"0"`), and at most 20 digits, within `u64`. They are never JSON
-  numbers, so JavaScript cannot round them. The UI converts one to a
-  `Number` only for a slider, and only when it is a safe integer; scene time
-  is formatted with `BigInt`.
+  numbers, so JavaScript cannot round them.
 - Positions in requests are metres (`PointMDto`, finite `f64`). The core
   rounds them to millimetres, half away from zero, and rejects
   out-of-range values.
@@ -367,10 +340,9 @@ constant.
 
 ## Portable demo sessions
 
-The worker passes bulk `import_session` data directly to `Core.import_session`.
-The 64 KiB limit still applies to normal JSON requests. The UI admits one file
-transfer at a time and checks the 32 MiB file limit before reading. The core
-checks it again before parsing. Compression and external assets are unsupported.
+`Core.import_session` takes the file directly, so the 64 KiB limit applies only
+to normal JSON requests. The core checks the 32 MiB file limit before parsing.
+Compression and external assets are unsupported.
 
 A v2 `.verimap` file starts with a single UTF-8 manifest line (`VeriMap/2`)
 followed by LF and the exact bytes of the sole asset, `session.jsonl`. The
@@ -402,22 +374,17 @@ discard staging and preserve the current session and review cursor.
 
 The live session does not enforce the 4,096-record limit: tracks and markers
 keep committing past it, and export then fails. Every scene update reports the
-count and the limit, and the Session panel shows them, warning once fewer than
-10 % remain and again when export is no longer possible.
+count and the limit.
 
 Demo files do not hold surface chunks. A chunk is 1,024 cells and does not
 fit the 512-byte record bound, so supporting it needs a new record layout and
 format version. Export of a journal with a `ChunkReplaced` or `ChunkDeleted`
 event fails with `rejected` ("Demo session files cannot hold surface chunk
 edits") before any file is produced, and the importer has no chunk record, so a
-file cannot introduce one. The UI has no chunk command yet, so a live demo
-session never contains such events today.
+file cannot introduce one.
 
 Demo files also refuse a line or polygon. A path is more than one point;
 export returns `rejected` ("Demo session files cannot hold line or polygon
 annotations") instead of storing the first vertex as a marker. Operator
 commands on this build only place markers. `Annotation::is_marker` is false
-when further vertices exist, and export fails closed on that predicate. The
-worker still passes `import_session` straight to `Core.import_session`. That
-bulk path is not the 64 KiB `parse_request` limit, which applies only to
-`Core.handle` JSON.
+when further vertices exist, and export fails closed on that predicate.

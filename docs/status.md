@@ -4,9 +4,8 @@ What exists on `main` and has been checked. This is the only file that claims
 progress. Updated 2026-12-24.
 
 **Scanning a room and exploring it in 3D does not work yet.** What runs today
-is an older browser demo with simulated objects and a live phone video
-prototype. Both are being removed. The proved Rust kernel and the test tools
-stay.
+is a live phone video prototype in the browser. It is being removed. The
+proved Rust kernel and the test tools stay.
 
 The direction is in [CLAUDE.md](../CLAUDE.md) and
 [ADR 0005](adr/0005-room-scanning-stack.md). Open work is in the
@@ -33,7 +32,7 @@ Merging: the owner approves every merge until
 | --- | --- | --- |
 | `verimap-kernel`: limits, revisions, deletions, sequence numbers | All 17 public functions have a checked property. Properties of removed features will go with them | [Verification ledger](verification.md), `just audit` |
 | Proof inventory and regression gate | Works, runs in CI | [How it works](verification.md#inventory-and-regression-gate), `just proof-diff` |
-| Annotations with undo, revision and deletion rules | Tested in Rust, and through the old Map app | `crates/verimap-domain` |
+| Annotations with undo, revision and deletion rules | Tested in Rust. No screen uses them now | `crates/verimap-domain` |
 | Bounded parsing of outside data | Tested for today's messages and files | `crates/verimap-protocol` |
 | Coordinate frames and transforms | Tested, not proved | [Coordinates](coordinates.md), `crates/verimap-geometry` |
 | Coverage, property and mutation checks | Run in CI. New Rust lines need unit tests | [Coverage](coverage.md) |
@@ -48,49 +47,39 @@ This code still runs and its checks still pass in CI. Add nothing to it. The
 linked documents describe what it does and its limits. They are not requests
 for work.
 
-### The simulated Map app
-
-Removed by [#147](https://github.com/r0whammer/verimap/issues/147). Start it
-with `just dev`.
-
-- A made-up site with moving vehicles, a person and an animal, in 2D and 3D.
-- Markers, lines, areas, surface corrections, undo, filters, playback and
-  rewind.
-- [Offline use](offline.md), session files, [fault controls](protocol.md), a
-  debug layer and [benchmarks](benchmarks/README.md).
-- The WebXR page `/pixel.html` and [phone capture files](phone-replay.md).
-
-**Saved sessions.** The Map app keeps one session per browser in IndexedDB.
-Each request's events, inputs and head are stored in one transaction before
-the app answers. On reload it replays the inputs and compares every event with
-the stored one. It stops at 200,000 events or 32 MiB. A failed write stops
-editing until a reload. The live pages save their map in the same way
-([details](live-ingest.md#saved-walk)).
-
-### The Rust code behind it
+### The Rust code behind the deleted Map app
 
 Removed by [#148](https://github.com/r0whammer/verimap/issues/148), except
-parts that the new app can use.
+parts that the new app can use. The browser app with the simulated scene is
+gone ([#147](https://github.com/r0whammer/verimap/issues/147)); nothing starts
+or shows this code any more, except `just gateway`.
 
-- The simulated site, detector and [seeking with checkpoints](review-seek.md).
+- The simulated site and detector with [fault modes](protocol.md), session
+  files and [seeking with checkpoints](review-seek.md).
 - The baseline tracker. It cannot tell similar objects apart reliably.
 - The [gateway](gateway.md), its replicas and connected mode.
+- [Phone capture files](phone-replay.md).
 
 ### The live and camera pages
 
 Removed by [#170](https://github.com/r0whammer/verimap/issues/170), once the
 new app can record, transfer and view. Start them with `just phone-test` or
-`just demo-lan <ip> live`.
+`just demo-lan <ip>`.
 
 - [Pairing by QR code and live video](demo-lan.md), [phone sensors](live-sensors.md)
   and [frame sampling](live-frames.md).
 - The [live map](live-ingest.md), [desktop depth](live-depth-map.md) and
   experimental [visual odometry](live-vo.md).
 - [Recording](live-recording.md), [walk replay](replay-walks.md), the
-  [guided phone test](phone-test.md), [USB phone checks](phone-check.md) and the
+  [guided phone test](phone-test.md), [USB phone check](phone-check.md) and the
   [ADVIO adapter](advio-adapter.md).
-- The WebAssembly core, the [worker protocol](protocol.md) and the 1 m height
-  grid.
+- The WebAssembly core and the 1 m height grid.
+- The page keeps its latest map in the browser
+  ([saved walk](live-ingest.md#saved-walk)).
+
+CI runs their unit tests and replays a recorded walk. It does not run the tests
+that open the pages in a browser (`web/scripts/test-live*.mjs`,
+`test-phone-test.mjs`, `test-site.mjs`): run those by hand after a change.
 
 ## Checked on real phones
 
@@ -98,22 +87,19 @@ Results from the old code that still matter:
 
 | Date | Phone | Result |
 | --- | --- | --- |
-| 2026-12-22 | Pixel 4a, GrapheneOS, Vanadium 132 | All 12 [Map app checks](phone-check.md) passed over USB: touch, rotation, screen lock, offline start and the same state hash as native Rust. 54 frames/s while panning. **WebAssembly is off in Vanadium** until JavaScript JIT is allowed for the site |
+| 2026-12-22 | Pixel 4a, GrapheneOS, Vanadium 132 | The deleted Map app ran over USB with the same state hash as native Rust, and drew a simple 3D map at 54 frames/s while panning. **WebAssembly is off in Vanadium** until JavaScript JIT is allowed for the site |
 | 2026-12-23 | Same Pixel 4a | All 9 [camera checks](phone-check.md#camera-page) passed three times. Video ran at 360×640 and 29 to 30 frames/s and resumed after a 10 s screen lock. The phone lay flat, so the picture was black. The walk, GPS and sensor-count steps were skipped |
 | December 2026 | An Android phone | One person completed the [guided phone test](phone-test.md) over Wi-Fi: 8 steps passed and GPS was skipped. Live positions stopped after 115 s for an unknown reason. A second, shorter run failed the screen lock step |
 | 2026-12-23 | Two saved guided tests (Android, Chrome 159) | [Replay](replay-walks.md) gave the same counts each time. **Visual odometry gave no distance for the 5 m walk**, live or replayed |
 
-A Pixel 7 on GrapheneOS has streamed camera video to a Windows PC. The Map app
-has not been checked on one.
+A Pixel 7 on GrapheneOS has streamed camera video to a Windows PC.
 
 ## Not checked
 
 - Anything on an iPhone.
 - Mapping from real phone video. The live depth map has been tested only with
   generated rooms.
-- Speed on a PC with a graphics card. With software rendering in WSL2, the old
-  Map app reached 0.88 frames/s ([results](benchmarks/README.md)).
-- Joining the gateway from a physical phone.
+- 3D drawing speed on a PC with a graphics card.
 
 ## Older records
 

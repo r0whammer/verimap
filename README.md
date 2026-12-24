@@ -12,9 +12,8 @@ at and how well each surface is captured. Then explore the room as a realistic
 through it in first person.
 
 **This does not work yet.** Building it has just started. The repository still
-runs an older browser demo with simulated objects and a live phone video
-prototype, and both are being removed. [Status](docs/status.md) lists exactly
-what exists.
+runs a live phone video prototype in the browser, which is being removed.
+[Status](docs/status.md) lists exactly what exists.
 
 ## Plan
 
@@ -75,7 +74,7 @@ The first run downloads, at the pinned versions:
 
 | Tool | Fetches | Pinned by |
 | --- | --- | --- |
-| Nix | nixpkgs, Aeneas/Charon sources, the Rust nightly, Node, pnpm, Playwright's Chromium, Firefox and WebKit | `flake.lock` |
+| Nix | nixpkgs, Aeneas/Charon sources, the Rust nightly, Node, pnpm, Playwright's Chromium | `flake.lock` |
 | Cargo | crates from crates.io | `Cargo.lock` |
 | pnpm | packages from the npm registry | `web/pnpm-lock.yaml` |
 | elan | the Lean toolchain from GitHub releases | `proofs/lean-toolchain` |
@@ -104,7 +103,7 @@ Run inside `nix develop`. Run `just` to list every recipe.
 | `just proof-diff [base]` | Fail on unreviewed proof regressions |
 | `just check-generated` | Fail on stale or edited generated files |
 | `just docs` / `just docs-check` | Build the guide and code reference, and check links |
-| `just verify` | All of the above checks, plus the old browser tests |
+| `just verify` | All of the above checks, plus the old browser replay tests |
 
 Not available yet: `just scan`
 ([#152](https://github.com/r0whammer/verimap/issues/152)), `just phone-install`
@@ -115,14 +114,15 @@ The CI badge is the verify workflow. The other badges read
 [`docs/badges/`](docs/badges/), and `just coverage` and `just audit` fail if a
 badge does not match what they measure.
 
-### The old demo
+### The old live viewer
 
-`just dev` still starts the simulated Map app on <http://127.0.0.1:5173>. It
-makes no outside requests. Its other commands (`just build`, `just demo-lan`,
-`just phone-test`, `just phone-check`, `just replay-walks`, `just bench`,
-`just gateway` and the browser tests `just test-wasm` and `just e2e`) go away
-with the code. [Status](docs/status.md#what-is-being-removed) links their
-documents and says which issue removes each part.
+A browser prototype that streams a phone's camera to the PC still runs. Start
+it with `just phone-test` or `just demo-lan`. It makes no outside requests. Its
+commands (`just build`, `just demo-lan`, `just phone-test`,
+`just phone-camera-check`, `just replay-walks` and `just test-wasm`) go away
+with the code, and so does `just gateway`.
+[Status](docs/status.md#what-is-being-removed) links their documents and says
+which issue removes each part.
 
 ## Layout
 
@@ -134,7 +134,7 @@ crates/verimap-protocol/  # bounded parsing of messages and files
 crates/verimap-sim/       # old: simulated site, and the live phone session
 crates/verimap-gateway/   # old: sharing server; parts may be reused
 crates/verimap-wasm/      # old: browser bindings
-web/                      # old: Map app, live and camera pages
+web/                      # old: live and camera pages
 proofs/                   # Lean project: generated Code/, Spec/, Properties/, Audit
 schemas/                  # generated JSON Schemas (committed)
 fixtures/                 # small test inputs with expected results

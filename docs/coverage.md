@@ -1,6 +1,6 @@
 # Coverage gates
 
-`just coverage` measures production Rust and the pure web modules, reports
+`just coverage` measures production Rust and the typed web modules, reports
 unit-test coverage separately from combined coverage, and fails on
 regressions. `just coverage-scope` (and the `coverage-scope` CI workflow)
 compares what is measured with the base revision. Both read
@@ -12,12 +12,15 @@ implemented in [`scripts/coverage_gate.py`](../scripts/coverage_gate.py).
 | | Production code | Unit tests | Combined |
 | --- | --- | --- | --- |
 | Rust | `crates/*/src/**/*.rs`, up to the first `#[cfg(test)]` line of each file | `#[cfg(test)]` modules: `cargo test --lib --bins` | unit plus `crates/*/tests/*.rs` (`cargo test --test '*'`), including binaries those tests run |
-| Web | `web/src/**/*.{ts,tsx}` except `*.test.ts` and `*.d.ts` | Vitest, for the modules in `web.unit` | the same as unit: Playwright does not collect coverage |
+| Web | `web/src/**/*.{ts,tsx}` except `*.test.ts` and `*.d.ts` | Vitest, for the modules in `web.unit` | the same as unit |
 
-Doc tests run in `just test` but are not instrumented. Web modules outside
-`web.unit` (React components, the Cesium adapter, worker bootstrap) are
-listed in `web.exclude`, each with a reason, and are exercised only by the
-Playwright suite.
+Doc tests run in `just test` but are not instrumented. Since the Map app was
+deleted, the only web module left to measure is `web/src/generated/live.ts`.
+Web modules outside `web.unit` are listed in `web.exclude`, each with a reason.
+The live and camera pages (`web/public/*.mjs`) are plain JavaScript that this
+gate has never measured; their own tests are listed in
+[live ingest](live-ingest.md), [recording](live-recording.md) and
+[phone test](phone-test.md).
 
 The Rust build uses `-C instrument-coverage -Z coverage-options=branch`. The
 gate takes the test executables from cargo's JSON output, listed with the
@@ -155,5 +158,5 @@ the GitHub job summary:
 Prefer a test. If a line cannot be reached (for example, a failure path of
 bundled data that validates in every build), add it to `rust.allow` with the
 path, the line, and why. For a web module that needs a browser, add it to
-`web.exclude` with the reason and the Playwright coverage that exercises it.
+`web.exclude` with the reason and the browser test that exercises it.
 Then ask a maintainer to review and add the `coverage-scope-approved` label.

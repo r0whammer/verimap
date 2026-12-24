@@ -2,23 +2,22 @@
 
 Start with the behavior you want to change. Each link opens the Rust reference built from this checkout, including private modules and functions. Use **Source** to read the implementation or press **S** to search across crates.
 
-Most of this code belongs to the old demo and is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed). The kernel, the geometry and the annotation rules stay.
+Much of this code is old and is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed). The kernel, the geometry and the annotation rules stay.
 
 | If you're changing… | Start here |
 | --- | --- |
-| Worker requests and session dispatch | [verimap-wasm](api/verimap_wasm/index.html) |
+| What the live page calls | [verimap-wasm](api/verimap_wasm/index.html) |
 | JSON messages, size limits or schemas | [verimap-protocol](api/verimap_protocol/index.html) |
 | Simulated sensors, noise and time | [verimap-sim](api/verimap_sim/index.html) |
 | Validation, tracking, edits or replay | [verimap-domain](api/verimap_domain/index.html) |
 | Integer guards and verified transitions | [verimap-kernel](api/verimap_kernel/index.html) |
 | Coordinate frames and rigid transforms | [verimap-geometry](api/verimap_geometry/index.html) |
 
-## Trace one tick
+## Trace one sensor message
 
-1. Start at `web/src/session/useSession.ts`. Follow the request through `web/src/worker/bridge.ts` and `core.worker.ts` to [Core](api/verimap_wasm/struct.Core.html). Its `handle` method accepts JSON. [CoreSession](api/verimap_wasm/struct.CoreSession.html) owns the request-handling logic shared with native tests.
-2. In [LocalSession](api/verimap_sim/struct.LocalSession.html), compare `advance` with the private `advance_one`. One tick checks journal capacity, steps the simulator, submits a clock advance and ingests delivered observations. One tick can produce several events.
-3. Follow `ingest` to see where a pose takes a different path from a detection. Keep the simulator's [truth module](api/verimap_sim/truth/index.html) out of the tracker. Otherwise a test can appear accurate because the tracker already knows the answer.
-4. Inspect [Authority](api/verimap_domain/struct.Authority.html) for command acceptance and [SceneStore](api/verimap_domain/struct.SceneStore.html) for the resulting state. If the state is correct but the map looks wrong, follow the update through `web/src/scene` and `web/src/map`.
+1. Start at `web/public/live-map.mjs`. Follow the message through `web/public/live-map-worker.mjs` to [LiveIngest](api/verimap_wasm/struct.LiveIngest.html), whose `offer` and `drain` methods take and return JSON.
+2. In [LiveSession](api/verimap_sim/live/struct.LiveSession.html), see how a message is checked, counted and turned into a position or a surface chunk.
+3. Inspect [Authority](api/verimap_domain/struct.Authority.html) for command acceptance and [SceneStore](api/verimap_domain/struct.SceneStore.html) for the resulting state. If the state is correct but the map looks wrong, the fault is in `live-map.mjs`.
 
 ## Debug a replay mismatch
 

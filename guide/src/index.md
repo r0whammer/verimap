@@ -15,4 +15,4 @@
 
 Room scanning does not work yet. [Implementation status](https://github.com/r0whammer/verimap/blob/main/docs/status.md) lists what exists.
 
-An older browser demo still runs. It shows simulated vehicles, people and animals on a made-up site, and it is [being removed](https://github.com/r0whammer/verimap/issues/147). Its chapters stay in this guide until then, starting with [Get started](start.md).
+An older browser prototype still streams a phone's camera to the PC. It is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed).

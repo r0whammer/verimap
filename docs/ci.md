@@ -15,7 +15,7 @@ affect (`.github/workflows/verify.yml`). Every night all checks run on `main`
 | Generated schemas and TypeScript types | `code` | same | yes |
 | Coverage: no uncovered line, pure web code at 100%, coverage badge | `code` | same | yes |
 | Coverage: new lines have unit tests | `code` | same | no, it needs a base |
-| WASM replay, browser tests in Chromium, mobile Chromium, Firefox, WebKit | `browser` | web, schemas, fixtures, and the crates behind the WASM core and gateway | yes |
+| WASM replay and walk replay in Chromium | `browser` | web, schemas, fixtures, and the crates behind the WASM core | yes |
 | Properties with a fresh seed, kernel mutations | `mutations` | kernel, domain, protocol | yes, with more mutations |
 | Guide, its links, Rust API docs, rendered docs pages | `docs` | docs, guide, Rust | yes |
 | Generated Lean model, all proofs, axiom audit | `proofs` | `crates/verimap-kernel`, `proofs/` | yes |
@@ -55,9 +55,9 @@ Each job enters the smallest dev shell in `flake.nix` that has its tools:
 | Shell | For | Size |
 | --- | --- | --- |
 | `code` | Rust, web, docs | 2.1 GB |
-| `browser` | the same plus Chromium, Firefox and WebKit | 4.7 GB |
+| `browser` | the same plus Chromium | 2.9 GB |
 | `proofs` | Charon, Aeneas, Lean's installer | 11.1 GB |
-| `default` | everything, for local use | 14 GB |
+| `default` | everything, for local use | 12 GB |
 
 All of them use the Rust nightly that Charon pins; `just toolchain-check`
 compares the two compilers.

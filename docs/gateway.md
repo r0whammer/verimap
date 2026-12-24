@@ -1,5 +1,10 @@
 # Native gateway
 
+> No page connects to the gateway any more: the Map app was its only viewer
+> ([#147](https://github.com/r0whammer/verimap/issues/147)).
+> [#148](https://github.com/r0whammer/verimap/issues/148) decides which Rust
+> parts stay.
+
 Run `nix develop -c just gateway` from the repository root. This creates
 `verimap.sqlite3` for one demo site on 127.0.0.1 port 8740. Pass a different
 file as the recipe argument to start another session. Ctrl-C stops the
@@ -20,11 +25,10 @@ up to 16 exact browser origins. Explicit entries replace the defaults
 requests with other origins get 403. Non-browser clients can omit Origin.
 **Reads are public to anyone who can reach the port.** Origin filtering
 does not authenticate a client. Commands always require the bearer token,
-even locally. Use a same-origin TLS reverse proxy for browser access, such
-as the live server's loopback-only gateway proxy
-([demo-lan.md](demo-lan.md#connected-mode-on-a-phone-gateway-proxy)).
-The server itself speaks plain HTTP/WS and does not grant cross-origin
-fetch permissions. Keep its direct port private.
+even locally. Browser access needs a same-origin TLS reverse proxy; the
+repository has none since the Map app was deleted. The server itself speaks
+plain HTTP/WS and does not grant cross-origin fetch permissions. Keep its
+direct port private.
 
 ## API v1
 
@@ -78,13 +82,9 @@ applied sequence.
 is transport- and clock-free: the host performs the actions it returns and
 reports responses with a monotonic time. `verimap_protocol::replica::
 ReplicaClient` decodes the gateway's JSON for it. Both compile to WASM.
-The browser worker runs them in connected mode (docs/protocol.md,
-"Following a gateway"). The page must reach the gateway on its own
-origin. For development, start the gateway with `just gateway` and the
-web app with `VERIMAP_GATEWAY_URL=http://127.0.0.1:8740 just dev`. Vite
-then proxies `/v1` (HTTP and WebSocket) to it and keeps the browser's
-Origin, so the default allowed origins match. Paste the startup token
-into "Session token" to edit; without it the viewer is read-only.
+The WASM core runs them in connected mode
+([protocol](protocol.md#following-a-gateway-010)). No page uses that mode since
+the Map app was deleted; the Rust tests cover it.
 
 1. **Bootstrap.** `GET /v1/checkpoint`. The checkpoint is decoded from its
    canonical bytes and must re-encode to the same bytes, keep every
