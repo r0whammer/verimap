@@ -96,11 +96,18 @@ its exposure while filming.
 | Usual turning speed | 10° per second | 36° per second | 22° per second |
 | Neighbouring frames without a shared point | 0 | 21 of 179 | 33 of 291 |
 | Placed in one piece, best method | 100% | 88% | 85% |
-| **Placed the same way by independent methods** | 100% | **62%** | **38%** |
+| **Placed the same way by two settings** (see below) | 100% | **62%** | **38%** |
 | Strongly linked pairs that the result explains | 100% | 94% | 94% |
 | Unseen frames, Brush: PSNR / SSIM | 27.0 / 0.92 | 27.1 / 0.88 | 27.5 / 0.90 |
 | Unseen frames, Spirula: PSNR / SSIM | 26.3 / 0.92 | 26.8 / 0.88 | 26.7 / 0.89 |
 
+- **Placed the same way** is the share of all frames that two good tries put in
+  the same place, within 15% of the size of the path. Room 1: pairs filtered
+  with `agree.py` against at least 80 shared points. Room 2: at least 80 shared
+  points against at least 40. Both tries use ALIKED and the incremental mapper,
+  so agreement does not prove that a place is right. The office tries were
+  really different (SIFT with either mapper, and ALIKED with the incremental
+  one), and all three were also right.
 - **Where it breaks:** fast swings, mostly across blank walls and ceilings.
   Room 1 breaks at about 3 to 6 s, 26 s, 30 to 33 s and 37 to 39 s. Between
   the breaks the tools have to guess how the parts fit together.
