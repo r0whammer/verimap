@@ -10,8 +10,9 @@ just phone-camera-check   # Windows, after `just build` in the WSL Nix shell
 ```
 
 This runs the [guided phone test](phone-test.md) without a person, in about
-90 seconds. The phone must be on the same Wi-Fi. The phone opens `camera.html`; a headless Edge on the computer
-opens `live.html`. It stops at the first failure.
+90 seconds. The phone must be on the same Wi-Fi. It opens `camera.html`; a
+headless Edge on the computer opens `live.html`. The check stops at the first
+failure.
 
 | Check | What it does |
 | --- | --- |
