@@ -1,4 +1,5 @@
 //! Deterministic synthetic scenes, simulated sensors, and the local session
+//! (CI test for #145.)
 //! that drives them through VeriMap's normal processing.
 //!
 //! The simulator owns the hidden ground truth of its scenes (the private
