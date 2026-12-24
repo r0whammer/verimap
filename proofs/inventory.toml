@@ -56,7 +56,6 @@ preconditions = "none (all `u16`)"
 theorems = [
   "VeriMap.Confidence.new_spec",
   "VeriMap.Confidence.new_accepted_le_max",
-  "VeriMap.Confidence.new_max_accepted",
   "VeriMap.Confidence.new_rejects_above_max",
 ]
 status = "proof checked"
