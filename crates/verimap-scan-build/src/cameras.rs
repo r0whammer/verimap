@@ -68,6 +68,13 @@ struct Points<'a> {
     matcher: Vec<OsString>,
 }
 
+/// Stands for a list of settings. The folders of the tools are not one.
+fn settings<'a>(words: impl Iterator<Item = &'a OsString>) -> String {
+    let words: Vec<_> = words.map(|word| word.to_string_lossy()).collect();
+    let names = words.iter().map(|word| word.rsplit(['/', '\\']).next());
+    files::hash_texts(names.flatten())
+}
+
 fn words(text: &str) -> Vec<OsString> {
     text.split_whitespace().map(OsString::from).collect()
 }
@@ -93,27 +100,40 @@ impl Colmap<'_> {
 
     /// Finds points in every picture and the same points in others.
     fn points(&self, pictures: &str, points: Points<'_>) -> Result<Done<()>, Problem> {
-        let all = points.finder.iter().chain(&points.matcher);
-        let settings: Vec<_> = all.map(|word| word.to_string_lossy()).collect();
-        // Folders of the tools are not a setting.
-        let names = settings.iter().map(|word| word.rsplit(['/', '\\']).next());
-        let settings = files::hash_texts(names.flatten());
+        let settings = settings(points.finder.iter().chain(&points.matcher));
         self.stages
             .run(points.name, &[pictures, &settings], |place| {
-                let base = place.arg("database.db");
                 let text = format!(
-                    "feature_extractor --database_path {base} --image_path pictures/images \
-                 --default_random_seed {SEED} --ImageReader.single_camera 1 \
-                 --ImageReader.camera_model OPENCV \
-                 --ImageReader.default_focal_length_factor {FOCAL}"
+                    "feature_extractor --database_path {} --image_path pictures/images \
+                     --default_random_seed {SEED} --ImageReader.single_camera 1 \
+                     --ImageReader.camera_model OPENCV \
+                     --ImageReader.default_focal_length_factor {FOCAL}",
+                    place.arg("database.db")
                 );
                 self.run(place, &text, points.finder)?;
-                let text = format!(
-                    "sequential_matcher --database_path {base} --default_random_seed {SEED} \
-                 --SequentialMatching.overlap 10 --SequentialMatching.loop_detection 1"
-                );
-                self.run(place, &text, points.matcher)
+                self.link(place, points.matcher)
             })
+    }
+
+    /// Finds the same points in pictures close to each other, and in pictures
+    /// of places that the camera came back to.
+    fn link(&self, place: &Place, matcher: Vec<OsString>) -> Result<(), Problem> {
+        let text = format!(
+            "sequential_matcher --database_path {} --default_random_seed {SEED} \
+             --SequentialMatching.overlap 10 --SequentialMatching.loop_detection 1",
+            place.arg("database.db")
+        );
+        self.run(place, &text, matcher)
+    }
+
+    /// Adds the links that `matcher` finds to a copy of the points.
+    fn more_links(&self, points: &Done<()>, matcher: Vec<OsString>) -> Result<Done<()>, Problem> {
+        let made_from = [points.key.as_str(), &settings(matcher.iter())];
+        self.stages.run("dense-points", &made_from, |place| {
+            let base = points.folder.join("database.db");
+            files::copy(&base, &place.folder.join("database.db"))?;
+            self.link(place, matcher)
+        })
     }
 
     /// Finds the camera positions from matched points. Finding nothing is a
@@ -226,29 +246,38 @@ pub fn find(
         }
         finder.push("--AlikedExtraction.n16rot_model_path".into());
         finder.push(toolbox.get(&packs.learned_points)?.into());
-        let mut matcher = words(
-            "--FeatureMatching.type ALIKED_LIGHTGLUE --SequentialMatching.loop_detection_period 1 \
-             --SequentialMatching.vocab_tree_path",
-        );
+        let mut matcher = words("--FeatureMatching.type ALIKED_LIGHTGLUE");
+        matcher.push("--SequentialMatching.vocab_tree_path".into());
         matcher.push(toolbox.get(&packs.learned_places)?.into());
         matcher.push("--AlikedMatching.lightglue_model_path".into());
         matcher.push(toolbox.get(&packs.learned_matcher)?.into());
+        matcher.push("--SequentialMatching.loop_detection_period".into());
+        let every = |pictures: &str| {
+            let mut matcher = matcher.clone();
+            matcher.push(pictures.into());
+            matcher
+        };
         let points = colmap.points(
             &pictures.key,
             Points {
                 name: "learned-points",
                 finder,
-                matcher,
+                matcher: every("5"),
             },
         )?;
-        let strict = "--Mapper.min_num_matches 80";
-        let strict = colmap.try_out("strict-path", frames, &points, strict)?;
-        if !add(&mut tries, "strict", strict, say) {
-            let sorted = colmap.sort_out(&points)?;
-            if sorted.result {
-                let sorted = colmap.try_out("sorted-path", frames, &sorted, "")?;
-                add(&mut tries, "sorted", sorted, say);
-            }
+        let sorted = colmap.sort_out(&points)?;
+        let mut passed = false;
+        if sorted.result {
+            let sorted = colmap.try_out("sorted-path", frames, &sorted, "")?;
+            passed = add(&mut tries, "sorted", sorted, say);
+        }
+        if !passed {
+            // In the trial, more links helped the strict method and harmed the
+            // other one.
+            let points = colmap.more_links(&points, every("1"))?;
+            let strict = "--Mapper.min_num_matches 80";
+            let strict = colmap.try_out("strict-path", frames, &points, strict)?;
+            add(&mut tries, "strict", strict, say);
         }
     }
     choose(tries, &pictures.result)
@@ -402,31 +431,36 @@ mod tests {
         let room = Room::new("shaky");
         room.finds("simple", &tilted());
         let path = search(&room, false).unwrap();
-        assert_eq!((methods(&path), path.best), (vec!["simple", "strict"], 1));
-        assert_eq!(path.model, "strict-path/sparse/0");
+        assert_eq!((methods(&path), path.best), (vec!["simple", "sorted"], 1));
+        assert_eq!(path.model, "sorted-path/sparse/0");
         let calls = room.calls();
         // The lens comes from the simple method.
         assert!(
             calls.contains("--ImageReader.camera_params 450.000000,"),
             "{calls}"
         );
-        assert!(
-            calls.contains("mapper --Mapper.min_num_matches 80 "),
-            "{calls}"
-        );
+        assert!(!calls.contains("loop_detection_period 1"), "{calls}");
         assert!(calls.contains("nvidia-cublas-12.9.2.10.part"), "{calls}");
     }
 
     #[test]
-    fn false_links_are_sorted_out_last() {
-        let room = Room::new("sorted");
+    fn the_strict_method_comes_last_with_more_links() {
+        let room = Room::new("strict");
         room.finds_nothing("simple");
-        room.finds("strict", &tilted());
+        room.finds("sorted", &tilted());
         let path = search(&room, false).unwrap();
-        let all = vec!["simple", "strict", "sorted"];
+        let all = vec!["simple", "sorted", "strict"];
         assert_eq!((methods(&path), path.best), (all, 2));
-        assert_eq!(path.model, "sorted-path/sparse/0");
-        assert!(!room.calls().contains("camera_params"));
+        assert_eq!(path.model, "strict-path/sparse/0");
+        let calls = room.calls();
+        assert!(!calls.contains("camera_params"));
+        let more = "sequential_matcher --database_path dense-points.part/database.db";
+        assert!(calls.contains(more), "{calls}");
+        assert!(calls.contains("loop_detection_period 1\n"), "{calls}");
+        assert!(
+            calls.contains("mapper --Mapper.min_num_matches 80 "),
+            "{calls}"
+        );
         // The right path keeps every link.
         let kept = |folder: &str| {
             let path = room.0.path("work").join(folder).join("database.db");
@@ -448,7 +482,7 @@ mod tests {
         assert!(path.tried[0].doubts[0].contains("4 of 24"));
         // Of equally good ones, the first.
         let room = Room::new("equal");
-        for method in ["simple", "strict", "sorted"] {
+        for method in ["simple", "sorted", "strict"] {
             room.finds(method, &part(20));
         }
         assert_eq!(search(&room, false).unwrap().best, 0);

@@ -95,7 +95,8 @@ pub fn build(options: &Options, machine: &Machine, say: &dyn Fn(&str)) -> Result
     let (sha256, bytes) = opened.hash()?;
     let tools = hash_of_tools(&machine.packs);
     let settings = serde_json::to_string(&options.settings).unwrap_or_default();
-    let made_from = files::hash_texts([sha256.as_str(), &tools, &settings]);
+    let version = env!("CARGO_PKG_VERSION");
+    let made_from = files::hash_texts([version, &sha256, &tools, &settings]);
 
     let usual = usual_folder(&source, &made_from);
     let out = options.out.as_ref().unwrap_or(&usual);
