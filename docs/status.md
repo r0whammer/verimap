@@ -38,8 +38,9 @@ Merging: the owner approves every merge until
 | Coverage, property and mutation checks | Run in CI. New Rust lines need unit tests | [Coverage](coverage.md) |
 | Pinned Nix shell | Works on Linux and in WSL2. It will be needed only for proofs and CI | [ADR 0001](adr/0001-toolchain.md) |
 
-A pull request waits 30 to 40 minutes for CI
-([#145](https://github.com/r0whammer/verimap/issues/145)).
+A pull request waits up to about 10 minutes for its checks, which are only
+those that [the change can affect](ci.md). The first run after a tool update
+took 26 minutes.
 
 ## What is being removed
 
