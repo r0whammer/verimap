@@ -2,16 +2,7 @@
 // (escaping, link safety, structure) and site path rules. Run by `pnpm test`.
 import assert from 'node:assert/strict';
 import { inline, render, slug } from '../../scripts/markdown.mjs';
-import {
-  PAGES,
-  appFile,
-  docLink,
-  docPage,
-  docPath,
-  docsIndex,
-  nav,
-  typeOf,
-} from '../../scripts/site.mjs';
+import { PAGES, docLink, docPage, docPath, docsIndex, nav, typeOf } from '../../scripts/site.mjs';
 
 // Escaping: source text never becomes markup.
 assert.equal(
@@ -94,7 +85,7 @@ assert.equal(docLink('docs/status.md', '../../etc/passwd'), null);
 assert.equal(docLink('docs/status.md', '#top'), '#top');
 assert.equal(docLink('docs/status.md', 'https://e.org'), 'https://e.org');
 
-// Only plain doc paths and app files resolve; dot segments never do.
+// Only plain doc paths resolve; dot segments never do.
 assert.equal(docPath('docs/status.md'), 'docs/status.md');
 assert.equal(docPath('docs/adr/0004-live-video-depth.md'), 'docs/adr/0004-live-video-depth.md');
 assert.equal(docPath('docs/README.md'), 'README.md');
@@ -106,18 +97,6 @@ for (const bad of [
   'CLAUDE.md',
 ])
   assert.equal(docPath(bad), null, bad);
-assert.equal(appFile(''), 'index.html');
-assert.equal(appFile('assets/index-abc.js'), 'assets/index-abc.js');
-assert.equal(appFile('cesium/Workers/x.js'), 'cesium/Workers/x.js');
-for (const bad of [
-  'assets/../../CLAUDE.md',
-  'cesium/./x',
-  'assets/%2e%2e/x',
-  'src/main.tsx',
-  '.env',
-  'assets/',
-])
-  assert.equal(appFile(bad), null, bad);
 assert.equal(typeOf('a.css'), 'text/css; charset=utf-8');
 assert.equal(typeOf('a.unknown'), 'application/octet-stream');
 

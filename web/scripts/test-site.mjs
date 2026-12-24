@@ -1,8 +1,8 @@
-/* global document */
 // Site navigation through the real LAN server, against a loopback instance:
 //   LIVE_URL=https://127.0.0.1:4417 node scripts/test-site.mjs
-// Walks live viewer → docs → a doc → live viewer → map app using the shared
-// navigation, and checks the docs pages' headers and refusals.
+// Walks live viewer → docs → a doc → phone camera → live viewer using the
+// shared navigation, and checks the start page, the docs pages' headers and
+// refusals.
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 
@@ -18,8 +18,11 @@ const current = async () => nav.locator('[aria-current="page"]').textContent();
 
 await page.goto(new URL('/live.html', base).href);
 assert.equal(await current(), 'Live viewer');
-for (const name of ['Map app', 'Live viewer', 'Phone camera', 'WebXR depth scan', 'Docs'])
-  assert.equal(await nav.getByRole('link', { name, exact: true }).count(), 1, name);
+assert.deepEqual(await nav.getByRole('link').allTextContents(), [
+  'Live viewer',
+  'Phone camera',
+  'Docs',
+]);
 
 await nav.getByRole('link', { name: 'Docs' }).click();
 await page.waitForURL(/\/docs\/$/);
@@ -37,19 +40,13 @@ await nav.getByRole('link', { name: 'Phone camera' }).click();
 await page.waitForURL(/\/camera\.html$/);
 assert.equal(await current(), 'Phone camera');
 
-await nav.getByRole('link', { name: 'Map app' }).click();
-await page.waitForURL(new URL('/', base).href);
-// Either the built app (its panel carries the same navigation) or the
-// explanation that it has not been built yet.
-await page.waitForFunction(
-  () =>
-    document.querySelector('.panel .site-nav') !== null ||
-    document.querySelector('h1')?.textContent === 'Map app not built',
-  undefined,
-  { timeout: 30_000 },
-);
-assert.equal(await current(), 'Map app');
-const built = (await page.locator('.panel .site-nav').count()) === 1;
+await nav.getByRole('link', { name: 'Live viewer' }).click();
+await page.waitForURL(/\/live\.html$/);
+assert.equal(await current(), 'Live viewer');
+
+// The start page is the live viewer.
+await page.goto(new URL('/', base).href);
+assert.equal(page.url(), new URL('/live.html', base).href);
 
 // Headers and refusals.
 const request = context.request;
@@ -63,6 +60,9 @@ for (const path of [
   '/docs/%2e%2e/CLAUDE.md',
   '/assets/%2e%2e/%2e%2e/CLAUDE.md',
   '/docs/nope.md',
+  '/index.html',
+  '/pixel.html',
+  '/v1/health',
 ])
   assert.notEqual((await request.get(new URL(path, base).href)).status(), 200, path);
 const redirect = await request.get(new URL('/docs', base).href, { maxRedirects: 0 });
@@ -70,4 +70,4 @@ assert.equal(redirect.status(), 301);
 
 assert.deepEqual(failures, []);
 await browser.close();
-console.log(`site navigation passed (map app ${built ? 'built' : 'not built'})`);
+console.log('site navigation passed');
