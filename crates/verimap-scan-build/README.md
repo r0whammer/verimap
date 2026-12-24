@@ -77,6 +77,24 @@ scan is unknown**: a video alone does not have one.
 - Spirula always runs without its viewer, which would show the scan to the whole
   network.
 
+## Measured
+
+On 2026-12-24 with an RTX 2080 (8 GB), 30,000 steps and 300,000 splats. Other
+programs used the PC at the same time, so the times are rough.
+
+| | Generated room, pictures | Generated room, video | Room 1 of the trial |
+| --- | --- | --- | --- |
+| Pictures used and placed | 270 of 270 | 80 of 80 | 155 of 178 |
+| Method | simple | simple | learned, start 2 |
+| Camera position error | 0.02 cm typical, 0.05 cm worst | 0.02 cm, 0.06 cm | not known |
+| Splats to the nearest real surface | 0.2 cm typical, 94% within 5 cm | 0.4 cm, 91% | not known |
+| Verdict of the command | trusted | trusted | do not trust |
+| Time for cameras / scan | 21 / 8 min | 4 / 8 min | 20 / 11 min |
+
+The generated room is easier than a real one: sharp pictures, even light and
+strong patterns. No calm recording of a real room has been built with this
+command yet.
+
 ## Licences of the tools
 
 They run as separate programs, are fetched by each user from the official

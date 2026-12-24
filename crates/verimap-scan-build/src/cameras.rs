@@ -204,11 +204,10 @@ pub fn find(
     let mut tries = Vec::new();
 
     say("      Trying the simple method first.");
-    let mut finder = words(
+    let finder = words(
         "--FeatureExtraction.type SIFT --FeatureExtraction.max_image_size 1920 \
          --SiftExtraction.max_num_features 8192",
     );
-    finder.extend(words("--FeatureExtraction.use_gpu 1"));
     let mut matcher = words(
         "--FeatureMatching.type SIFT_BRUTEFORCE --SequentialMatching.loop_detection_period 5 \
          --SequentialMatching.vocab_tree_path",
@@ -298,14 +297,16 @@ fn add(tries: &mut Vec<Try>, method: &'static str, done: Done<Check>, say: &dyn 
     passed
 }
 
-/// Takes the try that placed the most pictures and is not plainly wrong.
+/// Takes the try that passed every check, or else the one that placed the most
+/// pictures and is not plainly wrong.
 fn choose(tries: Vec<Try>, pictures: &Pictures) -> Result<Path3d, Problem> {
     let most = |wrong: bool| {
         let same = tries.iter().enumerate();
         let same = same.filter(|(_, (tried, ..))| tried.check.wrong() == wrong);
         // Of equally good ones, the first and simplest.
         let same = same.map(|(index, (tried, ..))| (index, tried));
-        same.rev().max_by_key(|(_, tried)| tried.check.placed)
+        same.rev()
+            .max_by_key(|(_, tried)| (tried.doubts.is_empty(), tried.check.placed))
     };
     let best = match (most(false), most(true)) {
         (Some((index, tried)), _) if tried.check.enough() => index,
@@ -482,6 +483,19 @@ mod tests {
         room.finds("learned-2", &part(20));
         fs::remove_dir_all(room.0.path("work")).unwrap();
         assert_eq!(search(&room, false).unwrap().best, 0);
+    }
+
+    #[test]
+    fn a_path_without_doubts_wins_over_one_with_more_pictures() {
+        let room = Room::new("doubts");
+        // Every picture, but one of them in the wrong place.
+        let mut walk = Walk::new(PICTURES);
+        walk.frames[8].position[1] += 3.0;
+        room.finds("simple", &walk);
+        room.finds("learned-1", &part(22));
+        let path = search(&room, false).unwrap();
+        assert!(!path.tried[0].check.wrong() && !path.tried[0].doubts.is_empty());
+        assert_eq!((path.tried.len(), path.best), (2, 1));
     }
 
     #[test]
