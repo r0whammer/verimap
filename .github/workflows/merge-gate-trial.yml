@@ -1,0 +1,35 @@
+# TEMPORARY, removed in the next commit: what may the token of a workflow read,
+# and who does GitHub say wrote its status? Looks only at this pull request.
+name: merge-gate-trial
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ask the gate and write a status with another name
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/merge_gate.py check "$NUMBER" || echo "exit $?"
+          gh api "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2Finfra%2Fmerge-gate-146&per_page=1" --jq '.[0]|[.timestamp,.after]|@tsv'
+          gh api "repos/cenkalti/cli/activity?ref=refs%2Fheads%2Fbackoff-v7&per_page=1" --jq 'length'
+          gh api "repos/$GITHUB_REPOSITORY/collaborators/r0whammer/permission" --jq .permission
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=merge-gate-trial -f description="Trial for #146" --jq '[.creator.login,.creator.type]|@tsv'
