@@ -121,12 +121,17 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # Parts of about equal length; the slowest sets the time of a Rust or
+      # web pull request.
       matrix:
         include:
           - engines: chromium
-            projects: desktop-chromium mobile-chromium
-          - engines: firefox-webkit
-            projects: desktop-firefox desktop-webkit
+            projects: desktop-chromium
+          - engines: mobile-firefox
+            projects: mobile-chromium desktop-firefox
+          - engines: webkit-wasm
+            projects: desktop-webkit
+            wasm: true
     defaults:
       run:
         shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#browser --command bash -euo pipefail {0}
@@ -138,7 +143,7 @@ jobs:
         with:
           shell: browser
       - name: WASM replay fixtures in headless Chromium
-        if: matrix.engines == 'chromium'
+        if: matrix.wasm
         run: just test-wasm
       - name: Browser end-to-end tests
         env:
