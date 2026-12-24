@@ -57,7 +57,7 @@ Each job enters the smallest dev shell in `flake.nix` that has its tools:
 | `code` | Rust, web, docs | 2.1 GB |
 | `browser` | the same plus Chromium, Firefox and WebKit | 4.7 GB |
 | `proofs` | Charon, Aeneas, Lean's installer | 11.1 GB |
-| `default` | everything, for local use | 16 GB |
+| `default` | everything, for local use | 14 GB |
 
 All of them use the Rust nightly that Charon pins; `just toolchain-check`
 compares the two compilers.
