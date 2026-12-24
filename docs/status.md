@@ -464,11 +464,20 @@ Phone-path tracking: #63. Simulated LiDAR
   experimental desktop odometry. Tested by `test-phone-test-unit.mjs` (step
   rules, uploads, storage limits, summary) and `test-phone-test.mjs`
   (headless Chromium, synthetic camera, sensors and lock). On a real phone it has run only
-  by itself (above), **not yet in a person's hand**, and nothing replays the saved video yet.
+  by itself (above), **not yet in a person's hand**.
   `just phone-test` (#134) starts it from Windows with a pinned Node 24.18.1
   and a certificate per Wi-Fi address. Checked on Windows 11 up to serving
-  the page on the Wi-Fi address; the firewall prompt and a phone connection
-  are untested.
+  the page on the Wi-Fi address, and a Pixel 4a loading the camera page over
+  Wi-Fi. The whole test in this form, with a person, is untested.
+- [Replaying saved walks](replay-walks.md) (#135): `just replay-walks` decodes
+  the saved video frame by frame and runs the live odometry controller,
+  estimator and Rust session on a simulated clock, then compares distance,
+  drift, losses and mapped cells with a stored baseline. A rendered 3 m walk
+  recorded with `MediaRecorder` gave 2.94 m and 88 cells, identically in
+  three runs with depth on WebGPU; too few corners (`--vo maxCorners=8`) is
+  reported as worse. A real Pixel 4a session decoded and matched the phone
+  clock within 0.5 ms for 95 % of frames, but its camera was covered.
+  **No real walk has been replayed yet.**
 - Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
   sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
   (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion

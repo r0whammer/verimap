@@ -69,10 +69,13 @@ export async function connectLive({
     }
     if (closed) return;
     if (!/^a=candidate:/m.test(pc.localDescription.sdp)) {
+      // Without a network there is no address to offer either.
       close(
-        'This browser blocked direct Wi-Fi connections (WebRTC IP handling policy). ' +
-          'Allow local connections in its privacy settings or use Chrome, then pair again. ' +
-          'See Troubleshooting below.',
+        navigator.onLine === false
+          ? 'This device has no network. Connect it to the same Wi-Fi as the other one, then pair again.'
+          : 'This browser blocked direct Wi-Fi connections (WebRTC IP handling policy). ' +
+              'Allow local connections in its privacy settings or use Chrome, then pair again. ' +
+              'See Troubleshooting below.',
       );
       return;
     }

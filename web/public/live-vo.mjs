@@ -856,3 +856,37 @@ export function createEstimator(options = {}) {
     },
   };
 }
+
+/**
+ * Answers the messages of live-vo-worker.mjs (listed there) with `post`. The
+ * replay of saved walks runs it without a worker, with other `options`.
+ */
+export function createEstimatorHandler(post, options = {}) {
+  let estimator;
+
+  return (data) => {
+    if (data?.type === 'start') {
+      estimator = createEstimator({ ...options, firstSeq: data.firstSeq });
+      return;
+    }
+    if (!estimator) return;
+    if (data.type === 'undelivered') estimator.notDelivered();
+    else if (data.type === 'interrupt') estimator.interrupt();
+    else if (data.type === 'stop') {
+      post({ type: 'stopped', message: estimator.stop() });
+      estimator = undefined;
+    } else if (data.type === 'frame') {
+      const start = performance.now();
+      estimator.continueFrom(data.nextSeq);
+      const result = estimator.step(data.frame);
+      // Only plain values cross back: the pose message and the diagnostics.
+      const { message, state, reason, tracks, inliers } = result;
+      post({
+        type: 'step',
+        result: { message, state, reason, tracks, inliers },
+        stats: estimator.stats(),
+        ms: performance.now() - start,
+      });
+    }
+  };
+}

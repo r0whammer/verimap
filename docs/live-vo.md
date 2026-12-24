@@ -6,7 +6,8 @@ the phone moved indoors from the streamed video. It produces
 session validates, sequences and places them, as it would for any other
 producer (#106). **It is a spike.** It has been tested only on synthetic
 rendered frames in Node and headless Chromium. **It has not been tested
-with a real phone or real video.**
+with a real phone or real video.** [Saved walks](replay-walks.md) can be
+replayed through it to compare changes.
 
 It is off by default. Check **Visual odometry (experimental)** in the map
 panel to start it. It runs only in the indoor (local) map with live video,
