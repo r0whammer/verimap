@@ -18,6 +18,7 @@ The direction is in [CLAUDE.md](../CLAUDE.md) and
 | --- | --- | --- |
 | Turn a phone video into a 3D room | Not built. No real room has been reconstructed | [#149](https://github.com/r0whammer/verimap/issues/149) compares tools |
 | Shared Rust app for Windows and Android | Not built | [#181](https://github.com/r0whammer/verimap/issues/181) is the trial |
+| Saved scan format | Works as a Rust crate that no app uses yet: checks a scan and saves it completely or not at all. Tested on Windows and Linux with made-up scans, stopped at every step. Built for Android, not run there | [Format](scan-format.md), [#152](https://github.com/r0whammer/verimap/issues/152) makes the first real scans |
 | AR tracking on the phone | Unknown. The browser reported "AR not found" on GrapheneOS; a native app has not been tried | [#158](https://github.com/r0whammer/verimap/issues/158) |
 | Fly, look down, walk in first person | Not built | [Goal 1](https://github.com/r0whammer/verimap/milestone/8) |
 | Guided scanning with a coverage overlay | Not built | [Goal 2](https://github.com/r0whammer/verimap/milestone/9) |

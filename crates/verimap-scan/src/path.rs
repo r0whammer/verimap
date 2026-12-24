@@ -29,7 +29,8 @@ pub struct RecordingPath {
     /// The hash of the recording in `scan.json`.
     pub recording: FileHash,
     /// For a video: frames in the order of their time. For a folder of
-    /// pictures: every picture, in the order of its file name.
+    /// pictures: every picture, in the same order as for the hash of the
+    /// folder.
     pub frames: Vec<Frame>,
 }
 

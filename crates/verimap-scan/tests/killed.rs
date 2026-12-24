@@ -37,8 +37,8 @@ fn a_killed_save_leaves_only_complete_scans() {
         // The program to be killed.
         let folder = Path::new(&folder);
         let scans = RoomScans::open(&folder.join("room"), made_up::room()).unwrap();
-        let build = made_up::Folder::new();
-        let build = large_build(build.path());
+        // In the folder of the parent: this process cannot tidy up.
+        let build = large_build(folder);
         loop {
             scans.add(&build).unwrap();
         }

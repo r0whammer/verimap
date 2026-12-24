@@ -163,8 +163,9 @@ pub struct Recording {
     /// What it is.
     pub kind: RecordingKind,
     /// For one file, the hash of the file. For a folder, the hash of a text
-    /// with one line for each file, in the order of their names: the file's
-    /// hash in lowercase hexadecimal digits and a line feed.
+    /// that has `64:` and the hash of the file, in lowercase hexadecimal
+    /// digits, for each file. The files are in the order of their names, as
+    /// people sort them: `2.jpg` comes before `10.jpg`.
     pub sha256: FileHash,
 }
 
@@ -425,6 +426,21 @@ mod tests {
         };
         let checked = with(bare).unwrap();
         assert_eq!((checked.manifest.scale, checked.manifest.up), (None, None));
+    }
+
+    #[test]
+    fn the_examples_in_the_document_are_right() {
+        let document = include_str!("../../../docs/scan-format.md");
+        let blocks = document.split("```json").skip(1);
+        let examples: Vec<&str> = blocks.filter_map(|rest| rest.split("```").next()).collect();
+        let [scan, path] = examples.as_slice() else {
+            panic!("{} examples", examples.len());
+        };
+        let checked = read(scan.as_bytes()).unwrap();
+        assert!(checked.not_understood.is_empty());
+        let recordings = &checked.manifest.recordings;
+        let measured = crate::path::check(&mut path.as_bytes(), recordings).unwrap();
+        assert_eq!(measured.count, 2);
     }
 
     #[test]
