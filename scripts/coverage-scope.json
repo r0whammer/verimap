@@ -1,5 +1,5 @@
 {
-  "$comment": "Coverage scope, read by scripts/coverage_gate.py and web/vite.config.ts. Every exclusion and allowlist entry needs a reason. A PR that adds an entry or narrows a filter fails the coverage-scope check until a reviewer adds the coverage-scope-approved label. See docs/coverage.md.",
+  "$comment": "Coverage scope, read by scripts/coverage_gate.py and web/vitest.config.ts. Every exclusion and allowlist entry needs a reason. A PR that adds an entry or narrows a filter fails the coverage-scope check until a reviewer adds the coverage-scope-approved label. See docs/coverage.md.",
   "rust": {
     "production": [
       "crates/*/src/**/*.rs"
@@ -45,92 +45,12 @@
       "web/src/**/*.d.ts"
     ],
     "unit": [
-      "web/src/offline/bundle.ts",
-      "web/src/offline/serviceWorker.ts",
-      "web/src/offline/shell.ts",
-      "web/src/offline/sw.ts",
-      "web/src/format.ts",
-      "web/src/map/surface.ts",
-      "web/src/scene/model.ts",
-      "web/src/worker/bridge.ts",
-      "web/src/components/labels.ts",
-      "web/src/session/transfer.ts",
-      "web/src/session/entityDetail.ts",
       "web/src/generated/live.ts"
-
     ],
     "exclude": [
       {
-        "path": "web/src/App.tsx",
-        "reason": "React composition root; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/main.tsx",
-        "reason": "browser entry point that mounts React; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/build-info.ts",
-        "reason": "one constant injected by Vite at build time; no logic"
-      },
-      {
         "path": "web/src/generated/protocol.ts",
         "reason": "generated from verimap-protocol schemas; checked by just check-generated"
-      },
-      {
-        "path": "web/src/components/DetailsPanel.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/components/ObjectList.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/components/PlacementBar.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/components/SelectionDetails.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/components/Timeline.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/components/Toolbar.tsx",
-        "reason": "React presentation component; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/map/CesiumMap.ts",
-        "reason": "Cesium adapter that needs WebGL; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/map/MapView.tsx",
-        "reason": "React host for the Cesium adapter; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/map/cesium-base-url.ts",
-        "reason": "sets window.CESIUM_BASE_URL at import; no logic"
-      },
-      {
-        "path": "web/src/map/icons.ts",
-        "reason": "draws on a DOM canvas, unavailable in the Node test environment; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/map/siteGround.ts",
-        "reason": "draws on a DOM canvas, unavailable in the Node test environment; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/session/useSession.ts",
-        "reason": "React hook around the worker session; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/worker/core.worker.ts",
-        "reason": "Web Worker bootstrap that loads the WASM core; exercised by the Playwright suite"
-      },
-      {
-        "path": "web/src/worker/useCore.ts",
-        "reason": "React hook that owns the worker; exercised by the Playwright suite"
       }
     ]
   }

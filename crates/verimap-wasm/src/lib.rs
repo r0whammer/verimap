@@ -1,9 +1,10 @@
-//! The VeriMap core as the browser's dedicated worker sees it.
+//! The VeriMap core as a browser sees it.
 //!
 //! These bindings only move JSON across the WASM boundary; all behavior is
-//! in [`CoreSession`] and the crates it calls, which also run natively. The
-//! worker (`web/src/worker/core.worker.ts`) passes each request string to
-//! [`Core::handle`] and posts the returned event string back to the UI.
+//! in the crates they call, which also run natively. The live page's worker
+//! (`web/public/live-map-worker.mjs`) uses [`LiveIngest`]. [`Core`] takes one
+//! request string and returns one event string; since the Map app was
+//! deleted only tests use it.
 
 #![forbid(unsafe_code)]
 
