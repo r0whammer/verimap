@@ -41,6 +41,8 @@ pub struct Scan {
     pub colors: Vec<Color>,
     /// Direction-dependent color of every splat.
     pub shades: Vec<Shades>,
+    /// Splats left out because their numbers were unusable.
+    pub left_out: usize,
     /// Where the visit starts.
     pub start: Camera,
 }
@@ -99,11 +101,14 @@ impl Scan {
         let mut splats = Vec::with_capacity(layout.count);
         let mut colors = Vec::with_capacity(layout.count);
         let mut shades = Vec::with_capacity(layout.count);
+        let mut left_out = 0;
         let mut record = vec![0_u8; layout.stride];
         for _ in 0..layout.count {
             reader.read_exact(&mut record)?;
-            // Training tools leave a few broken splats behind. Skip them.
+            // Training tools leave a few broken splats behind. Skip them, and
+            // count them for the interface.
             let Some((splat, color, shade)) = layout.splat(&record) else {
+                left_out += 1;
                 continue;
             };
             splats.push(splat);
@@ -119,6 +124,7 @@ impl Scan {
             splats,
             colors,
             shades,
+            left_out,
             start,
         })
     }
@@ -135,6 +141,7 @@ impl Scan {
             shades: vec![[[0; 3]; SHADES]; splats.len()],
             splats,
             colors,
+            left_out: 0,
         }
     }
 }
@@ -419,7 +426,7 @@ mod tests {
             ],
         );
         let scan = read(&bytes).unwrap();
-        assert_eq!(scan.splats.len(), 2);
+        assert_eq!((scan.splats.len(), scan.left_out), (2, 1));
         let splat = scan.splats[0];
         assert_eq!(splat.position, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(splat.rotation, Quat::IDENTITY);

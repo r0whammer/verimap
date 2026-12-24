@@ -242,6 +242,9 @@ impl App {
                     quality_controls(ui, &mut self.quality);
                     ui.separator();
                     ui.label(format!("{} splats", room.scan.splats.len()));
+                    if room.scan.left_out > 0 {
+                        ui.label(format!("{} unreadable left out", room.scan.left_out));
+                    }
                     ui.label(format!("{:.0} frames per second", 1000.0 / self.frame_ms));
                 });
             }
