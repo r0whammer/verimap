@@ -1,0 +1,73 @@
+# The shared VeriMap app for Windows and Android (trial, issue #181).
+# It has its own workspace and lock file, so its graphics dependencies stay
+# out of the main workspace's builds and checks.
+[workspace]
+resolver = "3"
+members = [".", "android/native"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+verimap-app = { path = "." }
+eframe = { version = "=0.38.1", default-features = false, features = ["wgpu"] }
+log = "0.4"
+
+[package]
+name = "verimap-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Look at a 3D scan and place named pins, on Windows and Android"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["must_cast"] }
+eframe = { workspace = true, features = ["default_fonts"] }
+glam = "0.33"
+log.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+env_logger = "0.11"
+
+[dev-dependencies]
+egui_kittest = { version = "=0.38.1", features = ["eframe", "snapshot", "wgpu"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+# The same rules as the main workspace.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+opt-level = 1
+
+# Splat loading and picking are too slow without optimization.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+overflow-checks = true
+# Rebuild only what changed, so that a change reaches the phone quickly.
+incremental = true
+strip = true
