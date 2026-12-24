@@ -86,8 +86,10 @@ struct Data {
 
 impl Data {
     fn generate(name: &str, options: &str) -> Data {
-        let id = std::process::id();
-        let folder = std::env::temp_dir().join(format!("verimap-testroom-{id}-{name}"));
+        // Inside cargo's build folder; the next run replaces it.
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("testroom")
+            .join(name);
         let mut args = vec![OsString::from("small"), folder.clone().into()];
         args.extend(options.split_whitespace().map(OsString::from));
         let code = verimap_testroom::cli::main_with(args);
@@ -170,12 +172,6 @@ impl Data {
         let text = fs::read_to_string(self.folder.join("sparse/0").join(file)).unwrap();
         let words = |line: &str| line.split(' ').map(String::from).collect();
         text.lines().map(words).collect()
-    }
-}
-
-impl Drop for Data {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.folder).unwrap();
     }
 }
 
