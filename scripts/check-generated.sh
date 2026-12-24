@@ -4,7 +4,12 @@
 # directory, and the complete file set is compared with the working tree
 # (`diff -r` reports changed files and files present on only one side).
 # Run inside `nix develop`.
+#
+#   scripts/check-generated.sh [model] [schemas]
+#
+# Checks both parts by default. CI checks each in the shell that has its tools.
 set -euo pipefail
+[ $# -gt 0 ] || set -- model schemas
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -26,12 +31,27 @@ compare() { # compare <committed dir> <fresh dir> <how to regenerate>
   fi
 }
 
-scripts/translate.sh "$tmp/proofs"
-compare proofs/VeriMap/Code "$tmp/proofs/VeriMap/Code" "just translate"
+check_model() {
+  scripts/translate.sh "$tmp/proofs"
+  compare proofs/VeriMap/Code "$tmp/proofs/VeriMap/Code" "just translate"
+}
 
-cargo run -q -p verimap-protocol --bin verimap-schemas -- "$tmp/schemas"
-compare schemas "$tmp/schemas" "just gen"
-(cd web && node scripts/gen-types.mjs "$tmp/schemas" "$tmp/generated")
-compare web/src/generated "$tmp/generated" "just gen"
+check_schemas() {
+  cargo run -q -p verimap-protocol --bin verimap-schemas -- "$tmp/schemas"
+  compare schemas "$tmp/schemas" "just gen"
+  (cd web && node scripts/gen-types.mjs "$tmp/schemas" "$tmp/generated")
+  compare web/src/generated "$tmp/generated" "just gen"
+}
+
+for part in "$@"; do
+  case "$part" in
+    model) check_model ;;
+    schemas) check_schemas ;;
+    *)
+      echo "check-generated: unknown part $part" >&2
+      exit 2
+      ;;
+  esac
+done
 
 exit "$status"

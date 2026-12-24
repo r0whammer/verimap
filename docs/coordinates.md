@@ -109,8 +109,7 @@ with |latitude| ≤ 85°. Live phone ingest uses it (docs/live-ingest.md).
 
 ## Specified, not yet implemented
 
-These come from CLAUDE.md §5 and are listed here so the first code that uses
-them matches:
+Listed here so the first code that uses them matches:
 
 - Confidence: integer basis points in [0, 10 000] (implemented in the
   kernel; not yet on the wire).

@@ -1,0 +1,16 @@
+[package]
+name = "verimap-coverage"
+description = "Measures how well each surface has been captured while scanning a room"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Runs on the phone and on the PC: standard library only.
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

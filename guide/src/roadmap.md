@@ -1,43 +1,21 @@
 # Roadmap
 
-The demo already supports simulated tracks, markers and replay. The next mapping goal is to **watch a surface fill in as the simulated camera moves**. Recorded phone video with GPS and motion data comes later.
+Each goal ends with something you can try. Follow the links for open issues and progress.
 
-## Milestone progress
+| Milestone | What you get |
+| --- | --- |
+| [Reset](https://github.com/r0whammer/verimap/milestone/7) | Only code for room scanning remains, and checks finish quickly |
+| [Goal 1 · Walk through a real room in 3D](https://github.com/r0whammer/verimap/milestone/8) | A phone video of a real room becomes a 3D map you can fly around, view from above and walk through |
+| [Goal 2 · Guided scanning on the phone](https://github.com/r0whammer/verimap/milestone/9) | Someone new can scan a room by following only what the phone shows |
+| [Goal 3 · One app on phone and PC](https://github.com/r0whammer/verimap/milestone/10) | Scan on the phone, let the PC build the room, and explore it on both, without a terminal |
+| [Goal 4 · Measurements and notes that last](https://github.com/r0whammer/verimap/milestone/11) | Measure and mark up a room. Notes stay in place after it is scanned again |
 
-Snapshot from 14 December 2026. Counts show closed GitHub issues out of all issues in each milestone. Issues vary in size, so the bars measure ticket closure, not effort or time remaining. Follow a milestone for live updates.
+## Later
 
-| Milestone | Closed | State |
-| --- | --- | --- |
-| [M0 · Foundation](https://github.com/r0whammer/verimap/milestone/5) | <progress value="1" max="1" aria-label="Foundation"></progress> 1/1 | Complete |
-| [M1 · Interactive demo](https://github.com/r0whammer/verimap/milestone/6) | <progress value="1" max="1" aria-label="Interactive demo"></progress> 1/1 | Complete |
-| [M2 · Surface mapping](https://github.com/r0whammer/verimap/milestone/1) | <progress value="4" max="13" aria-label="Surface mapping"></progress> 4/13 | In progress |
-| [M3 · Resilient demo](https://github.com/r0whammer/verimap/milestone/2) | <progress value="4" max="14" aria-label="Resilient demo"></progress> 4/14 | In progress |
-| [M4 · Shared gateway](https://github.com/r0whammer/verimap/milestone/3) | <progress value="0" max="3" aria-label="Shared gateway"></progress> 0/3 | Planned |
-| [M5 · Real sensors](https://github.com/r0whammer/verimap/milestone/4) | <progress value="0" max="4" aria-label="Real sensors"></progress> 0/4 | Planned |
+Building a map on the phone without a PC, labelling fixed things such as doors and chairs, mapping outdoors with GPS, and comparing visits.
 
-## What works and what comes next
+## Not planned
 
-### M0 and M1 · Explore and replay
+Simulated people and vehicles, tracking moving things, shared editing, a growth timeline, live video streaming and LiDAR.
 
-The browser runs a Rust core in a worker. You can [inspect tracks](tracks.md), switch between 2D and 3D, [place markers](markers.md) and [review earlier events](history.md). Native and browser tests compare replay hashes. The first Lean proofs cover selected kernel properties.
-
-### M2 · Build a map from observations
-
-- **Complete** — coordinate transforms, the surface chunk data model, simulated platform poses and multi-object tracking.
-- **Next** — [camera detections](https://github.com/r0whammer/verimap/issues/5), [incremental chunk updates](https://github.com/r0whammer/verimap/issues/65) and [2D/3D surface rendering](https://github.com/r0whammer/verimap/issues/6). The existing grid is a reference plane.
-- **Still open** — point previews, surface corrections, debug truth, lines and polygons, layer filters and undo.
-
-### M3 · Keep sessions usable
-
-- **Complete** — checkpoint-based seeking, kernel transition proofs, browser WASM fixtures and cross-browser tests.
-- **Still open** — durable storage, import/export, offline installation, fault simulation, queue limits, performance and bundle measurements, real-device testing, renderer recovery tracking and this guide. Checkpoints speed up seeking within a session. Reloading still clears it.
-
-### M4 · Share a session
-
-The optional gateway is planned to keep a durable journal, reconnect replicas after gaps and show pending edits. Today the browser owns its local session.
-
-### M5 · Use phone data
-
-The [phone path](https://github.com/r0whammer/verimap/issues/63) starts with a recorded dataset, then a physical phone and streaming. Camera frames, GPS and motion must share a documented time and coordinate system. External estimators will provide pose and map updates. [LiDAR](https://github.com/r0whammer/verimap/issues/4) is deferred.
-
-See [implementation status](https://github.com/r0whammer/verimap/blob/main/docs/status.md) for evidence and limitations. Refresh these counts from the [milestone tracker](https://github.com/r0whammer/verimap/milestones) when updating this snapshot.
+The [stack decision](https://github.com/r0whammer/verimap/blob/main/docs/adr/0005-room-scanning-stack.md) explains the technical choices and which of them still wait for a trial.

@@ -1,23 +1,18 @@
-# Verimap
+# VeriMap
 
-**Explore a simulated site in 2D and 3D.** Use VeriMap to follow moving objects, mark places of interest and replay what the detector saw. The browser demo lets operators practice with a repeatable scenario on a desktop or phone.
+**Scan a room with your phone, then walk through it in 3D.** The phone shows what to look at and how well each surface is captured. The PC turns the recording into a realistic 3D map. You explore it on either device: fly around it, look down from above, or walk through it in first person.
 
 <nav class="routes" aria-label="Guide shortcuts">
 
-[Get started →](start.md)
-[Roadmap](roadmap.md)
-[Code reference](reference.md)
-[Architecture](architecture.md)
+[Roadmap →](roadmap.md)
 [Contribute](contribute.md)
+[Architecture](architecture.md)
+[Code reference](reference.md)
 
 </nav>
 
-![3D site with a vehicle selected beside Gate A and its observation history open](images/demo-desktop.png)
+## Where it stands
 
-*The yellow ring follows a vehicle. The blue pin stays at Gate A, where the operator placed it.*
+Room scanning does not work yet. [Implementation status](https://github.com/r0whammer/verimap/blob/main/docs/status.md) lists what exists.
 
-## Try a short investigation
-
-[Inspect a vehicle](tracks.md) to see where it was last observed. [Place a marker](markers.md) nearby, then [rewind the session](history.md) to see which appeared first.
-
-The demo uses synthetic observations. Live phone capture and camera reconstruction are planned. Reloading the page clears the session.
+An older browser demo still runs. It shows simulated vehicles, people and animals on a made-up site, and it is [being removed](https://github.com/r0whammer/verimap/issues/147). Its chapters stay in this guide until then, starting with [Get started](start.md).

@@ -223,6 +223,9 @@ checks below are manual.
 
 ## Manual real-device checklist
 
+These pages are being removed ([status](status.md#what-is-being-removed)).
+Nobody needs to finish this list. Use an item only to check a change here.
+
 The [guided phone test](phone-test.md) covers most of the Capture items below
 and records the browser and commit for you. The [automated phone
 check](phone-check.md) covers most of the Map items on a phone connected by USB.

@@ -1,13 +1,16 @@
 # ADR 0003: Live phone anchor policy, clock and camera frame
 
-Date: 2026-12-15. Status: accepted.
+Date: 2026-12-15. Status: **superseded** by
+[ADR 0005](0005-room-scanning-stack.md) on 2026-12-24. The live pages still
+work this way until [#170](https://github.com/r0whammer/verimap/issues/170)
+removes them.
 
 ## Context
 
 Live phone streams (contract v1, docs/live-ingest.md) deliver GPS fixes
 anywhere on Earth, timestamps on the phone's own monotonic clock, and
 device attitude in the W3C device frame. The scene needs an immutable
-WGS84 anchor and a scene clock (CLAUDE.md §5), and future detections need
+WGS84 anchor and a scene clock, and future detections need
 a defined camera frame.
 
 ## Decision
