@@ -393,7 +393,7 @@ late.
 
 ## Desktop map
 
-Run `just demo-lan <LAN-IP> live`, which builds the local Cesium and WASM
+Run `just demo-lan <LAN-IP>`, which builds the local Cesium and WASM
 assets and starts `scripts/live-server.mjs` with the
 [LAN certificate](demo-lan.md). Open `/live.html` on the host and
 pair `/camera.html` on the phone. The **Map frame** selector chooses
@@ -419,7 +419,7 @@ the worker has taken off the transport (`acked`). If 4096 messages are posted
 but not yet taken (`TRANSIT_LIMIT`; the worker is stalled, for example by a
 slow WASM start), the viewer drops new messages and counts them as
 `dropped (map worker stalled)`. Disconnect ends the session; its
-[saved walk](#saved-walk) stays in the browser. No demo journal is changed.
+[saved walk](#saved-walk) stays in the browser.
 
 Under the map status, an ingest line shows the queue length, capacity and
 peak, every non-zero shed, coalesced, refused, oversized and dropped
@@ -462,11 +462,9 @@ point. The source is rendered as text.
 lose it (issue #102). It is on by default and can be turned off with
 **Save the live map in this browser** (remembered in `localStorage`). Replays
 of a sensor recording are never saved. The database is `verimap-live` v1,
-store `walk`, separate from the demo journal (`verimap`). It holds one
-walk: key 0 is the head, keys 1… are batches.
+store `walk`. It holds one walk: key 0 is the head, keys 1… are batches.
 
-What is saved follows the demo journal's approach (status.md, local
-persistence): deterministic inputs plus the events Rust committed from
+What is saved: the deterministic inputs plus the events Rust committed from
 them. A batch is a list of map-worker drain steps, each the sensor batches
 and depth frames offered since the previous drain and the scene hash after
 the drain (the same `{offers, hash}` rows, with optional initial `phone`, as a
@@ -577,7 +575,7 @@ To capture a walk once and replay it without a phone, see
 
 ## Walk export
 
-**Download walk for the Map app** under the live map asks the worker for
+**Download walk** under the live map asks the worker for
 `LiveIngest.exportWalk()`. The Rust session writes the file
 (`verimap_sim::live::LiveSession::export_walk`); the page only saves it,
 as `verimap-walk-<time>.txt`, and shows the chunk count and scene hash
@@ -603,30 +601,26 @@ positions, the anchor (a real location in GPS mode) and the mapped room
 layout. The warning stays beside the button even if export fails. A session
 that is not anchored yet cannot be exported.
 
-In the Map app, **Open live walk** (Session panel) reads the file as strict
-UTF-8 up to 32 MiB and sends it to the core as a capture. The core checks the
-size, the manifest digest, a 256 KiB line bound, that the header comes first
-and once, the fixed live site bounds and every pose's position and order.
-Before building checkpoints it accepts at most 200,000 events, limited to
-clock advances and `phone-live-depth` observations of at most 4,096 distinct
-in-site chunks. Replacements of the same chunk use one slot. The core then
-rebuilds the journal with `Authority::restore`, so every event passes the
-shared reducer in sequence. Poses must be reachable by the restored clock.
-Fixes in the same tick retain admission order, with the last fix giving the
-camera position. A failed **Open live walk** leaves the current capture and
-its state hash unchanged. The walk opens
-read-only like a [phone capture](phone-replay.md): scrub, step, inspect and
-compute the state hash. It is in memory only. The Session panel names the
-frame and the observation sources in the journal (`phone-live-depth`
-chunks), and the map draws the trail up to the shown tick as a cyan line
-(the newest 512 points per update). The walk's scene coordinates are drawn at
-the Map app's own site anchor; the walk's GPS anchor is not used to place it.
+`Core.open_capture` in the WASM core reads the file back. No page opens it since
+the Map app was deleted. The core checks the size (32 MiB), the manifest
+digest, a 256 KiB line bound, that the header comes first and once, the fixed
+live site bounds and every pose's position and order. Before building
+checkpoints it accepts at most 200,000 events, limited to clock advances and
+`phone-live-depth` observations of at most 4,096 distinct in-site chunks.
+Replacements of the same chunk use one slot. The core then rebuilds the journal
+with `Authority::restore`, so every event passes the shared reducer in
+sequence. Poses must be reachable by the restored clock. Fixes in the same tick
+retain admission order, with the last fix giving the camera position. A refused
+file leaves the current capture and its state hash unchanged. The walk opens
+read-only and in memory only, and names its frame, the observation sources in
+its journal (`phone-live-depth` chunks) and its trail up to the shown tick (the
+newest 512 points per update).
 
 `node web/scripts/test-live-walk-export.mjs` (with the live server as
-above) maps a synthetic room in `live.html`, downloads the walk, opens it in
-the Map app on the same server and checks the same chunk count, the same
-state hash, the provenance, the warning after an export failure and that
-changing one byte leaves the previously opened walk intact on refusal.
+above) maps a synthetic room in `live.html`, downloads the walk, opens it with
+the WASM core and checks the same chunk count, the same state hash, the
+provenance, the warning after an export failure and that changing one byte
+leaves the previously opened walk intact on refusal.
 
 ## Contract questions
 

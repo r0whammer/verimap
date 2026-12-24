@@ -1,12 +1,14 @@
 /* global document */
-// Live walk → Map app, end to end in Chromium without a phone or the depth
-// model (issue #103): a fake sensor channel and a ray-cast synthetic room
-// feed the real live map worker; the walk downloaded from live.html is then
-// opened in the Map app, which must show the same chunk count and scene hash.
+// Live walk → file → Rust core, end to end in Chromium without a phone or the
+// depth model (issue #103): a fake sensor channel and a ray-cast synthetic
+// room feed the real live map worker; the walk downloaded from live.html is
+// then opened by the WASM core, which must find the same chunk count and
+// scene hash.
 // Needs `just wasm && just build` and scripts/live-server.mjs (LIVE_URL).
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
+import { PROTOCOL_VERSION } from '../src/generated/protocol.ts';
 
 const W = 32;
 const H = 24;
@@ -112,39 +114,38 @@ try {
   assert.ok(await warning.isVisible());
   assert.equal(await warning.textContent(), privacy);
 
-  // The Map app opens it read-only, with the same chunks and scene hash.
-  const app = await context.newPage();
-  app.on('pageerror', (error) => failures.push(error.message));
-  await app.goto(base + '/');
-  await app.getByTestId('core-status').filter({ hasText: 'Ready' }).waitFor({ timeout: 30_000 });
-  const input = app.getByTestId('open-walk');
-  await input.setInputFiles(path);
-  await app.getByTestId('timeline-mode').filter({ hasText: 'Live walk' }).waitFor();
-  const provenance = await app.getByTestId('walk-provenance').textContent();
-  console.log(provenance);
-  assert.match(provenance, /phone-live-depth/);
-  assert.match(provenance, /Indoor/);
-  assert.match(provenance, /1 phone position(?!s)/);
-  const legend = await app.getByText(/Surface · \d+ chunks/).textContent();
-  assert.equal(legend.match(/Surface · (\d+) chunks/)[1], chunks);
-  await app.getByRole('button', { name: 'Compute state hash', exact: true }).click();
-  await app.getByTestId('state-hash').filter({ hasText: hash }).waitFor();
-
-  // A changed byte fails the integrity check and leaves the walk shown.
-  const tampered = path + '.tampered';
-  const changed = file.replace('"trail_dropped":"0"', '"trail_dropped":"1"');
-  assert.notEqual(changed, file);
-  assert.equal(Buffer.byteLength(changed), Buffer.byteLength(file));
-  await writeFile(tampered, changed);
-  await input.setInputFiles(tampered);
-  await app.locator('.notice').filter({ hasText: 'integrity check failed' }).waitFor();
-  assert.match(await app.getByTestId('timeline-mode').textContent(), /Live walk/);
-  assert.equal(await app.getByTestId('walk-provenance').textContent(), provenance);
-  assert.equal(await app.getByTestId('state-hash').textContent(), hash);
-  await app.getByRole('button', { name: 'Compute state hash', exact: true }).click();
-  await app.getByTestId('state-hash').filter({ hasText: hash }).waitFor();
+  // The core reads it back with the same chunks and scene hash. A changed byte
+  // fails the integrity check and leaves the opened walk as it was.
+  const tampered = file.replace('"trail_dropped":"0"', '"trail_dropped":"1"');
+  assert.notEqual(tampered, file);
+  assert.equal(Buffer.byteLength(tampered), Buffer.byteLength(file));
+  const { opened, before, refused, after } = await page.evaluate(
+    async ({ protocol, file, tampered }) => {
+      const { default: init, Core, coreBuild } = await import('/verimap_core.js');
+      await init();
+      const core = new Core();
+      const send = (request) => JSON.parse(core.handle(JSON.stringify(request)));
+      send({ type: 'hello', protocol, ui_build: coreBuild() });
+      const opened = JSON.parse(core.open_capture(file));
+      const before = send({ type: 'state_hash' });
+      const refused = JSON.parse(core.open_capture(tampered));
+      const after = send({ type: 'state_hash' });
+      core.free();
+      return { opened, before, refused, after };
+    },
+    { protocol: PROTOCOL_VERSION, file, tampered },
+  );
+  assert.equal(opened.type, 'scene', JSON.stringify(opened));
+  const { capture } = opened.update.timeline;
+  assert.deepEqual(capture.walk.sources, ['phone-live-depth']);
+  assert.equal(capture.walk.origin, 'local_nominal');
+  assert.equal(capture.trail.length, 1);
+  assert.equal(String(opened.update.chunks.length), chunks);
+  assert.equal(before.hash, hash);
+  assert.match(JSON.stringify(refused), /integrity check failed/);
+  assert.deepEqual(after, before);
   assert.deepEqual(failures, []);
-  console.log(`Live walk export: ${chunks} chunks, scene hash ${hash} matched in the Map app.`);
+  console.log(`Live walk export: ${chunks} chunks, scene hash ${hash} matched in the core.`);
 } finally {
   await browser.close();
 }

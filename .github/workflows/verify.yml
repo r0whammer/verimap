@@ -60,6 +60,8 @@ jobs:
           persist-credentials: false
       - name: CI scripts and workflow rules
         run: python3 scripts/ci_test.py
+      - name: Merge gate
+        run: python3 scripts/merge_gate_test.py
       # proofs/theorems.json stands in for the compiled proofs; the `proofs`
       # job checks that it is current.
       - name: Proof regression gate against the base
@@ -114,26 +116,12 @@ jobs:
           export COVERAGE_BASE
           just coverage
 
-  # The old browser app, until it is removed (#147, #170).
+  # The WASM core and walk replay of the live page, until it is removed (#170).
   browser:
-    name: browser (${{ matrix.engines }})
     needs: plan
     if: needs.plan.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # Parts of about equal length; the slowest sets the time of a Rust or
-      # web pull request.
-      matrix:
-        include:
-          - engines: chromium
-            projects: desktop-chromium
-          - engines: mobile-firefox
-            projects: mobile-chromium desktop-firefox
-          - engines: webkit-wasm
-            projects: desktop-webkit
-            wasm: true
     defaults:
       run:
         shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#browser --command bash -euo pipefail {0}
@@ -145,21 +133,7 @@ jobs:
         with:
           shell: browser
       - name: WASM replay fixtures in headless Chromium
-        if: matrix.wasm
         run: just test-wasm
-      - name: Browser end-to-end tests
-        env:
-          PROJECTS: ${{ matrix.projects }}
-        run: just e2e $PROJECTS
-      - name: Upload Playwright report
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-report-${{ matrix.engines }}
-          path: |
-            web/playwright-report
-            web/test-results
-          if-no-files-found: ignore
 
   # Fresh random properties, and every kernel comparison mutated. Full runs
   # try more mutations.

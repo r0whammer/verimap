@@ -5,8 +5,7 @@ viewer over a WebRTC data channel next to the video. The video never depends
 on sensors: a missing, denied or failing sensor is reported on the phone page
 and the stream continues.
 
-The [live map](live-ingest.md#desktop-map) uses a separate in-memory Rust
-session. It leaves the demo journal untouched.
+The [live map](live-ingest.md#desktop-map) uses its own in-memory Rust session.
 
 The desktop panel reports phone-source health as `healthy`, `degraded` or
 `missing`. Health uses desktop receipt age for orientation and motion, plus

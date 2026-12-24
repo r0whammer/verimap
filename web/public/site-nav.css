@@ -1,6 +1,6 @@
-/* Shared navigation between the VeriMap pages (map app, live viewer, phone
-   camera, depth scan, docs). Each page includes the same <nav class="site-nav">
-   and marks its own link with aria-current="page". */
+/* Shared navigation between the VeriMap pages (live viewer, phone camera,
+   docs). Each page includes the same <nav class="site-nav"> and marks its own
+   link with aria-current="page". */
 .site-nav {
   display: flex;
   flex-wrap: wrap;

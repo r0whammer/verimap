@@ -12,14 +12,16 @@ A scan will pass through five steps:
 
 None of this exists yet. The [stack decision](https://github.com/r0whammer/verimap/blob/main/docs/adr/0005-room-scanning-stack.md) has the reasons and the open trials.
 
-## The old demo
+## What runs today
 
-The code that runs today is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed). Follow a marker from the map to replay:
+A browser prototype that is [being removed](https://github.com/r0whammer/verimap/blob/main/docs/status.md#what-is-being-removed). Follow a phone's position from the sensor to the map:
 
-1. React collects a label and a map position. The browser sends the command across the worker boundary using the versioned `verimap-protocol` types.
-2. The worker runs the Rust core through `verimap-wasm`. The domain validates the edit and records accepted changes in the session journal. The simulator supplies synthetic observations through a separate input path.
-3. The Cesium adapter draws the resulting scene. Changing the camera changes the view. Placing a marker changes scene state.
-4. Seeking reconstructs an earlier scene from the journal, using a checkpoint when available. Event sequence distinguishes edits made at the same tick.
+1. `camera.html` on the phone streams video and sensor messages to `live.html` on the PC over WebRTC. A small Node server only introduces the two.
+2. A worker passes the messages to `LiveIngest` in `verimap-wasm`. Rust checks each one and records accepted changes in the session journal.
+3. The page draws the resulting positions and surfaces with Cesium. It decides nothing about them.
+4. The page saves the inputs and the journal in the browser. After a reload it replays the inputs and compares the result with the journal.
+
+Rust also keeps the rules for markers, lines, areas and undo in `verimap-domain`. No screen uses them until the new app does.
 
 ## Coordinates and time
 

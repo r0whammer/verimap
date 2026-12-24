@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Exercise scripts/demo-lan.sh and the HTTPS servers it starts, using an
+# Exercise scripts/demo-lan.sh and the HTTPS server it starts, using an
 # isolated HOME, a throwaway certificate and loopback only. Needs `just build`,
-# OpenSSL and curl. VERIMAP_TEST_PORT picks the first of two ports (default 4421).
+# OpenSSL and curl. VERIMAP_TEST_PORT picks the port (default 4421).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-cd "$root/web"
-test -s dist/index.html || { echo 'Run just build first.' >&2; exit 1; }
+test -s "$root/web/public/cesium/Cesium.js" || { echo 'Run just build first.' >&2; exit 1; }
 port=${VERIMAP_TEST_PORT:-4421}
 tmp=$(mktemp -d)
 pids=()
@@ -35,10 +34,7 @@ refuses 'Wildcard and public addresses are refused' 0.0.0.0
 refuses 'Wildcard and public addresses are refused' 8.8.8.8
 refuses 'Wildcard and public addresses are refused' 192.168.1.256
 refuses 'Wildcard and public addresses are refused' 192.168.01.2
-refuses "mode must be 'app' or 'live'" 127.0.0.1 other
-# The gateway proxy is live-mode only and forwards only to loopback.
-VERIMAP_GATEWAY_URL=http://127.0.0.1:8740 refuses 'needs live mode' 127.0.0.1 app
-VERIMAP_GATEWAY_URL=http://10.0.0.2:8740 refuses 'a loopback gateway' 127.0.0.1 live
+refuses 'usage: just demo-lan' 127.0.0.1 other
 refuses 'No certificate in' 127.0.0.1
 VERIMAP_CERT_DIR="$root/target/demo-lan-test" refuses 'inside the repository' --cert 127.0.0.1
 test ! -e "$root/target/demo-lan-test"
@@ -48,12 +44,11 @@ grep -q 'self-signed certificate for 127.0.0.1' "$tmp/out"
 [[ $(stat -c %a "$dir") == 700 && $(stat -c %a "$dir/lan-key.pem") == 600 ]]
 refuses 'does not cover 10.0.0.1' 10.0.0.1
 
-# The Vite preview still refuses a wildcard bind on its own.
-if VERIMAP_LAN_PREVIEW=1 VERIMAP_LAN_IP=0.0.0.0 node --input-type=module -e \
-  'import { resolveConfig } from "vite"; await resolveConfig({}, "serve")' >"$tmp/invalid" 2>&1; then
+# The server still refuses a wildcard bind on its own.
+if node "$root/scripts/live-server.mjs" 0.0.0.0 "$port" "$dir" >"$tmp/invalid" 2>&1; then
   exit 1
 fi
-grep -q 'Set VERIMAP_LAN_IP' "$tmp/invalid"
+grep -q 'PRIVATE_IPV4' "$tmp/invalid"
 
 request=(curl -s --noproxy '*' --cacert "$dir/lan.pem" -o /dev/null -w '%{http_code}')
 wait_for() { # url log
@@ -66,25 +61,16 @@ wait_for() { # url log
   exit 1
 }
 
-VERIMAP_LAN_PORT=$port "${script[@]}" 127.0.0.1 app >"$tmp/app" 2>&1 &
+VERIMAP_LAN_PORT=$port "${script[@]}" 127.0.0.1 >"$tmp/live" 2>&1 &
 pids+=($!)
 url=https://127.0.0.1:$port
-wait_for "$url/" "$tmp/app"
-grep -q "Phone map      : $url/" "$tmp/app"
-grep -q 'Self-signed: open' "$tmp/app"
-grep -qi 'sha256 Fingerprint=' "$tmp/app"
-[[ $("${request[@]}" --http1.1 -H "Origin: $url" "$url/") == 200 ]]
-[[ $("${request[@]}" -H 'Origin: https://example.org' "$url/") == 403 ]]
-[[ $("${request[@]}" -H 'Host: example.org' "$url/") == 403 ]]
-
-if [[ -s src/wasm/verimap_core_bg.wasm && -s public/cesium/Cesium.js ]]; then
-  live=$((port + 1))
-  VERIMAP_LAN_PORT=$live "${script[@]}" 127.0.0.1 live >"$tmp/live" 2>&1 &
-  pids+=($!)
-  wait_for "https://127.0.0.1:$live/live.html" "$tmp/live"
-  grep -q "Phone camera   : https://127.0.0.1:$live/camera.html" "$tmp/live"
-  [[ $("${request[@]}" -H 'Host: example.org' "https://127.0.0.1:$live/live.html") == 403 ]]
-  echo 'Live server served /live.html and rejected a foreign Host.'
-fi
+wait_for "$url/live.html" "$tmp/live"
+grep -q "Phone camera   : $url/camera.html" "$tmp/live"
+grep -q 'Self-signed: open' "$tmp/live"
+grep -qi 'sha256 Fingerprint=' "$tmp/live"
+[[ $("${request[@]}" -H 'Host: example.org' "$url/live.html") == 403 ]]
+signal=(-X POST -H 'Content-Type: application/json' -d '{"action":"create"}')
+[[ $("${request[@]}" "${signal[@]}" -H "Origin: $url" "$url/signal") == 200 ]]
+[[ $("${request[@]}" "${signal[@]}" -H 'Origin: https://example.org' "$url/signal") == 403 ]]
 echo 'demo-lan.sh refused wildcard/public/out-of-cert hosts and in-repo certificates;'
-echo 'the HTTPS preview accepted same-origin and rejected foreign Origin and Host.'
+echo 'the live server served its pages and rejected a foreign Origin and Host.'

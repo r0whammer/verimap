@@ -1278,6 +1278,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "verimap-scan"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "verimap-geometry",
+ "verimap-kernel",
+]
+
+[[package]]
 name = "verimap-scan-build"
 version = "0.1.0"
 dependencies = [

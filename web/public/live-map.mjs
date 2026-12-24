@@ -926,7 +926,7 @@ export function attachLiveMap(
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     walkStatus.textContent =
       `Walk saved: ${data.chunks} ${data.chunks === 1 ? 'chunk' : 'chunks'} · scene hash ${data.hash}` +
-      ` · ${(data.archive.length / 1048576).toFixed(2)} MiB. Open it under Session in the Map app.`;
+      ` · ${(data.archive.length / 1048576).toFixed(2)} MiB.`;
   }
   if (walkSave) {
     walkSave.disabled = false;

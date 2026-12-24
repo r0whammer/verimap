@@ -1,6 +1,6 @@
 // Runs the guided phone test (docs/phone-test.md) by itself: camera.html on an
 // Android phone plugged in over USB, live.html in a headless Edge on this
-// computer (docs/phone-check.md). Started by scripts/phone-check.ps1 -Camera:
+// computer (docs/phone-check.md). Started by scripts/phone-camera-check.ps1:
 //   node scripts/phone-camera-check.mjs ADB CERT_DIRECTORY EDGE [BROWSER_PACKAGE]
 // The phone loads the page from its own loopback through `adb reverse`. Video
 // and sensors go over Wi-Fi: this computer connects out to the phone, so the

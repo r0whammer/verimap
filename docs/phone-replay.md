@@ -1,10 +1,10 @@
 # Recorded phone camera replay
 
-For a Pixel 7, follow the [HTTPS setup](demo-lan.md) and open `/pixel.html`.
-To check the exporter and Rust importer together without hardware, run
-`node scripts/check-pixel-replay.mjs` from the repository root. It compares
-coverage after one synthetic exposure and a 300-frame walk. This checks
-format compatibility and scene growth. It cannot validate device tracking.
+Rust can replay a phone video's calibrated poses and detections from a
+`phone-v1` JSON file. The page that recorded such files is gone
+([#147](https://github.com/r0whammer/verimap/issues/147));
+[#148](https://github.com/r0whammer/verimap/issues/148) decides about the
+replay.
 
 The [synthetic phone sidecar](../fixtures/replay/phone-v1.json) is the
 executable example for [ADR 0002](adr/0002-phone-camera-first.md). Run
@@ -12,16 +12,6 @@ executable example for [ADR 0002](adr/0002-phone-camera-first.md). Run
 exposure produces one vehicle and one known cell. The second updates that
 vehicle, adds an obstacle and expands coverage across the site origin to
 three cells. The last pose advances time without adding evidence.
-
-## Open a recording on the map
-
-In the main app, choose **Session → Open phone capture** and select the
-phone-v1 JSON file. The map opens at the last exposure. Press **Play** to
-restart, or scrub back and use **Step**. Gaps between exposures are skipped.
-The cyan dot marks the camera centre. The observed cell count includes
-observed-empty cells. **Compute state hash** checks the current prefix.
-Use **Back to demo session** to restore the previous view. The recording
-is read-only, stays in memory and has no GPS or surveyed alignment.
 
 ## Check a recording
 
@@ -42,9 +32,7 @@ including observed-empty cells. A valid pose-only capture can have zero
 known cells. Matching hashes check reproducibility. Spatial accuracy needs
 separate validation against measured landmarks.
 
-For local WebXR experiments, map the session origin to the demo site
-origin. The resulting coordinates have no surveyed alignment. Normalize
-each quaternion to within `1e-9` of unit length after converting axes.
+The coordinates have no surveyed alignment. Normalize each quaternion to within `1e-9` of unit length after converting axes.
 Keep poses and projected samples within the site (±100 m horizontally
 and −20 to +80 m vertically). Export short clips to stay under the limits
 below. A single frame can produce one clock event and several chunk updates.
@@ -53,7 +41,7 @@ Call `verimap_sim::phone::replay(json_bytes)` for a fresh `Authority` and
 `IngestStats`. Use `authority.replay_to(sequence)` for earlier states.
 The adapter reads a UTF-8 JSON sidecar containing frame products. Video
 decoding, detection, lens correction, motion estimation and GNSS conversion
-run upstream. The browser demo archive has a separate format.
+run upstream. The demo session file has a separate format.
 
 ## phone-v1 contract
 
@@ -95,12 +83,3 @@ commits events. The simulator never advances during this replay.
 Malformed input, unknown fields, invalid geometry, out-of-site points and
 limit failures discard the entire private import. The input budget is
 4 MiB, with at most 4096 journal events and 4096 entity records.
-
-## Follow-up
-
-Issue #30 covers a real recorded dataset. Live capture and streaming
-remain in #31; the Rust side of live sensor samples is described in
-[live-ingest.md](live-ingest.md). Browser camera and geolocation access require a secure
-context and device permissions. A live adapter must feed the active
-authority. In connected mode, send proposals to the gateway and surface
-disconnects explicitly. Never start a local writer as a fallback.

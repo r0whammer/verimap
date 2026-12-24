@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Serve VeriMap over HTTPS on one explicit private IPv4 address for phone
-# testing. See docs/demo-lan.md.
+# Serve the live and camera pages over HTTPS on one explicit private IPv4
+# address for phone testing. See docs/demo-lan.md.
 #
-#   scripts/demo-lan.sh [HOST] [app|live]      serve (default mode: app)
+#   scripts/demo-lan.sh [HOST]                 serve
 #   scripts/demo-lan.sh --cert HOST            create a certificate for HOST
 #
 # HOST comes from the argument, else VERIMAP_LAN_IP, else detection. Detection
@@ -10,8 +10,6 @@
 # prints it; it never falls back to a wildcard address. Certificates live in
 # VERIMAP_CERT_DIR (default ~/.config/verimap), which must be outside the
 # repository. VERIMAP_LAN_PORT changes the port (default 4173).
-# In live mode, VERIMAP_GATEWAY_URL=http://127.0.0.1:PORT also proxies a
-# loopback gateway under /v1 on the same origin (docs/demo-lan.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -136,19 +134,9 @@ print_steps() {
   local base=https://$host:$port
   echo
   echo "Serving on $base only (not on every interface). Stop with Ctrl+C."
-  if [[ $mode == live ]]; then
-    echo "  Desktop viewer : $base/live.html   (open on this computer)"
-    echo "  Phone camera   : $base/camera.html"
-    echo "  Map app        : $base/"
-    echo "  Docs           : $base/docs/"
-    if [[ -n ${VERIMAP_GATEWAY_URL:-} ]]; then
-      echo "  Gateway proxy  : $base/v1 -> $VERIMAP_GATEWAY_URL"
-      echo "                   (start the gateway with --allow-origin $base)"
-    fi
-  else
-    echo "  Phone map      : $base/"
-    echo "  Pixel capture  : $base/pixel.html"
-  fi
+  echo "  Desktop viewer : $base/live.html   (open on this computer)"
+  echo "  Phone camera   : $base/camera.html"
+  echo "  Docs           : $base/docs/"
   echo
   echo "Trust the certificate before granting camera or location permissions:"
   if ! command -v openssl >/dev/null; then
@@ -156,7 +144,7 @@ print_steps() {
     echo "  Self-signed: accept the browser warning once after comparing the fingerprint."
     echo "  Local CA: install the CA certificate on the phone. See docs/demo-lan.md."
   elif self_signed; then
-    echo "  Self-signed: open $base/ on the phone, check that the certificate"
+    echo "  Self-signed: open $base/camera.html on the phone, check that the certificate"
     echo "  fingerprint matches the one below, then accept the warning once"
     echo "  (Chrome/Vanadium: Advanced -> Proceed). iOS Safari: Show Details -> visit."
     openssl x509 -in "$dir/lan.pem" -noout -fingerprint -sha256 | sed 's/^/    /'
@@ -178,32 +166,13 @@ if [[ ${1:-} == --cert ]]; then
   exit
 fi
 
-mode=${2:-app}
-[[ $mode == app || $mode == live ]] || die "mode must be 'app' or 'live', not '$mode'"
+[[ $# -le 1 ]] || die "usage: just demo-lan [ip]"
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "VERIMAP_LAN_PORT must be a port number"
 resolve_host "${1:-}"
-gateway=()
-if [[ -n ${VERIMAP_GATEWAY_URL:-} ]]; then
-  [[ $mode == live ]] ||
-    die "VERIMAP_GATEWAY_URL needs live mode: just demo-lan <ip> live (docs/demo-lan.md)"
-  [[ $VERIMAP_GATEWAY_URL =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ]] ||
-    die "VERIMAP_GATEWAY_URL must look like http://127.0.0.1:8740 (a loopback gateway)"
-  gateway=(--gateway "$VERIMAP_GATEWAY_URL")
-fi
 check_cert_dir
 check_cert
-if [[ $mode == app ]]; then
-  [[ -s $root/web/dist/index.html ]] || die "run just build first"
-else
-  [[ -s $root/web/src/wasm/verimap_core_bg.wasm && -s $root/web/public/cesium/Cesium.js ]] ||
-    die "run just build first"
-fi
+[[ -s $root/web/src/wasm/verimap_core_bg.wasm && -s $root/web/public/cesium/Cesium.js ]] ||
+  die "run just build first"
 print_steps
 
-if [[ $mode == app ]]; then
-  cd "$root/web"
-  export VERIMAP_LAN_PREVIEW=1 VERIMAP_LAN_IP=$host VERIMAP_LAN_PORT=$port VERIMAP_CERT_DIR=$dir
-  exec node node_modules/vite/bin/vite.js preview
-else
-  exec node "$root/scripts/live-server.mjs" "$host" "$port" "$dir" "${gateway[@]}"
-fi
+exec node "$root/scripts/live-server.mjs" "$host" "$port" "$dir"

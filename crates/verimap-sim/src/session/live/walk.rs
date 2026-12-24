@@ -1,4 +1,4 @@
-//! A finished live walk as a portable session file for the Map app
+//! A finished live walk as a portable session file
 //! (docs/live-ingest.md#walk-export). Like the demo session file (#16) it is
 //! one exact manifest line and one uncompressed JSONL asset whose length
 //! and SHA-256 the manifest records. Unlike the demo file nothing is
@@ -149,8 +149,8 @@ impl LiveSession {
         self.trail.push_back((tick, position));
     }
 
-    /// The walk as a session file for the Map app. Built from the committed
-    /// journal and the admitted poses only.
+    /// The walk as a session file, built from the committed journal and the
+    /// admitted poses only.
     pub fn export_walk(&self) -> Result<String, WalkError> {
         self.export_walk_within(WALK_MAX_BYTES)
     }

@@ -5,7 +5,7 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Identifies the UI and WASM bundle in the worker handshake.
+# Identifies the WASM core. A saved live walk says which one made it.
 export VERIMAP_BUILD_ID := `git describe --always --dirty --abbrev=12 2>/dev/null || echo dev`
 
 # List available recipes
@@ -15,25 +15,6 @@ default:
 # Serve a durable scene on loopback. Keep the journal outside build outputs.
 gateway db="verimap.sqlite3":
     cargo run --locked -p verimap-gateway -- --db {{quote(db)}}
-
-# Run the ten-minute reference workload in an isolated build; writes
-# docs/benchmarks/<date>-<device>-reference.json (docs/benchmarks/README.md)
-bench: bench-build
-    cd web && node scripts/bench.mjs
-
-# Fifteen-second smoke run of the same workload into target/bench/
-bench-smoke: bench-build
-    cd web && BENCH_SECONDS=15 BENCH_OUT=../target/bench node scripts/bench.mjs
-
-# Bundle sizes and cold, throttled and cached load times of the production
-# build; writes target/bench/<date>-<device>-load-<label>.json
-# (docs/benchmarks/README.md, "Bundle size and load time")
-bench-load: build
-    cd web && node scripts/measure-load.mjs
-
-# Build the instrumented bench bundle into web/node_modules/.bench
-bench-build: web-install wasm
-    cd web && node scripts/copy-cesium.mjs && pnpm exec vite build --mode bench --outDir node_modules/.bench
 
 # Format Rust, Nix, and web sources in place
 fmt: web-install
@@ -105,39 +86,26 @@ gen: web-install
     cargo run -q -p verimap-protocol --bin verimap-schemas -- schemas
     cd web && node scripts/gen-types.mjs ../schemas src/generated
 
-# Local web demo on http://127.0.0.1:5173 (loopback only); rebuilds WASM on Rust changes
-dev: web-install wasm
-    #!/usr/bin/env bash
-    set -euo pipefail
-    watchexec --watch crates --exts rs,toml --postpone --debounce 500ms -- just wasm &
-    watcher=$!
-    trap 'kill $watcher 2>/dev/null || true' EXIT
-    cd web && pnpm run dev
-
-# Production build of the web client into web/dist
+# Build what the live and camera pages load: the WASM core and Cesium. The
+# pages themselves are plain files in web/public (docs/demo-lan.md)
 build: web-install wasm
     cd web && pnpm run build
 
-# HTTPS on one private address for phones (docs/demo-lan.md). host: an IPv4
-# address, else $VERIMAP_LAN_IP, else the only private address (printed).
-# mode: app (built map, /pixel.html) or live (/live.html + /camera.html).
-demo-lan host="" mode="app": build
-    scripts/demo-lan.sh "{{ host }}" "{{ mode }}"
+# Serve /live.html and /camera.html over HTTPS on one private address for
+# phones (docs/demo-lan.md). host: an IPv4 address, else $VERIMAP_LAN_IP,
+# else the only private address (printed).
+demo-lan host="": build
+    scripts/demo-lan.sh "{{ host }}"
 
 # Guided phone test served from Windows itself, for WSL's NAT network
 # (docs/phone-test.md). Needs a finished `just build`, not the Nix shell.
 phone-test ip="":
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-test.ps1 {{ if ip == "" { "" } else { "-Ip " + quote(ip) } }}
 
-# Check the built map app on a phone plugged into this Windows computer
-# (docs/phone-check.md). Needs a finished `just build`, not the Nix shell.
-phone-check browser="app.vanadium.browser":
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Browser {{ quote(browser) }}
-
 # Run the guided camera test by itself on a phone plugged into this Windows
 # computer (docs/phone-check.md). The phone must be on the same Wi-Fi.
 phone-camera-check browser="app.vanadium.browser":
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Camera -Browser {{ quote(browser) }}
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-camera-check.ps1 -Browser {{ quote(browser) }}
 
 # Replay every saved phone test through odometry and the map core, and compare
 # with its baseline, on Windows (docs/replay-walks.md). Needs `just build`.
@@ -148,13 +116,6 @@ replay-walks *options:
 # (~/.config/verimap): mkcert if installed, else self-signed with openssl
 demo-lan-cert host:
     scripts/demo-lan.sh --cert "{{ host }}"
-
-# Browser end-to-end tests (desktop and mobile emulation) against a production build.
-# The shared-scene test starts target/debug/verimap-gateway on its own port.
-# projects: some of the Playwright projects, e.g. desktop-firefox (default: all)
-e2e *projects: build
-    cargo build --locked -p verimap-gateway
-    cd web && verimap-xvfb pnpm run e2e {{ prepend("--project=", projects) }}
 
 # Check that exact-match tool pairs agree: web (wasm-bindgen, Playwright)
 # and proofs (Lean, Aeneas, Rust); default: both
@@ -215,6 +176,7 @@ check-generated *parts:
 # Tests for the CI scripts and the rules the workflows must follow (docs/ci.md)
 ci-test:
     python3 scripts/ci_test.py
+    python3 scripts/merge_gate_test.py
 
 # Build the guide and searchable source reference for every workspace library
 docs:
@@ -228,12 +190,12 @@ docs-check: docs
     node web/scripts/test-site-unit.mjs
 
 # All available required checks
-verify: toolchain-check ci-test docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff e2e
+verify: toolchain-check ci-test docs-check fmt-check lint test test-wasm mutations coverage coverage-scope proof-gate-test check-generated audit proof-diff
 
 # Remove build output (keeps committed generated files and node_modules)
 clean:
     cargo clean
-    rm -rf web/dist web/src/wasm web/public/cesium web/test-results web/playwright-report
+    rm -rf web/src/wasm web/public/cesium
 
 [private]
 _nix:
@@ -287,6 +249,11 @@ test-room size="small" *options:
 # (crates/verimap-coverage/README.md).
 surface-coverage-bench:
     cargo run --release --locked -p verimap-coverage --example coverage_bench
+
+# Time checking and saving made-up scans of 300 thousand and 2 million splats
+# (docs/scan-format.md).
+scan-check-bench:
+    cargo run --release --locked -p verimap-scan --example scan_check
 
 # Build a 3D scan from a phone video or a folder of pictures with the graphics
 # card of this Windows computer (crates/verimap-scan-build/README.md). Run it

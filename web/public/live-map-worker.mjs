@@ -1,4 +1,4 @@
-// A new worker for each channel (and mode) keeps the live site separate from the demo journal.
+// A new worker for each channel (and mode) keeps their maps separate.
 import init, { LiveIngest, coreBuild } from './verimap_core.js';
 import {
   BUDGET,

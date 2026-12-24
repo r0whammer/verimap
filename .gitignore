@@ -7,11 +7,8 @@
 node_modules/
 __pycache__/
 *.profraw
-/web/dist/
 /web/public/cesium
 /web/src/wasm/
-/web/test-results/
-/web/playwright-report/
 
 /.worktrees*
 /.cache/

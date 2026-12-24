@@ -52,7 +52,7 @@ RULES: tuple[tuple[str, frozenset[str]], ...] = (
 CRATE_JOBS = frozenset({"code", "docs"})
 # These run when a crate below, or a workspace crate it depends on, changes.
 CRATE_ROOTS: dict[str, tuple[str, ...]] = {
-    "browser": ("verimap-wasm", "verimap-gateway"),
+    "browser": ("verimap-wasm",),
     "mutations": ("verimap-kernel", "verimap-domain", "verimap-protocol"),
     "proofs": ("verimap-kernel",),
 }
