@@ -261,8 +261,13 @@ pub fn find(
         )?;
         for (method, name, start) in STARTS {
             let path = colmap.try_out(name, frames, &points, start)?;
+            let enough = path.result.enough();
             if add(&mut tries, method, path, say) {
                 return choose(tries, &pictures.result);
+            }
+            // Other starts differ in where the pictures are, not in how many.
+            if !enough {
+                break;
             }
         }
         // Accepts only pairs that share many points, so it needs more pairs.
@@ -515,12 +520,13 @@ mod tests {
         let error = search(&room, true).unwrap_err().to_string();
         assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");
         assert!(error.contains("Walk slowly"), "{error}");
-        for method in ["learned-1", "learned-2", "learned-3", "strict"] {
+        for method in ["learned-1", "strict"] {
             room.finds(method, &part(3));
         }
         fs::remove_dir_all(room.0.path("work")).unwrap();
         let error = search(&room, false).unwrap_err().to_string();
         assert!(error.starts_with("Only 10 of 24 pictures"), "{error}");
+        assert!(!room.0.path("work/learned-2-path").exists());
         let pictures = Pictures {
             width: 1,
             height: 1,
