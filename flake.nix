@@ -51,16 +51,31 @@
         let
           pkgs = import nixpkgs { inherit system; };
           aeneasTools = aeneas.packages.${system};
-          # The Rust toolchain Charon is built with, plus rust-analyzer and the
-          # browser target. One compiler for native, WASM, and extraction.
-          rustToolchain = aeneas.inputs.charon.packages.${system}.rustToolchain.override (old: {
-            # llvm-tools: llvm-profdata and llvm-cov for `just coverage`.
-            extensions = (old.extensions or [ ]) ++ [
-              "rust-analyzer"
-              "llvm-tools"
-            ];
-            targets = (old.targets or [ ]) ++ [ "wasm32-unknown-unknown" ];
-          });
+          # The nightly Charon pins, from Charon's own rust-overlay: one
+          # compiler for native code, WASM, and extraction. Charon's package
+          # also carries rustc's internals for eight platforms (6 GB), which
+          # only Charon needs, so take just the components used here.
+          # `just toolchain-check` compares the two compilers.
+          charon = aeneas.inputs.charon;
+          rustBin =
+            (import nixpkgs {
+              inherit system;
+              overlays = [ (import charon.inputs.rust-overlay) ];
+            }).rust-bin;
+          rustDate = pkgs.lib.removePrefix "nightly-" (pkgs.lib.importTOML "${charon}/rust-toolchain")
+          .toolchain.channel;
+          rustToolchain =
+            extensions:
+            rustBin.nightly.${rustDate}.minimal.override {
+              extensions = [
+                "clippy"
+                "rustfmt"
+                # llvm-profdata and llvm-cov for `just coverage`.
+                "llvm-tools"
+              ]
+              ++ extensions;
+              targets = [ "wasm32-unknown-unknown" ];
+            };
           # Must equal the `wasm-bindgen` crate version in Cargo.lock
           # (checked by `just toolchain-check`).
           wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_126;
@@ -69,54 +84,99 @@
             withFirefox = true;
             withWebkit = true;
           };
-        in
-        {
-          default = pkgs.mkShell {
-            packages = [
-              aeneasTools.aeneas
-              aeneasTools.charon
-              rustToolchain
-              wasmBindgenCli
-              pkgs.nodejs_24
-              pkgs.pnpm_10
-              # Keep the software GL stack scoped to the browser tests.
-              (pkgs.writeShellScriptBin "verimap-xvfb" ''
-                export LIBGL_ALWAYS_SOFTWARE=1
-                export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
-                export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
-                export LD_LIBRARY_PATH=${
-                  pkgs.lib.makeLibraryPath [
-                    pkgs.libglvnd
-                    pkgs.mesa
-                  ]
-                }
-                exec ${pkgs.xvfb-run}/bin/xvfb-run -a "$@"
-              '')
-              pkgs.elan
-              pkgs.git
-              pkgs.just
-              pkgs.mdbook
-              pkgs.watchexec
-              pkgs.jq
-              # scripts/coverage_gate.py (standard library only).
-              pkgs.python3
-              pkgs.nixfmt
-              pkgs.pkg-config
-            ];
+
+          # What each shell adds. CI jobs enter the smallest one that has
+          # their tools; `default` has everything `just verify` needs.
+          common = [
+            pkgs.git
+            pkgs.just
+            pkgs.jq
+            # Gate scripts (standard library only).
+            pkgs.python3
+          ];
+          code = common ++ [
+            wasmBindgenCli
+            pkgs.nodejs_24
+            pkgs.pnpm_10
+            pkgs.mdbook
+            pkgs.nixfmt
+            pkgs.pkg-config
+          ];
+          codeEnv = {
+            VERIMAP_WASM_BINDGEN_VERSION = wasmBindgenCli.version;
+            VERIMAP_PLAYWRIGHT_VERSION = pkgs.playwright-driver.version;
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+          };
+          browser = [
+            # Keep the software GL stack scoped to the browser tests.
+            (pkgs.writeShellScriptBin "verimap-xvfb" ''
+              export LIBGL_ALWAYS_SOFTWARE=1
+              export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
+              export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+              export LD_LIBRARY_PATH=${
+                pkgs.lib.makeLibraryPath [
+                  pkgs.libglvnd
+                  pkgs.mesa
+                ]
+              }
+              exec ${pkgs.xvfb-run}/bin/xvfb-run -a "$@"
+            '')
+          ];
+          browserEnv = {
+            PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsers;
+          };
+          # The aeneas program alone. Its package also refers to every OCaml
+          # library it was built with (3 GB).
+          aeneasProgram = pkgs.runCommand "aeneas-program" { } ''
+            install -D ${aeneasTools.aeneas}/bin/aeneas $out/bin/aeneas
+          '';
+          proofs = common ++ [
+            aeneasProgram
+            aeneasTools.charon
+            pkgs.elan
+          ];
+          proofsEnv = {
             AENEAS_SOURCE = aeneas.outPath;
             # Locked Git revision of Aeneas; proofs/lakefile.toml must pin the same rev.
             AENEAS_REV = aeneas.rev;
-            VERIMAP_WASM_BINDGEN_VERSION = wasmBindgenCli.version;
-            VERIMAP_PLAYWRIGHT_VERSION = pkgs.playwright-driver.version;
-            PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsers;
-            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
-            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
-            # On stderr, so `nix develop --command ...` output stays clean.
-            shellHook = ''
-              echo "VeriMap dev shell: Rust $(rustc --version | cut -d' ' -f2-) / Charon / Aeneas / Node $(node --version) / pnpm $(pnpm --version)" >&2
-              echo "Aeneas rev: $AENEAS_REV (Lean version pinned in proofs/lean-toolchain)" >&2
-            '';
           };
+        in
+        {
+          # CI: Rust and web checks without a browser.
+          code = pkgs.mkShell (codeEnv // { packages = code ++ [ (rustToolchain [ ]) ]; });
+
+          # CI: browser tests.
+          browser = pkgs.mkShell (
+            codeEnv // browserEnv // { packages = code ++ browser ++ [ (rustToolchain [ ]) ]; }
+          );
+
+          # CI: model extraction and Lean proofs. Charon brings its own Rust.
+          proofs = pkgs.mkShell (proofsEnv // { packages = proofs; });
+
+          default = pkgs.mkShell (
+            codeEnv
+            // browserEnv
+            // proofsEnv
+            // {
+              packages =
+                code
+                ++ browser
+                ++ proofs
+                ++ [
+                  (rustToolchain [
+                    "rust-analyzer"
+                    "rust-src"
+                  ])
+                  pkgs.watchexec
+                ];
+              # On stderr, so `nix develop --command ...` output stays clean.
+              shellHook = ''
+                echo "VeriMap dev shell: Rust $(rustc --version | cut -d' ' -f2-) / Charon / Aeneas / Node $(node --version) / pnpm $(pnpm --version)" >&2
+                echo "Aeneas rev: $AENEAS_REV (Lean version pinned in proofs/lean-toolchain)" >&2
+              '';
+            }
+          );
         }
       );
     };
