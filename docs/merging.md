@@ -48,8 +48,8 @@ saved data, add it to the list in the same pull request.
 
 ## Approve as the owner
 
-Open the pull request on your phone, tap **Labels** and tick `owner-approved`.
-Wait until `merge-gate` turns green. Then you or an agent can merge it.
+Open the pull request, on your phone or PC, and add the label `owner-approved`.
+Once `merge-gate` turns green, you or an agent can merge it.
 
 A new push ends the approval. To approve again, the label has to be taken off
 and set again; agents take it off when they push. If `scope` is red too, it
@@ -157,12 +157,13 @@ merges the repair and switches it on again.
 
 ## How it runs
 
-`merge-gate.yml` starts after every push to a pull request, every change of its
-labels, every new review status and every label change on an issue. It always
-uses the script on `main`, never the pull request's version, and never fetches
-the pull request's code. It answers for all open pull requests at once and
-writes each answer as a status of the newest commit. If it cannot read a pull
-request, the status is an error, which also blocks merging.
+`merge-gate.yml` starts when `coverage-scope.yml` finishes, which runs on every
+push to a pull request and every change of its labels. It also starts on every
+new review status and every label change on an issue. It always uses the script
+on `main`, never the pull request's version, and never fetches the pull
+request's code. It answers for all open pull requests at once and writes each
+answer as a status of the newest commit. If it cannot read a pull request, the
+status is an error, which also blocks merging.
 
 It does not use `pull_request_target`, the usual event for this. GitHub now
 [blocks that event by default](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)
