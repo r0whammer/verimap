@@ -413,6 +413,61 @@ fn edits_require_the_current_revision() {
 }
 
 #[test]
+fn moving_a_marker_keeps_its_label() {
+    let mut a = authority();
+    let m = add_marker(&mut a, "Gate");
+    let to = |x_m| Command::EditMarker {
+        id: m.clone(),
+        base_revision: 1,
+        label: None,
+        position: Some((point(x_m, 6), Placement::GroundPlane)),
+    };
+    // A move that is refused leaves the marker where it was.
+    assert_rejected(&mut a, to(101));
+    a.submit(to(5)).unwrap();
+    let (revision, marker) = a.store().annotation(&m).unwrap();
+    assert_eq!(revision, 2);
+    assert_eq!(marker.label(), "Gate");
+    assert_eq!(marker.position(), &point(5, 6));
+}
+
+#[test]
+fn undo_restores_lines_and_areas() {
+    for closed in [false, true] {
+        let mut a = authority();
+        let put = |target, x| Command::PutPath {
+            target,
+            label: "Boundary".into(),
+            closed,
+            vertices: vec![point(0, 0), point(0, 1), point(x, 0)],
+        };
+        let undo = |base_revision| Command::UndoAnnotation {
+            id: id("op:1"),
+            base_revision,
+        };
+        a.submit(put(None, 1)).unwrap();
+        let original = a.store().annotation(&id("op:1")).unwrap().1.clone();
+        a.submit(put(Some((id("op:1"), 1)), 2)).unwrap();
+        a.submit(undo(2)).unwrap();
+        assert_eq!(a.store().annotation(&id("op:1")), Some((3, &original)));
+
+        // Undoing a deletion brings the shape back under a new id.
+        a.submit(Command::DeleteAnnotation {
+            id: id("op:1"),
+            base_revision: 3,
+        })
+        .unwrap();
+        a.submit(undo(4)).unwrap();
+        assert!(a.store().annotation(&id("op:1")).is_none());
+        let copy = a.store().annotation(&id("op:2")).unwrap().1;
+        assert_eq!(copy.label(), original.label());
+        assert_eq!(copy.closed(), closed);
+        assert!(copy.vertices().eq(original.vertices()));
+        assert_eq!(&replay(site(), 1, a.journal()).unwrap(), a.store());
+    }
+}
+
+#[test]
 fn path_bounds_revisions_and_replay() {
     let mut a = authority();
     let put = |base: Option<u64>, x, closed| Command::PutPath {
