@@ -118,27 +118,39 @@ fn up(placed: &[Placed]) -> Vec3 {
     times(up, dot(up, top).signum())
 }
 
-fn fastest(placed: &[Placed]) -> f64 {
+/// Distances between pictures that follow each other.
+fn steps(placed: &[Placed]) -> Vec<f64> {
     let step = |[a, b]: &[Placed; 2]| length(minus(a.position, b.position));
-    let steps: Vec<f64> = placed.array_windows().map(step).collect();
-    let usual = median(steps.iter().copied()).max(1e-9);
-    let stretches = steps.windows(steps.len().clamp(1, 12));
-    let middles = stretches.map(|stretch| median(stretch.iter().copied()));
-    middles.fold(0.0, f64::max) / usual
+    placed.array_windows().map(step).collect()
 }
 
+fn usual_step(placed: &[Placed]) -> f64 {
+    median(steps(placed)).max(1e-9)
+}
+
+fn fastest(placed: &[Placed]) -> f64 {
+    let steps = steps(placed);
+    let stretches = steps.windows(steps.len().clamp(1, 12));
+    let middles = stretches.map(|stretch| median(stretch.iter().copied()));
+    middles.fold(0.0, f64::max) / usual_step(placed)
+}
+
+/// Compares each picture with the middle of up to four before and as many after
+/// it. So the first and the last one cannot be judged.
 fn misplaced(placed: &[Placed]) -> Vec<String> {
     let off: Vec<f64> = placed
         .iter()
         .enumerate()
         .map(|(index, frame)| {
-            let around = placed.iter().take(index + 5).skip(index.saturating_sub(4));
+            let side = index.min(placed.len() - 1 - index).min(4);
+            let around = placed.iter().skip(index - side).take(2 * side + 1);
             let middle = |axis: fn(&Vec3) -> f64| median(around.clone().map(|f| axis(&f.position)));
             let middle = [middle(|p| p[0]), middle(|p| p[1]), middle(|p| p[2])];
             length(minus(frame.position, middle))
         })
         .collect();
-    let far = 4.0 * at_share(off.iter().copied(), 0.9);
+    // On an even path the usual distance is nearly zero.
+    let far = (4.0 * at_share(off.iter().copied(), 0.9)).max(usual_step(placed));
     let all = placed.iter().zip(off);
     all.filter(|(frame, off)| *off > far || frame.points < 30)
         .map(|(frame, _)| frame.name.clone())
@@ -527,6 +539,17 @@ pub mod tests {
         );
         assert!(!check.wrong());
         assert!(check.doubts().join(" ").contains("contradict the path"));
+    }
+
+    #[test]
+    fn the_ends_of_an_even_path_are_not_misplaced() {
+        let mut walk = Walk::new(40);
+        for (index, frame) in walk.frames.iter_mut().enumerate() {
+            frame.position = [index as f64 * 0.1, 0.0, 0.0];
+        }
+        assert!(misplaced(&walk.frames).is_empty());
+        walk.frames[1].position[1] = 0.5;
+        assert_eq!(misplaced(&walk.frames), ["000002.jpg"]);
     }
 
     #[test]

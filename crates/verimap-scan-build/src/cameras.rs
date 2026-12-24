@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -118,17 +118,24 @@ impl Colmap<'_> {
 
     /// Finds the camera positions from matched points. Finding nothing is a
     /// result, not a failure.
-    fn map(&self, place: &Place, base: &str, command: &str) -> Result<(), Problem> {
+    fn map(&self, place: &Place, base: &Path, command: &str) -> Result<(), Problem> {
         let sparse = place.folder.join("sparse");
         fs::create_dir(&sparse).map_err(at(&sparse))?;
+        // The mapper writes to its database, and finished steps never change.
+        let own = place.folder.join("mapper");
+        fs::create_dir(&own).map_err(at(&own))?;
+        files::copy(base, &own.join("database.db"))?;
         let text = format!(
-            "{command} --database_path {base} --image_path pictures/images \
+            "{command} --database_path {} --image_path pictures/images \
              --output_path {} --default_random_seed {SEED}",
+            place.arg("mapper/database.db"),
             place.arg("sparse")
         );
-        match self.run(place, &text, Vec::new()) {
+        let done = self.run(place, &text, Vec::new());
+        files::remove(&own)?;
+        match done {
             Err(Problem::ToolFailed { code: Some(1), .. }) if files::size(&sparse) == 0 => Ok(()),
-            result => result,
+            done => done,
         }
     }
 
@@ -142,8 +149,9 @@ impl Colmap<'_> {
     ) -> Result<Done<Check>, Problem> {
         self.stages.run(name, &[&points.key, settings], |place| {
             let command = format!("mapper {settings}");
-            self.map(place, &points.arg("database.db"), &command)?;
-            let base = Database::read(&points.folder.join("database.db"))?;
+            let base = points.folder.join("database.db");
+            self.map(place, &base, &command)?;
+            let base = Database::read(&base)?;
             check(frames, &place.folder.join("sparse"), &base)
         })
     }
@@ -152,13 +160,14 @@ impl Colmap<'_> {
     /// the global mapper. False if that found nothing to go by.
     fn sort_out(&self, points: &Done<()>) -> Result<Done<bool>, Problem> {
         self.stages.run("sorted-points", &[&points.key], |place| {
-            self.map(place, &points.arg("database.db"), "global_mapper")?;
+            let base = points.folder.join("database.db");
+            self.map(place, &base, "global_mapper")?;
             let sparse = place.folder.join("sparse");
             let Some((model, _)) = read_models(&sparse)?.into_iter().next() else {
                 return Ok(false);
             };
             let copy = place.folder.join("database.db");
-            fs::copy(points.folder.join("database.db"), &copy).map_err(at(&copy))?;
+            files::copy(&base, &copy)?;
             let mut base = Database::change(&copy)?;
             let wrong = contradictions(&read_frames(&model)?, &read_lens(&model)?, &base)?;
             base.drop_pairs(&wrong)?;

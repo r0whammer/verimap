@@ -303,17 +303,20 @@ fn plain(line: &str) -> String {
     shown.trim().into()
 }
 
-/// How far a tool is, from lines like "Processed file [12/259]" and
-/// "Registering image #7 (num_reg_frames=17)".
+/// How far a tool is, from lines like "Processed file [12/259]", "Registering
+/// image #7 (num_reg_frames=17)" and "step   8601/30000 ( 28%)".
 fn count(line: &str) -> Option<String> {
     let number = |text: &str| text.trim().parse::<u64>().ok();
     if let Some((_, placed)) = line.split_once("num_reg_frames=") {
         let placed = number(placed.trim_end_matches(')'))?;
         return Some(format!(", {placed} pictures placed"));
     }
-    let (_, inside) = line.rsplit_once('[')?;
-    let (inside, _) = inside.split_once(']')?;
-    let (done, all) = inside.split_once('/')?;
+    let steps = if let Some(step) = line.strip_prefix("step ") {
+        step.split_whitespace().next()?
+    } else {
+        line.rsplit_once('[')?.1.split_once(']')?.0
+    };
+    let (done, all) = steps.split_once('/')?;
     Some(format!(", {} of {}", number(done)?, number(all)?))
 }
 
@@ -470,6 +473,11 @@ mod tests {
             ("I2026] Processed file [12/259]", Some(", 12 of 259")),
             ("#253 (num_reg_frames=17)", Some(", 17 pictures placed")),
             ("(num_reg_frames=many)", None),
+            (
+                "step   8601/30000 ( 28%)  splats 300000",
+                Some(", 8601 of 30000"),
+            ),
+            ("step ", None),
             ("[a/b]", None),
             ("[1/b]", None),
             ("[12]", None),
