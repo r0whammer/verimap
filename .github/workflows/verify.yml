@@ -1,9 +1,8 @@
-# The same checks as `just verify`, in the pinned Nix dev shell: toolchain
-# pairs, formatting, lint (native and wasm32), Rust and web tests, fresh
-# generated Lean model/schemas/types, Lean proofs and the axiom audit, the
-# proof inventory and its regression gate against the base revision, and
-# browser end-to-end tests. Adapted from VeriPacket's workflow (baseline
-# f549faa3), with its action pins.
+# The checks behind `just verify`, split into jobs so that a pull request or a
+# push to main runs only those it can affect. nightly.yml runs all of them.
+# docs/ci.md lists the jobs, and how to add or remove one.
+#
+# `summary` always reports. It is the check to make required.
 name: verify
 
 on:
@@ -11,6 +10,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,146 +19,222 @@ defaults:
   run:
     shell: bash
 
+# A new push replaces the running checks of its own pull request. Runs on main
+# are kept: each covers only the changes of its own push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  # Export of the few dev-shell paths no public cache has (the pinned Aeneas
-  # build), saved with actions/cache and keyed on flake.lock.
-  NIX_LOCAL_CACHE: /home/runner/.cache/nix-local
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  # Which jobs the changed files need (scripts/ci.py). Shared or unknown files
+  # need all of them, and so does any event other than a push or pull request.
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.plan.outputs.code }}
+      browser: ${{ steps.plan.outputs.browser }}
+      mutations: ${{ steps.plan.outputs.mutations }}
+      docs: ${{ steps.plan.outputs.docs }}
+      proofs: ${{ steps.plan.outputs.proofs }}
     steps:
-      # The dev shell (mostly Charon's pinned Rust toolchain) plus Lean and
-      # Mathlib's build cache do not fit in the runner's default free space;
-      # drop preinstalled SDKs this job never uses.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      # Full history: the coverage gate diffs against the PR base (or the
-      # previous main commit) to find new lines and scope changes, and the
-      # proof-regression gate reads the base revision.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the jobs
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci.py plan --event "$EVENT" --before "$BEFORE"
 
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+  # Checks of committed files that need no build. They run on every change.
+  gates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
-          # hacl.cachix.org: Charon and its Rust toolchain, published by
-          # upstream CI.
-          extra_nix_config: |
-            accept-flake-config = true
-            extra-substituters = https://hacl.cachix.org
-            extra-trusted-public-keys = hacl.cachix.org-1:FzsZ2xsByOwKwIWNPII7yMOelJNDZ12mDAj3d1eGX0c=
-            # Daemon-level: http2 is restricted, so a client flag is not enough.
-            # See docs/adr/0001-toolchain.md (Binary cache downloads).
-            http2 = false
-            fallback = true
-
-      - name: Restore locally built Nix paths
-        id: nix-local
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.NIX_LOCAL_CACHE }}
-          key: nix-local-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-
-      # Fetch the paths' dependencies from public caches, then import the
-      # unsigned export (allowed because install-nix-action makes this user a
-      # trusted Nix user). On any failure the next step just rebuilds them.
-      - name: Import locally built Nix paths
-        if: steps.nix-local.outputs.cache-hit == 'true'
-        run: |
-          nix-store --realise $(cat "$NIX_LOCAL_CACHE/refs.txt") > /dev/null \
-            && nix-store --import < "$NIX_LOCAL_CACHE/built.nar" \
-            || echo "::warning::cached Nix paths not imported; rebuilding"
-
-      # Fails if flake.lock does not match flake.nix instead of re-locking.
-      # The profile pins the dev shell's closure so it can be cached below.
-      - name: Build dev shell
-        run: |
-          nix develop --accept-flake-config --fallback --no-update-lock-file --profile "$RUNNER_TEMP/dev-profile" \
-            --command true
-
-      # Paths built on this runner carry no upstream signature. Export just
-      # those, in dependency order (nix-store -qR is topologically sorted),
-      # plus the list of their dependencies, which public caches serve.
-      - name: Export locally built Nix paths
-        if: steps.nix-local.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$NIX_LOCAL_CACHE" && cd "$NIX_LOCAL_CACHE"
-          nix path-info -r --sigs "$RUNNER_TEMP/dev-profile" \
-            | awk '!/cache\.nixos\.org-1:|hacl\.cachix\.org-1:/ { print $1 }' > unsigned.txt
-          nix-store -qR "$RUNNER_TEMP/dev-profile" | grep -xFf unsigned.txt > built.txt
-          nix-store -q --references $(cat built.txt) | sort -u | grep -vxFf built.txt > refs.txt
-          nix-store --export $(cat built.txt) > built.nar
-          cat built.txt
-          du -sh built.nar
-
-      - name: Locate the pnpm store
-        id: pnpm-store
-        run: echo "path=$(nix develop --accept-flake-config --fallback --no-update-lock-file --command pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
-
-      - name: Exact-match tool pairs
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just toolchain-check
-
-      # Reads only committed files (proofs/theorems.json stands in for the
-      # compiled proofs; the audit step below checks it is current), so it
-      # runs before the long builds. Its report, counts and changes by
-      # status, goes to the job summary.
-      - name: Proof inventory fixtures and regression gate vs base
+          fetch-depth: 0
+          persist-credentials: false
+      - name: CI scripts and workflow rules
+        run: python3 scripts/ci_test.py
+      # proofs/theorems.json stands in for the compiled proofs; the `proofs`
+      # job checks that it is current.
+      - name: Proof regression gate against the base
         env:
           VERIMAP_PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/proof-diff.sh
+      - name: Proof inventory and badges
+        if: success() || failure()
         run: |
-          nix develop --accept-flake-config --fallback --no-update-lock-file --command just proof-gate-test
-          nix develop --accept-flake-config --fallback --no-update-lock-file --command just proof-diff
+          python3 scripts/proof_inventory_test.py
+          scripts/check-badges.sh proofs lean
 
+  # Rust and web checks that need no browser.
+  code:
+    needs: plan
+    if: needs.plan.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#code --command bash -euo pipefail {0}
+    steps:
+      # Full history: the coverage gate looks for new lines since the base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/nix-shell
+        with:
+          shell: code
+      - name: Exact-match tool pairs
+        run: just toolchain-check web
       - name: Formatting
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just fmt-check
-
+        run: just fmt-check
       - name: Lint (clippy native and wasm32, tsc, ESLint)
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just lint
-
+        run: just lint
       - name: Rust and web tests
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test
-
-      - name: WASM replay fixtures in headless Chromium
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just test-wasm
-
-      # Writes the per-language summary (unit vs combined coverage, uncovered
-      # locations, scope changes, exceptions) to the job summary. Expanded
-      # exclusions are approved in the separate coverage-scope workflow.
+        run: just test
+      - name: Generated schemas and types are up to date
+        run: just check-generated schemas
+      # Writes unit and combined coverage, uncovered lines and exceptions to
+      # the job summary. The coverage-scope workflow approves new exclusions.
       - name: Coverage gates
         env:
-          COVERAGE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          COVERAGE_REQUIRE_BASE: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
+          COVERAGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          COVERAGE_REQUIRE_BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '1' || '0' }}
         run: |
           # A push that creates a branch has no previous commit (all zeros).
           if [[ "$COVERAGE_BASE" =~ ^0+$ ]]; then
             COVERAGE_BASE="$(git rev-parse HEAD^)"
           fi
           export COVERAGE_BASE
-          nix develop --accept-flake-config --fallback --no-update-lock-file --command just coverage
+          just coverage
 
-      - name: Generated model, schemas, and types are up to date
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just check-generated
+  # The old browser app, until it is removed (#147, #170).
+  browser:
+    name: browser (${{ matrix.engines }})
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Parts of about equal length; the slowest sets the time of a Rust or
+      # web pull request.
+      matrix:
+        include:
+          - engines: chromium
+            projects: desktop-chromium
+          - engines: mobile-firefox
+            projects: mobile-chromium desktop-firefox
+          - engines: webkit-wasm
+            projects: desktop-webkit
+            wasm: true
+    defaults:
+      run:
+        shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#browser --command bash -euo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix-shell
+        with:
+          shell: browser
+      - name: WASM replay fixtures in headless Chromium
+        if: matrix.wasm
+        run: just test-wasm
+      - name: Browser end-to-end tests
+        env:
+          PROJECTS: ${{ matrix.projects }}
+        run: just e2e $PROJECTS
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report-${{ matrix.engines }}
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
 
+  # Fresh random properties, and every kernel comparison mutated. Full runs
+  # try more mutations.
+  mutations:
+    needs: plan
+    if: needs.plan.outputs.mutations == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run bounded properties
+        run: |
+          export PROPTEST_RNG_SEED="$GITHUB_RUN_ID"
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED"
+          cargo test --locked -p verimap-kernel -p verimap-domain -p verimap-protocol
+      - name: Retain minimized regression cases
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proptest-regressions
+          path: |
+            crates/**/proptest-regressions/**
+            crates/**/*.proptest-regressions
+          if-no-files-found: ignore
+      - name: Check kernel comparisons
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]]; then
+            python3 scripts/mutations.py
+          else
+            python3 scripts/mutations.py --broad
+          fi
+
+  docs:
+    needs: plan
+    if: needs.plan.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#code --command bash -euo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix-shell
+        with:
+          shell: code
+      - name: Build guide, check links and require documented workspace library APIs
+        run: just docs-check
+
+  # Fresh Lean model of verimap-kernel, then every proof. Without a tool
+  # cache, building Charon and Aeneas adds about 20 minutes.
+  proofs:
+    needs: plan
+    if: needs.plan.outputs.proofs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: nix develop --accept-flake-config --fallback --no-update-lock-file .#proofs --command bash -euo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix-shell
+        with:
+          shell: proofs
+      - name: Exact-match tool pairs
+        run: just toolchain-check proofs
+      - name: Generated model is up to date
+        run: just check-generated model
       - name: Fetch Mathlib build cache
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just proofs-cache
-
+        run: just proofs-cache
       # Mathlib's build comes from `lake exe cache get`; the Aeneas Lean
       # library has no such cache, so keep its build output between runs.
       # Restored after the fetch above, which clones the package sources.
@@ -167,22 +243,21 @@ jobs:
         with:
           path: proofs/.lake/packages/aeneas/backends/lean/.lake/build
           key: aeneas-lean-${{ runner.os }}-${{ hashFiles('proofs/lean-toolchain', 'proofs/lake-manifest.json') }}
-
-      - name: Build guide, check links and require documented workspace library APIs
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just docs-check
-
       - name: Check proofs, audit axioms and placeholders, and the proof inventory
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just audit
+        run: just audit
 
-      - name: Browser end-to-end tests (Chromium desktop and mobile, Firefox, WebKit)
-        run: nix develop --accept-flake-config --fallback --no-update-lock-file --command just e2e
-
-      - name: Upload Playwright report
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  # Passes only if every job the plan asked for passed. always() matters: a
+  # skipped check would count as passed.
+  summary:
+    needs: [plan, gates, code, browser, mutations, docs, proofs]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: playwright-report
-          path: |
-            web/playwright-report
-            web/test-results
-          if-no-files-found: ignore
+          persist-credentials: false
+      - name: Check the results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci.py summary

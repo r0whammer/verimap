@@ -1,6 +1,8 @@
 # ADR 0001: Toolchain pins and the two nixpkgs
 
-Date: 2026-10-25. Status: accepted.
+Date: 2026-10-25. Status: accepted. [ADR 0005](0005-room-scanning-stack.md)
+narrows it: Nix is for proofs and CI, the app builds with stable Rust, and the
+web tools leave with the old web code.
 
 ## Context
 

@@ -1,0 +1,37 @@
+# Runs every check on main each night, including those that pull requests skip.
+# A failure opens one issue; while it is open, later failures are comments on it.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, so that two failing runs cannot both open an issue.
+concurrency:
+  group: nightly
+
+jobs:
+  checks:
+    uses: ./.github/workflows/verify.yml
+
+  report:
+    needs: checks
+    if: always() && needs.checks.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # lists the failed jobs
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci.py nightly-issue
