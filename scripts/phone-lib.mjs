@@ -347,12 +347,19 @@ export async function openBrowser(path, origin, flags = []) {
       "--remote-debugging-port=0",
       "--user-data-dir=" + profile,
       "--no-first-run",
+      // CI's Linux runners do not allow Chromium's sandbox. Only pages from
+      // this repository are opened there.
+      ...(process.env.CI && process.platform === "linux"
+        ? ["--no-sandbox"]
+        : []),
       ...flags,
       "about:blank",
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
   let failure;
+  let log = "";
+  child.stderr.on("data", (data) => (log = (log + data).slice(-2000)));
   child.once("error", (error) => (failure = error));
   let page;
   async function close() {
@@ -370,7 +377,7 @@ export async function openBrowser(path, origin, flags = []) {
     const portFile = join(profile, "DevToolsActivePort");
     for (let i = 0; !existsSync(portFile); i += 1) {
       if (failure) throw failure;
-      if (i > 100) throw Error("The browser did not start: " + path);
+      if (i > 100) throw Error(`The browser did not start: ${path}\n${log}`);
       await sleep(200);
     }
     const port = readFileSync(portFile, "utf8").split("\n")[0];

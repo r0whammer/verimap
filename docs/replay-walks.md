@@ -64,10 +64,11 @@ may differ slightly.
 
 ## Limits
 
-- **No real walk has been replayed yet.** The Pixel 4a session was a phone
-  lying still with its camera covered: it shows that real video decodes and
-  matches the phone clock (within 0.5 ms for 95 % of frames), not that
-  odometry works on real pictures.
+- **One real 5 m walk has been replayed, and odometry gave no distance for
+  it:** tracking was lost 5 times on the way. The replay repeated the same
+  counts and matched the main video to the phone clock within 0.5 ms for 95 %
+  of frames. With `--vo maxCorrectionDeg=8,minTracks=8` it estimated 5.70 m.
+  One walk is too little to choose settings by.
 - Replay is not a copy of the live session. The saved video is sharper than
   the streamed one, delays are fixed (100 ms per frame, 30 ms per estimate,
   1 s per depth frame), and live frame times carry the clock transfer error.

@@ -84,8 +84,9 @@ measured distance and stopping points limit the precision.
 
 ## Limits
 
-- On a physical phone it has run only [by itself](phone-check.md#camera-page),
-  not yet in a person's hand. `web/scripts/test-phone-test.mjs` runs
+- One person has completed it on a real phone
+  ([result](status.md)), and it runs there [by itself](phone-check.md#camera-page).
+  `web/scripts/test-phone-test.mjs` runs
   every step in headless Chromium with a fake camera, synthetic sensors and a
   synthetic lock.
 - It covers the capture path only. Map touch controls, safe areas and offline

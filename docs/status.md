@@ -463,21 +463,26 @@ Phone-path tracking: #63. Simulated LiDAR
   `.cache/phone-tests/`. The summary compares a measured walk with the
   experimental desktop odometry. Tested by `test-phone-test-unit.mjs` (step
   rules, uploads, storage limits, summary) and `test-phone-test.mjs`
-  (headless Chromium, synthetic camera, sensors and lock). On a real phone it has run only
-  by itself (above), **not yet in a person's hand**.
+  (headless Chromium, synthetic camera, sensors and lock). On a real phone it runs by
+  itself (above), and one person completed it indoors (below).
   `just phone-test` (#134) starts it from Windows with a pinned Node 24.18.1
   and a certificate per Wi-Fi address. Checked on Windows 11 up to serving
   the page on the Wi-Fi address, and a Pixel 4a loading the camera page over
-  Wi-Fi. The whole test in this form, with a person, is untested.
+  Wi-Fi. A person then ran the whole
+  test over Wi-Fi: 8 steps passed, GPS skipped, the call resumed after a
+  15.4 s lock. Live positions stopped after 115 s for an unknown reason. A
+  second, shortened run failed the lock step.
 - [Replaying saved walks](replay-walks.md) (#135): `just replay-walks` decodes
   the saved video frame by frame and runs the live odometry controller,
   estimator and Rust session on a simulated clock, then compares distance,
   drift, losses and mapped cells with a stored baseline. A rendered 3 m walk
   recorded with `MediaRecorder` gave 2.94 m and 88 cells, identically in
   three runs with depth on WebGPU; too few corners (`--vo maxCorners=8`) is
-  reported as worse. A real Pixel 4a session decoded and matched the phone
-  clock within 0.5 ms for 95 % of frames, but its camera was covered.
-  **No real walk has been replayed yet.**
+  reported as worse. Two real guided tests (Android, Chrome 159, commit
+  7823fcd, 2026-12-23) replay with the same counts each time, and their first
+  videos match the phone clock within 0.5 ms for 95 % of frames. **Odometry
+  gave no distance for the real 5 m walk**, live or replayed: tracking was
+  lost 5 times on the way, 4 of them just over the 4° orientation limit.
 - Live phone sensors ([contract v1](live-sensors.md)): `camera.html` also
   sends motion (≤ 60 Hz), orientation as `T_enu_from_device` quaternions
   (≤ 30 Hz) and GPS on a `verimap-sensors` data channel, dropping motion
