@@ -215,6 +215,7 @@ check-generated *parts:
 # Tests for the CI scripts and the rules the workflows must follow (docs/ci.md)
 ci-test:
     python3 scripts/ci_test.py
+    python3 scripts/merge_gate_test.py
 
 # Build the guide and searchable source reference for every workspace library
 docs:

@@ -20,6 +20,7 @@ affect (`.github/workflows/verify.yml`). Every night all checks run on `main`
 | Guide, its links, Rust API docs, rendered docs pages | `docs` | docs, guide, Rust | yes |
 | Generated Lean model, all proofs, axiom audit | `proofs` | `crates/verimap-kernel`, `proofs/` | yes |
 | New coverage exclusions need a label | `scope` in `coverage-scope.yml` | every pull request | no, it compares with a base |
+| May it be merged ([merging](merging.md)) | `merge-gate.yml`, which runs from `main` | every open pull request | no |
 
 A file that is shared (`Cargo.lock`, `flake.nix`, `justfile`, `.github/`, most
 of `scripts/`) or that no rule knows runs every job. For a change inside
@@ -30,8 +31,9 @@ new crate needs no entry. The rules are in [`scripts/ci.py`](../scripts/ci.py).
 
 `summary` reports on every pull request, also when jobs were skipped. It fails
 if any job the plan asked for failed, was cancelled or was skipped, or if the
-plan itself failed. Make it and `scope` required in the repository's rules;
-the other jobs may be skipped and should not be.
+plan itself failed. Make it, `scope` and `merge-gate` required in the
+repository's rules ([how](merging.md#settings)); the other jobs may be skipped
+and should not be.
 
 ## Nightly failures
 

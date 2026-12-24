@@ -2,7 +2,8 @@
 
 Date: 2026-10-25. Status: accepted. [ADR 0005](0005-room-scanning-stack.md)
 narrows it: Nix is for proofs and CI, the app builds with stable Rust, and the
-web tools leave with the old web code.
+web tools leave with the old web code. Updated 2026-12-24: the Rust toolchain
+is now assembled from its parts (#145).
 
 ## Context
 
@@ -23,9 +24,13 @@ offers wasm-bindgen-cli up to 0.2.104 and Playwright 1.54.
   version (`scripts/init-proofs.sh` copies it from the Aeneas source).
   `proofs/lake-manifest.json` resolves to the same package revisions as
   VeriPacket's.
-- Use Charon's exact toolchain (`aeneas.inputs.charon.packages.*.rustToolchain`)
-  with `rust-analyzer` and the `wasm32-unknown-unknown` target added. It is
-  the only application compiler.
+- Use the Rust nightly that Charon pins, for native code, WASM and extraction.
+  `flake.nix` reads its date from Charon's `rust-toolchain` file and takes it
+  from Charon's own rust-overlay, with only the parts used here: `clippy`,
+  `rustfmt`, `llvm-tools` and the `wasm32-unknown-unknown` target, plus
+  `rust-analyzer` and `rust-src` in the default shell. Until #145 this was
+  Charon's own package, which also carries 6 GB of compiler internals. Charon
+  still runs that copy, so `just toolchain-check` compares the two.
 - Add a root `nixpkgs` input for general and web tools, separate from
   `aeneas/nixpkgs` so a proof-toolchain upgrade does not force web tool
   changes and vice versa. It was locked at bootstrap to `643809054d65`

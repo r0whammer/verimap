@@ -60,6 +60,8 @@ jobs:
           persist-credentials: false
       - name: CI scripts and workflow rules
         run: python3 scripts/ci_test.py
+      - name: Merge gate
+        run: python3 scripts/merge_gate_test.py
       # proofs/theorems.json stands in for the compiled proofs; the `proofs`
       # job checks that it is current.
       - name: Proof regression gate against the base
