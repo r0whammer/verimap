@@ -44,12 +44,14 @@ try {
 
     $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
     Invoke-Checked $adb @('-s', $Serial, 'install', '-r', "$apk")
+    # The first start creates the scan folder. The app looks into it again each
+    # time Open is chosen.
+    Invoke-Checked $adb @('-s', $Serial, 'shell', 'am', 'start', '-W', '-n', "$package/.MainActivity")
     $folder = "/sdcard/Android/data/$package/files/scans"
     foreach ($scan in $Scans) {
         $view = [IO.Path]::ChangeExtension($scan, '.view.json')
-        Invoke-Checked $adb @('-s', $Serial, 'push', $scan, "$folder/")
         if (Test-Path $view) { Invoke-Checked $adb @('-s', $Serial, 'push', $view, "$folder/") }
+        Invoke-Checked $adb @('-s', $Serial, 'push', $scan, "$folder/")
     }
-    Invoke-Checked $adb @('-s', $Serial, 'shell', 'am', 'start', '-W', '-n', "$package/.MainActivity")
 }
 finally { Pop-Location }

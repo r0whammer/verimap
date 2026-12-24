@@ -1,0 +1,2 @@
+# Windows reads batch files reliably only with CRLF line endings.
+/android/gradlew.bat text eol=crlf
