@@ -445,6 +445,10 @@ mod tests {
         let confidence = [255, 255, 79, 80, 255, 0];
         let frame = load(&rules, 3, &depth, Some(&confidence));
         assert_eq!(read(&frame), [0.0, 0.0, 0.0, 3.9, FAR, 0.0]);
+        // Open space is not a surface, however even it is.
+        let mut frame = load(&rules, 160, &vec![9.0; 160 * 90], None);
+        assert!(frame.samples().all(|s| frame.measured(s) == FAR));
+        assert!(frame.samples().all(|s| frame.flat(s, &rules).is_none()));
     }
 
     #[test]
