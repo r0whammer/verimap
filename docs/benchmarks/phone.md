@@ -1,6 +1,7 @@
 # Phone benchmark procedure (manual)
 
-**Status: not yet run.** This page describes how to measure a physical
+**Status: not run, and no longer needed:** the Map app is being removed
+([status](../status.md#what-is-being-removed)). This page describes how to measure a physical
 phone. No phone result is recorded in this directory. Emulated devices in
 desktop Chromium do not count as phone measurements.
 
@@ -131,7 +132,7 @@ by the coarse `performance.memory` values that phone browsers report.
   arbitration.
 - USB tethering keeps the phone charging unless the host port is
   data-only; that can hide thermal throttling on battery.
-- The workload is the desktop reference load. The CLAUDE.md §11 mobile
+- The workload is the desktop reference load. The old mobile
   point-preview budget (25,000 points) applies to point previews, which this
   workload does not render.
 - A walk with live camera, GPS and motion (the Pixel 7 priority in #22) is a

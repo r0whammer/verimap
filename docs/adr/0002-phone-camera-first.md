@@ -1,6 +1,8 @@
 # ADR 0002: Phone camera + GNSS/IMU first; defer LiDAR
 
-Date: 2026-12-14. Status: accepted.
+Date: 2026-12-14. Status: **superseded** by
+[ADR 0005](0005-room-scanning-stack.md) on 2026-12-24. The simulator, the
+entity tracks and the surface chunks described here are being removed.
 
 ## Context
 

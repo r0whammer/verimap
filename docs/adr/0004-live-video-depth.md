@@ -1,6 +1,9 @@
 # ADR 0004: Desktop depth and pose from live phone video
 
-Date: 2026-12-15. Status: proposed (spike). Builds on [ADR 0002](0002-phone-camera-first.md).
+Date: 2026-12-15. Status: **superseded** by
+[ADR 0005](0005-room-scanning-stack.md) on 2026-12-24. It was a spike that
+built on [ADR 0002](0002-phone-camera-first.md). The code stays until
+[#170](https://github.com/r0whammer/verimap/issues/170) removes it.
 
 ## Context
 
@@ -13,7 +16,7 @@ already turns metric depth samples plus a camera pose into bounded 32 × 32
 chunk updates ([phone replay](../phone-replay.md)).
 
 The gap is spatial measurement from plain monocular video, on the desktop,
-locally, with no cloud. CLAUDE.md constraints apply. SLAM and VIO are
+locally, with no cloud. The project rules of that time apply. SLAM and VIO are
 external products that enter through an adapter, never domain code. Nothing
 is loaded at runtime from a CDN and nothing is sent as telemetry. A pixel
 without a depth measurement does not give a 3D point.
