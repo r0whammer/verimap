@@ -129,6 +129,7 @@ Run inside `nix develop`. Run `just` to list recipes.
 | `just demo-lan [ip] [app\|live]` | Serve the built app (or the live pairing server) over [local HTTPS](docs/demo-lan.md) on one explicit private address for phone testing; prints the phone URL and certificate-trust steps | yes |
 | `just phone-test [ip]` | On Windows: serve the live pages with a pinned Windows Node and open the [guided phone test](docs/phone-test.md). Run it after `just build` | yes, not yet with a phone |
 | `just phone-check [browser]` | On Windows: check the built map app on a [phone plugged in over USB](docs/phone-check.md): touch, rotation, lock, replay hash, offline. Run it after `just build` | yes |
+| `just phone-camera-check [browser]` | On Windows: run the [guided camera test by itself](docs/phone-check.md#camera-page) on that phone: live video, sensors, lock, recording | yes |
 | `just demo-lan-cert <ip>` | Create the HTTPS certificate outside the repository: mkcert local CA if installed, else self-signed (accept once) | yes |
 | `just fmt` / `just fmt-check` | Rust, Nix, and web formatting | yes |
 | `just lint` | Clippy (native and wasm32), `tsc -b`, ESLint | yes |

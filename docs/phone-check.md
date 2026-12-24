@@ -28,6 +28,34 @@ which git ignores.
 Any page error or request to another address also fails the check it happens
 in. Later checks are skipped if the app does not load.
 
+## Camera page
+
+```powershell
+just phone-camera-check   # also needs the phone on the same Wi-Fi
+```
+
+This runs the [guided phone test](phone-test.md) without a person, in about
+90 seconds. The phone opens `camera.html`; a headless Edge on the computer
+opens `live.html`. It stops at the first failure.
+
+| Check | What it does |
+| --- | --- |
+| Pair and connect | Opens the pairing link and starts a real video call over Wi-Fi |
+| Video on the desktop | At least 5 new frames/s from the phone's camera arrive |
+| Motion sensors | Real sensor data arrives and the desktop rejects none of it |
+| GPS | Passes on a fix, else skips after 20 s |
+| Rotate, hold still | The guide's own steps pass. Rotation is set by software |
+| Lock during the call | Screen off for 10 s: the desktop shows the pause, then new video |
+| Saved recording | Two videos, frame times and every sensor kind except GPS were stored |
+
+The walk step is always skipped. Browsers send orientation only when it
+changes. If a phone lying still sends too little within 10 s, the sensor step
+is skipped too, but only when both sensors are sending. The recording
+shows the room: it is deleted after a pass and kept in `.cache/phone-tests/`
+after a failure. Screenshots in `.cache/phone-checks/` also show the camera
+picture and stay until you delete them. Prop the phone up: flat on a desk its
+camera sees only black, which the check reports but accepts.
+
 ## How it connects
 
 `scripts/phone-check.ps1` downloads pinned Node and Android platform tools
@@ -36,6 +64,11 @@ its own `127.0.0.1`, so it needs no certificate, Wi-Fi or firewall change.
 The script drives the phone's normal browser through its DevTools
 connection. It clears only the site data of `http://127.0.0.1:4192`, closes
 its tab and restores the rotation settings when it ends.
+
+The camera check serves its pages the same way, on port 4193 with a
+self-signed certificate that only its own browser sessions accept. Video and
+sensors go over Wi-Fi. The computer connects out to the phone, so this does
+not test whether the firewall lets a phone load the page.
 
 ## Set up a phone once
 
@@ -49,14 +82,18 @@ its tab and restores the rotation settings when it ends.
    the icon left of the address, then **Permissions**, and allow **JavaScript
    JIT**. The setting applies to this address only and stays.
 
+5. For the camera check in Vanadium, set **Settings → Privacy and security →
+   WebRTC IP handling policy** to **Default public and private interfaces**.
+   The check allows the browser's camera and location permissions itself, and
+   they stay allowed.
+
 Vanadium is the default browser. For Chrome, run
 `just phone-check com.android.chrome` (not tried yet). Only one phone may be
 connected.
 
 ## Limits
 
-- It covers the map app, not the camera page. Walking, GPS movement and depth
-  quality need the [guided phone test](phone-test.md).
+- Walking, GPS movement and depth quality need the [guided phone test](phone-test.md).
 - Touches come from DevTools and enter at the browser, not the touchscreen.
 - The frame rate counts page animation frames during a pan. It is not the
   [reference benchmark](benchmarks/README.md).

@@ -4,254 +4,35 @@
 // It drives the phone's own browser through the DevTools protocol, with real
 // touch input, rotation and screen lock. The phone loads the page from its
 // own loopback through `adb reverse`, so it needs no certificate or Wi-Fi.
-import { execFileSync } from "node:child_process";
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRun, openPhone, repo, sleep } from "./phone-lib.mjs";
 import { appFile, typeOf } from "./site.mjs";
 
 const [adbPath, browser = "app.vanadium.browser"] = process.argv.slice(2);
 if (!adbPath || !/^[\w.]+$/.test(browser))
   throw Error("Usage: node scripts/phone-check.mjs ADB [BROWSER_PACKAGE]");
 const PORT = 4192;
-const DEVTOOLS = 9334;
 const origin = `http://127.0.0.1:${PORT}`;
-const repo = fileURLToPath(new URL("..", import.meta.url));
 const dist = join(repo, "web", "dist");
 if (!existsSync(join(dist, "index.html")))
   throw Error('Run "just build" in the Nix shell first.');
 const fixture = JSON.parse(
   readFileSync(join(repo, "fixtures", "replay", "demo-seed-1.json"), "utf8"),
 );
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// --- Phone ---------------------------------------------------------------
-const run = (...args) =>
-  execFileSync(adbPath, args, { encoding: "utf8", timeout: 30_000 }).trim();
-const devices = run("devices")
-  .split("\n")
-  .slice(1)
-  .map((line) => line.trim().split(/\s+/))
-  .filter(([id]) => id);
-const ready = devices.filter(([, state]) => state === "device");
-if (ready.length !== 1)
-  throw Error(
-    devices.some(([, state]) => state === "unauthorized")
-      ? "Unlock the phone and allow USB debugging for this computer."
-      : `Expected one phone over USB, found ${ready.length}.`,
-  );
-const adb = (...args) => run("-s", ready[0][0], ...args);
-const shell = (command) => adb("shell", command);
-if (
-  !shell("pm list packages " + browser)
-    .split(/\s+/)
-    .includes("package:" + browser)
-)
-  throw Error(`${browser} is not installed on the phone.`);
-const setting = (name) => shell(`settings get system ${name}`);
-const saved = ["accelerometer_rotation", "user_rotation"].map((name) => [
-  name,
-  setting(name),
-]);
-const rotate = (quarter) => {
-  shell("settings put system accelerometer_rotation 0");
-  shell("settings put system user_rotation " + quarter);
-};
-const wake = () => shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard");
-
-// --- Page over DevTools --------------------------------------------------
-async function connect(target) {
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = () => reject(Error("DevTools connection refused."));
-  });
-  const waiting = new Map();
-  const problems = [];
-  let id = 0;
-  socket.onclose = () => {
-    for (const { reject } of waiting.values())
-      reject(Error("The phone's browser closed the page."));
-    waiting.clear();
-  };
-  socket.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    if (message.id) {
-      const call = waiting.get(message.id);
-      waiting.delete(message.id);
-      if (message.error) call?.reject(Error(message.error.message));
-      else call?.resolve(message.result);
-    } else if (message.method === "Runtime.exceptionThrown") {
-      const { exceptionDetails: e } = message.params;
-      problems.push(e.exception?.description ?? e.text);
-    } else if (
-      message.method === "Runtime.consoleAPICalled" &&
-      message.params.type === "error"
-    ) {
-      problems.push(
-        message.params.args.map((a) => a.value ?? a.description).join(" "),
-      );
-    } else if (message.method === "Network.requestWillBeSent") {
-      const { url } = message.params.request;
-      if (!/^(data|blob):/.test(url) && !url.startsWith(origin + "/"))
-        problems.push("External request: " + url);
-    }
-  };
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const own = ++id;
-      const timer = setTimeout(() => {
-        waiting.delete(own);
-        reject(Error(method + " timed out on the phone."));
-      }, 30_000);
-      const settle = (done) => (value) => {
-        clearTimeout(timer);
-        done(value);
-      };
-      waiting.set(own, { resolve: settle(resolve), reject: settle(reject) });
-      socket.send(JSON.stringify({ id: own, method, params }));
-    });
-  for (const domain of ["Page", "Runtime", "Network"])
-    await send(domain + ".enable");
-  const evaluate = async (fn, ...args) => {
-    const result = await send("Runtime.evaluate", {
-      expression: `(${fn})(...${JSON.stringify(args)})`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (result.exceptionDetails)
-      throw Error(
-        result.exceptionDetails.exception?.description ?? "Page error",
-      );
-    return result.result.value;
-  };
-  return { send, evaluate, problems, close: () => socket.close() };
-}
+const phone = openPhone(adbPath, browser);
+const { adb, shell, rotate, wake } = phone;
 
 let page;
 /* Functions passed to evaluate() run in the phone's page. */
 /* global document, innerWidth, innerHeight, requestAnimationFrame */
-async function until(what, fn, args = [], ms = 30_000) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const value = await page.evaluate(fn, ...args);
-    if (value) return value;
-    if (Date.now() > end) throw Error("Timed out waiting for " + what);
-    await sleep(200);
-  }
-}
-const text = (id) =>
-  page.evaluate(
-    (id) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? "",
-    id,
-  );
-const waitText = (id, wanted, ms) =>
-  until(
-    `${id} "${wanted}"`,
-    (id, wanted) =>
-      document
-        .querySelector(`[data-testid="${id}"]`)
-        ?.textContent.includes(wanted),
-    [id, wanted],
-    ms,
-  );
-
-const touch = (type, points) =>
-  page.send("Input.dispatchTouchEvent", {
-    type,
-    touchPoints: points.map(([x, y], id) => ({ x, y, id })),
-  });
-async function tapAt(x, y) {
-  await touch("touchStart", [[x, y]]);
-  await touch("touchEnd", []);
-}
-async function gesture(from, to, steps = 12) {
-  await touch("touchStart", from);
-  for (let i = 1; i <= steps; i += 1) {
-    await touch(
-      "touchMove",
-      from.map(([x, y], f) => [
-        x + ((to[f][0] - x) * i) / steps,
-        y + ((to[f][1] - y) * i) / steps,
-      ]),
-    );
-    await sleep(16);
-  }
-  await touch("touchEnd", []);
-}
-const taps = [];
-/** Taps an enabled button by its text and waits for the click it causes, as a
- * person would. Fails if something covers it. */
-async function tap(name) {
-  const point = await until(
-    "button " + name,
-    async (name) => {
-      const button = [...document.querySelectorAll("button")].find(
-        (b) =>
-          !b.disabled &&
-          b.getClientRects().length &&
-          (b.textContent.trim() === name ||
-            b.getAttribute("aria-label") === name),
-      );
-      if (!button) return null;
-      button.scrollIntoView({ block: "nearest" });
-      await new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      );
-      const r = button.getBoundingClientRect();
-      const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
-      const hit = document.elementFromPoint(x, y);
-      globalThis.tapped = undefined;
-      button.addEventListener(
-        "click",
-        () => (globalThis.tapped = performance.now()),
-        { once: true },
-      );
-      addEventListener("touchend", (e) => (globalThis.lifted = e.timeStamp), {
-        once: true,
-        capture: true,
-      });
-      return { x, y, covered: !(hit && button.contains(hit)) };
-    },
-    [name],
-  );
-  if (point.covered) throw Error(`Button "${name}" is covered or off screen.`);
-  await tapAt(point.x, point.y);
-  taps.push(
-    await until(
-      "the click on " + name,
-      () =>
-        globalThis.tapped && Math.max(1, globalThis.tapped - globalThis.lifted),
-      [],
-      5000,
-    ),
-  );
-}
-const setValue = (selector, value) =>
-  page.evaluate(
-    (selector, value) => {
-      const element = document.querySelector(selector);
-      Object.getOwnPropertyDescriptor(
-        Object.getPrototypeOf(element),
-        "value",
-      ).set.call(element, value);
-      element.dispatchEvent(
-        new Event(element.tagName === "SELECT" ? "change" : "input", {
-          bubbles: true,
-        }),
-      );
-    },
-    selector,
-    value,
-  );
+const until = (...args) => page.until(...args);
+const waitText = (...args) => page.waitText(...args);
+const tap = (...args) => page.tap(...args);
+const tapAt = (...args) => page.tapAt(...args);
+const gesture = (...args) => page.gesture(...args);
+const setValue = (...args) => page.setValue(...args);
 const speed = (value) => setValue(".speed select", value);
 const tick = () =>
   page.evaluate(() =>
@@ -325,99 +106,21 @@ await new Promise((resolve, reject) => {
 });
 
 // --- Checks --------------------------------------------------------------
-const out = join(
-  repo,
-  ".cache",
-  "phone-checks",
-  new Date().toISOString().replace(/[-:]/g, "").slice(0, 15),
+const { check, screenshot, fail, finish } = createRun(
+  "verimap-phone-check",
+  phone,
+  () => page?.problems ?? [],
 );
-mkdirSync(out, { recursive: true });
-const results = [];
-async function screenshot(name) {
-  const png = execFileSync(
-    adbPath,
-    ["-s", ready[0][0], "exec-out", "screencap", "-p"],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
-  writeFileSync(join(out, name + ".png"), png);
-}
-async function check(name, fn) {
-  if (results[0]?.status === "FAIL") return; // Nothing works without the app.
-  const started = Date.now();
-  const before = page?.problems.length ?? 0;
-  let status = "pass";
-  let detail;
-  try {
-    detail = (await fn()) ?? "";
-    const problems = page.problems.slice(before);
-    if (problems.length) throw Error("Page errors: " + problems.join("; "));
-  } catch (error) {
-    status = "FAIL";
-    detail = error.message.slice(0, 500);
-  }
-  await screenshot(
-    String(results.length + 1).padStart(2, "0") +
-      "-" +
-      name.toLowerCase().replace(/\W+/g, "-"),
-  ).catch(() => {});
-  results.push({ name, status, detail, ms: Date.now() - started });
-  console.log(
-    `${status}  ${name}${detail ? ": " + detail : ""} (${((Date.now() - started) / 1000).toFixed(1)} s)`,
-  );
-}
-
-let target;
 let info = {};
 try {
-  wake();
-  rotate(0);
-  shell(
-    `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${browser}`,
-  );
+  page = await phone.openTab(origin);
   adb("reverse", `tcp:${PORT}`, `tcp:${PORT}`);
-  adb("forward", `tcp:${DEVTOOLS}`, "localabstract:chrome_devtools_remote");
-  const devtools = `http://127.0.0.1:${DEVTOOLS}/json/`;
-  for (let i = 0; !target; i += 1) {
-    try {
-      target = await (
-        await fetch(devtools + "new?about:blank", {
-          method: "PUT",
-          signal: AbortSignal.timeout(5000),
-        })
-      ).json();
-    } catch (error) {
-      if (i >= 20)
-        throw Error(
-          "The phone's browser does not accept DevTools: " + error.message,
-        );
-      await sleep(500);
-    }
-  }
-  // Chromium browsers share one DevTools name: make sure this is the right one.
-  const version = await (
-    await fetch(devtools + "version", { signal: AbortSignal.timeout(5000) })
-  ).json();
-  if (version["Android-Package"] !== browser)
-    throw Error(
-      `DevTools answered for ${version["Android-Package"]}, not ${browser}. Close the other browser.`,
-    );
-  page = await connect(target);
-  await page.send("Page.bringToFront");
   // Every run starts like a first visit. Only this test origin is cleared.
   await page.send("Storage.clearDataForOrigin", {
     origin,
     storageTypes: "all",
   });
-  info = {
-    model: shell("getprop ro.product.model"),
-    os: `Android ${shell("getprop ro.build.version.release")}, build ${shell("getprop ro.build.version.incremental")}`,
-    browser: (await page.send("Browser.getVersion")).product,
-    battery: /temperature: (\d+)/.exec(shell("dumpsys battery"))?.[1] / 10,
-    commit: execFileSync("git", ["describe", "--always", "--dirty"], {
-      cwd: repo,
-      encoding: "utf8",
-    }).trim(),
-  };
+  info = await phone.describe(page);
   console.log(
     `${info.model}, ${info.os}, ${info.browser}, battery ${info.battery} °C\n`,
   );
@@ -641,12 +344,12 @@ try {
     return `${fps.fps.toFixed(0)} page frames/s, longest gap ${fps.worst.toFixed(0)} ms (no pass limit)`;
   });
   await check("Tap response", () => {
-    const sorted = [...taps].sort((a, b) => a - b);
+    const sorted = [...page.taps].sort((a, b) => a - b);
     const at = (q) =>
       sorted[
         Math.min(sorted.length - 1, Math.floor(q * sorted.length))
       ].toFixed(0);
-    return `${taps.length} taps, median ${at(0.5)} ms, slowest ${at(1)} ms (no pass limit)`;
+    return `${page.taps.length} taps, median ${at(0.5)} ms, slowest ${at(1)} ms (no pass limit)`;
   });
   await check("Start offline", async () => {
     // The first visit fills the cache; the page says so after a reload.
@@ -675,45 +378,17 @@ try {
     return `recovered at tick ${at}`;
   });
 } catch (error) {
-  results.push({ name: "Run", status: "FAIL", detail: error.message, ms: 0 });
-  console.log("FAIL  " + error.message);
+  fail(error);
 } finally {
-  writeFileSync(
-    join(out, "report.json"),
-    JSON.stringify(
-      { format: "verimap-phone-check", version: 1, ...info, results },
-      null,
-      2,
-    ) + "\n",
-  );
-  const quiet = (fn) => {
-    try {
-      fn();
-    } catch {
-      // Best effort: the phone may be unplugged.
-    }
-  };
   page?.close();
-  if (target)
-    await fetch(`http://127.0.0.1:${DEVTOOLS}/json/close/${target.id}`, {
-      signal: AbortSignal.timeout(3000),
-    }).catch(() => {});
-  for (const [name, value] of saved)
-    quiet(() =>
-      shell(
-        /^\d+$/.test(value)
-          ? `settings put system ${name} ${value}`
-          : `settings delete system ${name}`,
-      ),
-    );
-  quiet(() => adb("forward", "--remove", `tcp:${DEVTOOLS}`));
-  if (run("-s", ready[0][0], "reverse", "--list").includes(`tcp:${PORT}`))
-    quiet(() => adb("reverse", "--remove", `tcp:${PORT}`));
+  await phone.close();
+  try {
+    if (adb("reverse", "--list").includes(`tcp:${PORT}`))
+      adb("reverse", "--remove", `tcp:${PORT}`);
+  } catch {
+    // The phone may be unplugged.
+  }
   server.closeAllConnections();
   server.close();
 }
-const failed = results.filter((r) => r.status !== "pass").length;
-console.log(
-  `\n${results.length - failed} passed, ${failed} failed. Screenshots and report: ${out}`,
-);
-process.exitCode = failed ? 1 : 0;
+finish(info);

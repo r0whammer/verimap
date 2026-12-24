@@ -132,6 +132,11 @@ phone-test ip="":
 phone-check browser="app.vanadium.browser":
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Browser {{ quote(browser) }}
 
+# Run the guided camera test by itself on a phone plugged into this Windows
+# computer (docs/phone-check.md). The phone must be on the same Wi-Fi.
+phone-camera-check browser="app.vanadium.browser":
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/phone-check.ps1 -Camera -Browser {{ quote(browser) }}
+
 # Create the demo-lan certificate for host outside the repository
 # (~/.config/verimap): mkcert if installed, else self-signed with openssl
 demo-lan-cert host:
