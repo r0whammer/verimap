@@ -98,14 +98,20 @@ Two smaller gaps:
 - A changed description does not start the gate again. That is why the agent
   asks it once more right before merging.
 
-A second GitHub account for the agents, with write access but no say over
-settings, would close the main gap. Only the owner could then approve or change
-the rules, and the gate already works that way without a change. GitHub allows
-one free account of this kind per person. It costs no money and an estimated
-half hour: create it, invite it, and sign the agents in with it. It only helps
-if the owner's own login is also removed from every tool the agents use. A
-GitHub App would do the same, but its login expires every hour and needs a
-helper program.
+A second GitHub account for the agents would close the main gap, but only if
+all of this holds:
+
+- It has write access and no say over settings. Then only the owner can approve
+  or change the rules.
+- Its login has no `workflow` permission, so it cannot push changes to
+  `.github/workflows/`. A workflow on any branch can give itself the right to
+  write a passing `merge-gate` as GitHub Actions, and the ruleset would accept
+  it. Changes to workflows would then need the owner's login.
+- The owner's own login is removed from every tool the agents use.
+
+GitHub allows one free account of this kind per person. It costs no money and
+an estimated half hour. A GitHub App would do the same, but its login expires
+every hour and needs a helper program.
 
 **Recommendation: start without it.** Add the account before anyone else works
 here, or as soon as an agent breaks these rules.
