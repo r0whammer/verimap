@@ -1,4 +1,4 @@
-//! VeriMap's extracted kernel.
+//! VeriMap's extracted kernel (CI test for #145).
 //!
 //! Small, sequential, dependency-free guards and transitions that
 //! `verimap-domain` calls before it accepts a value into scene state: value
