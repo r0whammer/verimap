@@ -8,6 +8,7 @@ members = [
     "crates/verimap-sim",
     "crates/verimap-wasm",
     "crates/verimap-gateway",
+    "crates/verimap-testroom",
 ]
 
 [workspace.package]

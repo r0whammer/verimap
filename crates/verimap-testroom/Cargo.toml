@@ -1,0 +1,17 @@
+[package]
+name = "verimap-testroom"
+description = "A computer-generated room and phone walk with exact answers, for testing scans"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Compressed 8-bit photos and 16-bit depth, the form COLMAP and splat trainers
+# read. Pure Rust. Uncompressed files would take about twice the disk space.
+png = "0.18"
+
+[lints]
+workspace = true
