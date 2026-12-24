@@ -574,7 +574,13 @@ pub mod tests {
         let error = Database::read(&path).unwrap().rays(&LENS).unwrap_err();
         assert!(error.to_string().contains("no place"), "{error}");
         assert!(table(1, 2, &[0; 8]).is_ok());
-        for (rows, cols, bytes) in [(1, 2, 7), (2, 2, 8), (2, 1, 8), (u32::MAX, u32::MAX, 8)] {
+        for (rows, cols, bytes) in [
+            (1, 2, 7),
+            (1, 2, 9),
+            (2, 2, 8),
+            (2, 1, 8),
+            (u32::MAX, u32::MAX, 8),
+        ] {
             assert!(table(rows, cols, &vec![0; bytes]).is_err());
         }
     }

@@ -116,7 +116,10 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), Problem> {
 /// Tries for up to two seconds. A virus scanner or the search index may hold a
 /// new file open for a moment, and Windows then refuses to move it.
 fn patient(action: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    let refused = |result: &io::Result<()>| matches!(result, Err(error) if error.kind() == io::ErrorKind::PermissionDenied);
+    let refused = |result: &io::Result<()>| {
+        let error = result.as_ref().err().map(io::Error::kind);
+        error == Some(io::ErrorKind::PermissionDenied)
+    };
     let mut result = action();
     for _ in 0..20 {
         if !refused(&result) {
@@ -214,6 +217,13 @@ mod tests {
         };
         patient(twice).unwrap();
         assert_eq!(tries.get(), 3);
+        // Other errors do not go away by waiting.
+        let missing = || {
+            tries.set(tries.get() + 1);
+            Err(io::ErrorKind::NotFound.into())
+        };
+        assert!(patient(missing).is_err());
+        assert_eq!(tries.get(), 4);
     }
 
     #[test]

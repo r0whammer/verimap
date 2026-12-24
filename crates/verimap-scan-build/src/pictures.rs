@@ -651,7 +651,7 @@ mod tests {
     fn very_large_videos_are_refused_without_reading_them() {
         let temp = Temp::new("large");
         let file = temp.write("video.mp4", "x");
-        assert!(matches!(Source::open(&file), Ok(Source::Video(_))));
+        assert_eq!(Source::open(&file).unwrap().kind(), "video");
         // Takes no space: the file has a hole.
         let sparse = File::options().write(true).open(&file).unwrap();
         if cfg!(not(windows)) {

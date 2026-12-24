@@ -186,7 +186,8 @@ impl fmt::Display for Problem {
             ),
             Problem::Busy(path) => write!(
                 f,
-                "Another run is already building in {}. Wait for it, or choose another --out folder.",
+                "{} is locked, most likely by another run that is still building. Wait for it, or \
+                 choose another --out folder.",
                 path.display()
             ),
             Problem::File { path, error } => write!(f, "{}: {error}", path.display()),
@@ -241,7 +242,7 @@ mod tests {
             (tool("bang"), "error (0xc0000409). Its last words:\nbang"),
             (tool("CUDA out of memory"), "Close other programs"),
             (Problem::bad("Spirula", "no splats"), "cannot be used: no"),
-            (Problem::Busy("out".into()), "already building in out"),
+            (Problem::Busy("out".into()), "out is locked"),
             (at(Path::new("a.db"))(gone), "a.db: "),
         ] {
             let text = problem.to_string();

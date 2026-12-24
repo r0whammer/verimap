@@ -2,7 +2,7 @@
 //! leaves behind.
 
 use std::cell::RefCell;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -271,11 +271,9 @@ fn lock(out: &Path, work: &Path) -> Result<File, Problem> {
     fs::create_dir_all(work).map_err(at(work))?;
     let path = work.join("lock");
     let lock = File::create(&path).map_err(at(&path))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(Problem::Busy(out.into())),
-        Err(TryLockError::Error(error)) => Err(at(&path)(error)),
-    }
+    let busy = |_| Problem::Busy(out.into());
+    lock.try_lock().map_err(busy)?;
+    Ok(lock)
 }
 
 fn recording(kind: &'static str, sha256: String, bytes: u64, pictures: &Pictures) -> Recording {
