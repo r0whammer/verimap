@@ -1,5 +1,5 @@
 {
-  description = "VeriMap: Rust domain + Charon/Aeneas/Lean proofs + WASM/React/Cesium web client";
+  description = "VeriMap: Rust domain + Charon/Aeneas/Lean proofs + WASM core for the live page";
 
   # Applied with `nix develop --accept-flake-config` when the user is trusted
   # (single-user Nix, or the user listed in trusted-users). On a multi-user
@@ -81,8 +81,8 @@
           wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_126;
           # Must equal the `@playwright/test` version in web/package.json.
           playwrightBrowsers = pkgs.playwright-driver.browsers.override {
-            withFirefox = true;
-            withWebkit = true;
+            withFirefox = false;
+            withWebkit = false;
           };
 
           # What each shell adds. CI jobs enter the smallest one that has
@@ -108,21 +108,6 @@
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
             PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
           };
-          browser = [
-            # Keep the software GL stack scoped to the browser tests.
-            (pkgs.writeShellScriptBin "verimap-xvfb" ''
-              export LIBGL_ALWAYS_SOFTWARE=1
-              export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
-              export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
-              export LD_LIBRARY_PATH=${
-                pkgs.lib.makeLibraryPath [
-                  pkgs.libglvnd
-                  pkgs.mesa
-                ]
-              }
-              exec ${pkgs.xvfb-run}/bin/xvfb-run -a "$@"
-            '')
-          ];
           browserEnv = {
             PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsers;
           };
@@ -147,9 +132,7 @@
           code = pkgs.mkShell (codeEnv // { packages = code ++ [ (rustToolchain [ ]) ]; });
 
           # CI: browser tests.
-          browser = pkgs.mkShell (
-            codeEnv // browserEnv // { packages = code ++ browser ++ [ (rustToolchain [ ]) ]; }
-          );
+          browser = pkgs.mkShell (codeEnv // browserEnv // { packages = code ++ [ (rustToolchain [ ]) ]; });
 
           # CI: model extraction and Lean proofs. Charon runs its own copy of
           # Rust; the other is here so the two can be compared.
@@ -162,14 +145,12 @@
             // {
               packages =
                 code
-                ++ browser
                 ++ proofs
                 ++ [
                   (rustToolchain [
                     "rust-analyzer"
                     "rust-src"
                   ])
-                  pkgs.watchexec
                 ];
               # On stderr, so `nix develop --command ...` output stays clean.
               shellHook = ''

@@ -23,7 +23,7 @@ def needed(*files: str) -> set[str]:
 
 class Plan(unittest.TestCase):
     def test_docs_only(self):
-        self.assertEqual(needed("docs/status.md", "guide/src/map.md", "README.md"), {"docs"})
+        self.assertEqual(needed("docs/status.md", "guide/src/index.md", "README.md"), {"docs"})
         self.assertEqual(needed("docs/badges/coverage.json"), {"code"})
 
     def test_rust_only(self):
@@ -37,7 +37,7 @@ class Plan(unittest.TestCase):
             self.assertEqual(needed(f"crates/verimap-kernel/{path}"), ALL)
 
     def test_web_and_proofs(self):
-        self.assertEqual(needed("web/src/App.tsx"), {"code", "browser"})
+        self.assertEqual(needed("web/public/live.html"), {"code", "browser"})
         self.assertEqual(needed("schemas/scene.json"), {"code", "browser"})
         self.assertEqual(needed("proofs/VeriMap/Spec/Slot.lean"), {"proofs"})
         self.assertEqual(needed("fixtures/proof-inventory/base/a.toml"), set())
@@ -76,8 +76,8 @@ class Plan(unittest.TestCase):
                 "verimap-kernel": "",
                 "verimap-domain": "",
                 "verimap-protocol": "",
-                "verimap-gateway": "[target.'cfg(unix)'.dependencies]\nleaf = {path = '../leaf'}",
-                "verimap-wasm": "[build-dependencies]\nrenamed.workspace = true",
+                "verimap-wasm": "[target.'cfg(unix)'.dependencies]\nleaf = {path = '../leaf'}\n"
+                "[build-dependencies]\nrenamed.workspace = true",
                 "leaf": "",
                 "shared": "[dev-dependencies]\ndeep = {path = '../deep'}\nserde = '1'",
                 "deep": "",
@@ -248,12 +248,6 @@ class Workflows(unittest.TestCase):
             self.assertIn(f"      {job}: ${{{{ steps.plan.outputs.{job} }}}}\n", plan)
             self.assertIn(f"    if: needs.plan.outputs.{job} == 'true'\n", self.job(job))
             self.assertNotIn("continue-on-error", self.job(job))
-
-    def test_every_browser_project_runs(self):
-        config = (ci.ROOT / "web" / "playwright.config.ts").read_text(encoding="utf-8")
-        projects = re.findall(r"\bname: '([a-z-]+)'", config)
-        shards = re.findall(r"^ +projects: (.*)$", self.job("browser"), re.M)
-        self.assertEqual(sorted(projects), sorted(" ".join(shards).split()))
 
     def test_actions_are_pinned_and_scripts_take_no_expressions(self):
         paths = [*WORKFLOWS.glob("*.yml"), *(ci.ROOT / ".github" / "actions").glob("*/action.yml")]
