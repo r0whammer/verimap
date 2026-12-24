@@ -78,8 +78,9 @@ No single setting worked for both of the owner's rooms.
 | Time for cameras / scan | 1.6 min / 5.7 min | 18.7 min / 11 min |
 | Most graphics memory added | 0.4 GB / 2.1 GB | 1.5 GB / 3.5 GB |
 
-The memory for the cameras leaves out the global mapper, which was not measured
-on its own.
+The memory for the cameras is that of recognizing and matching points. COLMAP's
+global mapper added none for the office. For the garage it was not measured on
+its own.
 
 "Unseen" means every 8th frame, kept out of training and compared with the
 view of the scan from the same place. More is better, and an SSIM of 1 is
@@ -190,7 +191,7 @@ Room 1 with the best cameras, 15,000 steps, 1600 px, 136 training frames.
 | --- | --- |
 | Spirula's camera tracking (every video frame) | Lost track: placed 17 of 1347 frames in room 1 and 25 of 2184 in room 2 |
 | Spirula `sfm` with ALIKED and LightGlue | Stopped with an error (`gemm: weight is [1, 256] but out has 2199 columns`). Tried once |
-| [OOOSplat 0.9.2](https://github.com/ooolabdev/ooosplat) (Apache-2.0), exe `97f8c239846b6763ec801f00603b988f978a255b24a0641f40c6f78c9242cfc3` | A test run on room 1 was still going when this was written |
+| [OOOSplat 0.9.2](https://github.com/ooolabdev/ooosplat) (Apache-2.0), exe `97f8c239846b6763ec801f00603b988f978a255b24a0641f40c6f78c9242cfc3` | Runs COLMAP and Brush by itself. Room 1 took 15 minutes and 2.6 GB of graphics memory. It placed 193 of 474 frames (41%) and reported success without a warning. Its scan was not looked at. No gain over running the tools directly |
 
 ## How to record
 
