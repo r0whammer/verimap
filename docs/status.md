@@ -24,8 +24,8 @@ The direction is in [CLAUDE.md](../CLAUDE.md) and
 | Rooms on both devices, sent and built automatically | Not built | [Goal 3](https://github.com/r0whammer/verimap/milestone/10) |
 | Measuring and lasting notes | Not built. The old Rust rules for markers, lines, areas and undo will be reused | [Goal 4](https://github.com/r0whammer/verimap/milestone/11) |
 
-Merging: the owner approves every merge until
-[#146](https://github.com/r0whammer/verimap/issues/146) is closed.
+Merging: an agent may merge a small change once another agent has reviewed it.
+Everything else waits for the owner ([how it is decided](merging.md)).
 
 ## What stays
 

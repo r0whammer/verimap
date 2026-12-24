@@ -6,7 +6,7 @@ Work comes from [GitHub issues](https://github.com/r0whammer/verimap/issues). [C
 
 | Label | Meaning |
 | --- | --- |
-| `agent:auto` | An agent can finish this. It may also merge it, once [#146](https://github.com/r0whammer/verimap/issues/146) is done |
+| `agent:auto` | An agent can finish this. It may also merge it after another agent's review, unless protected files changed |
 | `agent:review` | An agent does the work, and the owner approves before merge |
 | `owner:session` | Needs the owner in person |
 | `area:` … | The part of the project. Agents avoid working in the same area at the same time |
