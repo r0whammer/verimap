@@ -104,7 +104,6 @@ Run inside `nix develop`. Run `just` to list every recipe.
 | `just proof-diff [base]` | Fail on unreviewed proof regressions |
 | `just check-generated` | Fail on stale or edited generated files |
 | `just ci-test` | Test the CI scripts, the workflow rules and the [merge gate](docs/merging.md) |
-| `just e2e [projects]` | Old browser tests, in all browsers or only some, such as `just e2e desktop-firefox` |
 | `just docs` / `just docs-check` | Build the guide and code reference, and check links |
 | `just verify` | All of the above checks, plus the old browser tests |
 
