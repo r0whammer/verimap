@@ -17,7 +17,7 @@ Walk around a room with a phone while the app shows what to look at and how well
 | App | One Rust app for Windows and Android, in `crates/verimap-app` | Trial #181. If it fails: one web viewer used in both apps |
 | Phone camera and AR | A thin Kotlin layer using ARCore | #158. If it fails: another way to track on the phone, tracking on the PC, or standard Android on the spare Pixel 4a |
 | Transfer | Recordings are saved on the phone and sent to the PC after the scan. The finished scan comes back | |
-| 3D building | Existing tools at pinned versions, run as separate programs | #149 chooses the tools |
+| 3D building | COLMAP and Spirula Studio at pinned versions, run as separate programs by `just scan` | #149: the tools are chosen, but the owner has not judged the first rooms yet |
 | PC | The same app receives recordings and runs the 3D tools. No separate server | |
 | Proofs | Lean, for the rules that protect saved scans and notes | |
 | Nix | Proofs and CI. Running the app must not need it | |

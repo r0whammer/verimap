@@ -46,6 +46,13 @@ from [ADR 0001](0001-toolchain.md) and is tested with both.
 When an issue closes, add its result here and update the stack in
 [CLAUDE.md](../../CLAUDE.md).
 
+**#149 so far:** the tools are chosen: COLMAP for the camera positions and
+Spirula Studio for the scan ([trial](../scan-tools.md)).
+[One command](../../crates/verimap-scan-build/README.md) runs them at pinned
+versions. Both of the owner's rooms were built, but the phone moved too fast
+for a scan to walk around in. The owner has not yet judged whether the rooms
+are recognizable.
+
 ## Why
 
 - One app gives both devices the same features without writing them twice.

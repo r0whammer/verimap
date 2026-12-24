@@ -16,7 +16,7 @@ The direction is in [CLAUDE.md](../CLAUDE.md) and
 
 | Part | State | Next step |
 | --- | --- | --- |
-| Turn a phone video into a 3D room | Not built. No real room has been reconstructed | [#149](https://github.com/r0whammer/verimap/issues/149) compares tools |
+| Turn a phone video into a 3D room | [`just scan`](../crates/verimap-scan-build/README.md) builds a 3D scan on the Windows PC with one command and says when not to trust it. The generated test room came out right. The [tools are chosen](scan-tools.md). Both of the owner's rooms were built with them, but from fast recordings: they are not good enough to walk around in, and the owner has not judged them yet | A slower recording ([#150](https://github.com/r0whammer/verimap/issues/150)). [#149](https://github.com/r0whammer/verimap/issues/149) waits for the owner |
 | Shared Rust app for Windows and Android | Not built | [#181](https://github.com/r0whammer/verimap/issues/181) is the trial |
 | AR tracking on the phone | Unknown. The browser reported "AR not found" on GrapheneOS; a native app has not been tried | [#158](https://github.com/r0whammer/verimap/issues/158) |
 | Fly, look down, walk in first person | Not built | [Goal 1](https://github.com/r0whammer/verimap/milestone/8) |

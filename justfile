@@ -293,5 +293,6 @@ surface-coverage-bench:
 # from WSL or Git Bash, not from the Nix shell.
 [positional-arguments]
 scan recording *options:
-    @recording="$(wslpath -wa "$1" 2>/dev/null || cygpath -wa "$1")" && shift && \
+    @convert=cygpath; if command -v wslpath > /dev/null; then convert=wslpath; fi; \
+    recording="$("$convert" -wa "$1")"; shift; \
     cargo.exe run --quiet --locked --release --target-dir target/windows -p verimap-scan-build -- "$recording" "$@"

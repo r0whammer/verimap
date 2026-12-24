@@ -232,6 +232,10 @@ speed, which is the main cause.
 
 ## Run it
 
+`just scan` does all of this with one command and chooses the method by itself:
+[`crates/verimap-scan-build`](../crates/verimap-scan-build/README.md). The
+scripts below are for comparing tools.
+
 The scripts in [`scripts/scan-trial`](../scripts/scan-trial) need Python 3.12
 with `numpy` 2.5.5, `opencv-python-headless` 5.1.0.95 and `scikit-image`
 0.26.0. Keep videos and results in the ignored `.cache` folder.
