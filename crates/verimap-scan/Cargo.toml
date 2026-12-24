@@ -1,0 +1,25 @@
+[package]
+name = "verimap-scan"
+description = "The saved scan format: checks a scan in full, then saves it completely or not at all"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Part of the app on Windows and Android. Every crate below was already in
+# Cargo.lock.
+[dependencies]
+# The proved rules for "older, same or newer" and for the next version number.
+verimap-kernel.workspace = true
+# The rules for a valid camera position and rotation.
+verimap-geometry = { path = "../verimap-geometry" }
+serde.workspace = true
+serde_json.workspace = true
+# SHA-256 of every file.
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true
