@@ -51,3 +51,77 @@ function Get-PinnedAdb {
         "https://dl.google.com/android/repository/platform-tools_r$adbVersion-win.zip" $adbSha256 'platform-tools' $dir
     Join-Path $dir 'adb.exe'
 }
+
+function Get-WifiAddress {
+    # The address on the interface that carries normal traffic.
+    $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+    if (-not $route) { return $null }
+    Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 |
+        Select-Object -First 1 -ExpandProperty IPAddress
+}
+
+function Get-OpenSsl {
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue
+    $found = @()
+    if ($git) {
+        $base = Split-Path -Parent (Split-Path -Parent $git.Source)
+        $found += Join-Path $base 'mingw64\bin\openssl.exe'
+        $found += Join-Path (Split-Path -Parent $base) 'mingw64\bin\openssl.exe'
+    }
+    $found += Join-Path $env:ProgramFiles 'Git\mingw64\bin\openssl.exe'
+    $found | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+# One directory per address, so moving between networks keeps earlier
+# certificates (and the phone's acceptance of them) valid.
+function Get-CertificateDirectory([string]$Address) {
+    $dir = Join-Path $env:USERPROFILE ".config\verimap\$Address"
+    $cert = Join-Path $dir 'lan.pem'
+    $key = Join-Path $dir 'lan-key.pem'
+    if ((Test-Path $cert) -and (Test-Path $key)) {
+        $loaded = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cert
+        if ($loaded.NotAfter -gt (Get-Date).AddDays(1)) { return $dir }
+    }
+    $openssl = Get-OpenSsl
+    if (-not $openssl) { Stop-WithMessage 'OpenSSL not found. Install Git for Windows, which includes it.' }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    # OpenSSL reports progress on stderr, which must not count as an error.
+    $ErrorActionPreference = 'Continue'
+    & $openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=VeriMap LAN $Address" `
+        -addext "subjectAltName=IP:$Address" -addext 'basicConstraints=critical,CA:FALSE' `
+        -addext 'extendedKeyUsage=serverAuth' -keyout $key -out $cert 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'OpenSSL could not create the certificate.' }
+    Write-Host "Created a self-signed certificate for $Address (30 days)."
+    $dir
+}
+
+function Assert-PrivateAddress([string]$Ip) {
+    if ($Ip -notmatch '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)[\d.]*$') {
+        Stop-WithMessage "No private Wi-Fi address found (got '$Ip'). Pass one: just phone-test 192.168.x.y"
+    }
+}
+
+# Windows blocks Node until its first prompt is answered, and keeps the block
+# if the prompt was missed. An answer also covers only the kind of network in
+# use then, and Windows does not ask again on the other kind. In both cases the
+# phone page never loads.
+function Assert-NodeAllowed([string]$Node, [string]$Ip) {
+    if ($Ip -eq '127.0.0.1') { return }
+    # Windows stores the path in lower case, and -Program compares exact case.
+    $rules = @(Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $Node } |
+        Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' })
+    if (-not $rules) { return } # Windows will ask.
+    $network = Get-NetIPAddress -IPAddress $Ip -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue } |
+        Select-Object -First 1 -ExpandProperty NetworkCategory
+    $category = if ("$network" -like 'Domain*') { 'Domain' } else { "$network" }
+    $here = @($rules | Where-Object { "$($_.Profile)" -eq 'Any' -or -not $category -or "$($_.Profile)" -match $category })
+    $blocked = -not $here -or ($here | Where-Object { $_.Action -eq 'Block' })
+    if ($blocked) {
+        Write-Host "Windows Firewall blocks this Node on $category networks, so a phone cannot connect. To allow it, run this" -ForegroundColor Yellow
+        Write-Host 'once in PowerShell as administrator, then start again:' -ForegroundColor Yellow
+        Write-Host "  Get-NetFirewallApplicationFilter | Where-Object Program -eq '$Node' | Get-NetFirewallRule | Set-NetFirewallRule -Action Allow -Profile Private,Public"
+        exit 1
+    }
+}

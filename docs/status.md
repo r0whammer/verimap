@@ -446,15 +446,25 @@ Phone-path tracking: #63. Simulated LiDAR
   300 matched native Rust, the state survived a 10 s screen lock, and the app
   restarted offline. **WebAssembly is off in that Vanadium until JavaScript
   JIT is allowed for the site**; the app now says so. Not checked: iOS,
-  the camera page on this phone, a Pixel 7, or newer Vanadium versions.
+  a Pixel 7, or newer Vanadium versions.
+- [Automated camera check](phone-check.md#camera-page) (#137):
+  `just phone-camera-check` runs the guided phone test without a person, with
+  the phone's real camera, sensors and screen lock and a headless Edge on the
+  computer. On 2026-12-23 (branch `test/phone-camera-137`) all 9 checks
+  passed three times in a row on the same Pixel 4a: live over Wi-Fi in about
+  2.5 s, 360×640 at 29–30 frames/s, no sensor message rejected or lost, and
+  video resumed after a 10 s screen lock. The phone lay flat, so **the
+  picture was black**, there was no GPS fix, and the walk, GPS and
+  sensor-count steps were skipped. The page came over USB, so loading it
+  over Wi-Fi is not covered.
 - [Guided phone test](phone-test.md) (#24, #31): `live.html?test=1` pairs a
   phone that then shows nine steps, decides most of them itself and uploads
   raw video, frame times, sensor messages and a report to the gitignored
   `.cache/phone-tests/`. The summary compares a measured walk with the
   experimental desktop odometry. Tested by `test-phone-test-unit.mjs` (step
   rules, uploads, storage limits, summary) and `test-phone-test.mjs`
-  (headless Chromium, synthetic camera, sensors and lock). **Not yet run on
-  a real phone**, and nothing replays the saved video yet.
+  (headless Chromium, synthetic camera, sensors and lock). On a real phone it has run only
+  by itself (above), **not yet in a person's hand**, and nothing replays the saved video yet.
   `just phone-test` (#134) starts it from Windows with a pinned Node 24.18.1
   and a certificate per Wi-Fi address. Checked on Windows 11 up to serving
   the page on the Wi-Fi address; the firewall prompt and a phone connection
