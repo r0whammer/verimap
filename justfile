@@ -1,4 +1,4 @@
-# VeriMap task runner. Run `just` to list recipes.
+# VeriMap task runner. Run `just` to list the recipes.
 # Every recipe expects the `nix develop` shell (direnv can activate it on `cd`).
 # Recipes appear as their components land; README.md lists what is not yet
 # available.
