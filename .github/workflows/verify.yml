@@ -62,13 +62,15 @@ jobs:
         run: python3 scripts/ci_test.py
       # proofs/theorems.json stands in for the compiled proofs; the `proofs`
       # job checks that it is current.
-      - name: Proof inventory, badges, and regression gate against the base
+      - name: Proof regression gate against the base
         env:
           VERIMAP_PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/proof-diff.sh
+      - name: Proof inventory and badges
+        if: success() || failure()
         run: |
           python3 scripts/proof_inventory_test.py
           scripts/check-badges.sh proofs lean
-          scripts/proof-diff.sh
 
   # Rust and web checks that need no browser.
   code:
