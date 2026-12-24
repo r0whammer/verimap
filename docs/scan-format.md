@@ -127,7 +127,10 @@ tracking was lost.
   [coordinates.md](coordinates.md) do not apply. Its limit of 100 km does, once
   the size is known.
 - Two versions of a room do **not** share axes or size. Nothing may be carried
-  over from one to the other without lining them up first.
+  over from one to the other without lining them up first. The one exception:
+  if their `splats` have the same hash, only facts such as the size or `up`
+  changed. A place in scan units is then the same in both, and notes can be
+  carried over.
 
 ## Limits
 
