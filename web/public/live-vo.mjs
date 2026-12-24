@@ -328,6 +328,42 @@ export function orientationAt(samples, tUs, { maxGapUs = 300_000, maxHoldUs = 10
   return near ? { q: near.q, held: true } : null;
 }
 
+const MOTION_GAP_US = 100_000;
+const KEEP_MOTION = 128; // about 2 s at 60 Hz
+const MAX_TURN_RAD = Math.PI / 180;
+
+/**
+ * Follows the phone's gyro. Browsers send no `orientation` while the phone
+ * is still, so the last sample holds for as long as the gyro shows that the
+ * phone has not turned since. `add` takes a `motion` message. `at` marks a
+ * phone time; `unturned` says whether two marks are joined by motion samples
+ * without a gap over 100 ms that add up to a turn of at most 1°.
+ */
+export function createTurnTracker() {
+  const kept = [];
+  let run = 0;
+  return {
+    add({ t_us: time, gyro_rps: gyro } = {}) {
+      const tUs = Number(time);
+      const last = kept.at(-1);
+      if (!Number.isSafeInteger(tUs) || tUs <= (last?.tUs ?? -1)) return;
+      if (!Array.isArray(gyro) || gyro.length !== 3 || !gyro.every(Number.isFinite)) return;
+      const joined = last && tUs - last.tUs <= MOTION_GAP_US;
+      if (!joined) run += 1;
+      const dt = joined ? (tUs - last.tUs) / 1e6 : 0;
+      const turn = gyro.map((rate, i) => (joined ? last.turn[i] : 0) + rate * dt);
+      kept.push({ tUs, run, turn });
+      if (kept.length > KEEP_MOTION) kept.shift();
+    },
+    at(tUs) {
+      const found = kept.findLast((m) => m.tUs <= tUs);
+      return found && tUs - found.tUs <= MOTION_GAP_US ? found : undefined;
+    },
+    unturned: (a, b) =>
+      !!a && a.run === b?.run && Math.hypot(...a.turn.map((v, i) => b.turn[i] - v)) <= MAX_TURN_RAD,
+  };
+}
+
 const mul = (m, [x, y, z]) => [
   m[0] * x + m[1] * y + m[2] * z,
   m[3] * x + m[4] * y + m[5] * z,

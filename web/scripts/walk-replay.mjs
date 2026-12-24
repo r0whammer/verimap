@@ -172,6 +172,7 @@ export async function replayWalk({
     endMs = latest;
     at(latest, () => {
       batch.push(text);
+      if (kind === 'motion') vo.motion(JSON.parse(text));
       if (kind !== 'visibility') return;
       flush();
       paused = state === 'paused';

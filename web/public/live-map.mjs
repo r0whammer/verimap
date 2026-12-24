@@ -810,6 +810,13 @@ export function attachLiveMap(
     }
     batch.push(data);
     if (batch.length >= POST_BATCH) flush();
+    if (vo && data.includes('"kind":"motion"')) {
+      try {
+        vo.motion(JSON.parse(data));
+      } catch {
+        // The sensor panel already counted a malformed payload.
+      }
+    }
   }
   function showIngest() {
     const ageMs = lastAnswer === undefined ? undefined : performance.now() - lastAnswer;

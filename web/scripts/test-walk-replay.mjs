@@ -133,6 +133,33 @@ const worse = await run({ vo: { maxCorners: 8 } });
 assert.ok(worse.lost > 0);
 assert.equal(moved(worse, walk.walk).meters, undefined);
 
+// A browser sends no orientation while the phone is still. The gyro shows
+// that it did not turn, so tracking continues; without a gyro it is lost.
+const quiet = walkMessages(walk).filter((text) => {
+  const { kind, t_us: tUs } = JSON.parse(text);
+  return kind !== 'orientation' || tUs < walk.still[0] + 200_000 || tUs > walk.still[1];
+});
+const gyro = Array.from({ length: 150 }, (_, i) =>
+  JSON.stringify({
+    v: 1,
+    kind: 'motion',
+    seq: '0',
+    t_us: String(walk.path[0].tUs + i * 20_000),
+    accel_mps2: null,
+    accel_incl_gravity_mps2: null,
+    gyro_rps: [0.001, 0, 0],
+    interval_ms: 20,
+  }),
+);
+const inOrder = [...quiet, ...gyro]
+  .map((text) => JSON.parse(text))
+  .sort((a, b) => a.t_us - b.t_us)
+  .map((message, i) => JSON.stringify(i ? { ...message, seq: String(i - 1) } : message));
+assert.ok((await run({}, quiet)).lost > 0);
+const held = await run({}, inOrder);
+assert.equal(held.lost, 0);
+assert.ok(moved(held, walk.still).meters < 0.03);
+
 // A screen lock interrupts tracking; nothing is measured across it.
 const pause = walk.walk[0] + 1_000_000;
 const locked = await run(

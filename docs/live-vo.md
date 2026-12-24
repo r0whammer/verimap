@@ -58,8 +58,12 @@ For each pair of consecutive frames from the [frame tap](live-frames.md)
 The phone orientation for a frame is interpolated from the map core's
 accepted `orientation` answers (`camera_xyzw`) that bracket its capture
 time. If none arrives after the capture time within 300 ms, the nearest
-sample within 100 ms is used and the pose is `limited`. Without a sample,
-the frame is reported `lost`.
+sample within 100 ms is used and the pose is `limited`.
+
+Browsers send no orientation while the phone is still. The last sample then
+stays in use for as long as the `motion` messages since it have no gap over
+100 ms and their gyro rates add up to a turn of at most 1°. Otherwise the
+frame is reported `lost`.
 
 ### Producer identity and sequence
 

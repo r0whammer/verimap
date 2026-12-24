@@ -10,6 +10,7 @@ import {
   floorPoint,
   grayFrom,
   matrixQuat,
+  createTurnTracker,
   orientationAt,
   quatMatrix,
   slerp,
@@ -63,6 +64,36 @@ assert.deepEqual(orientationAt(samples, 950_000), { q: yaw(0), held: true }, 'be
 assert.equal(orientationAt(samples, 1_500_000), null);
 assert.equal(orientationAt([], 1), null);
 assert.equal(orientationAt(samples, 2_200_000), null);
+
+// The gyro shows whether the phone turned after its last orientation.
+{
+  const track = (rate, { from = 0, to = 5000, skip = () => false } = {}, turns) => {
+    turns ??= createTurnTracker();
+    const marks = {};
+    for (let ms = from; ms <= to; ms += 20) {
+      if (!skip(ms)) turns.add({ t_us: String(ms * 1000), gyro_rps: rate(ms) });
+      marks[ms] = turns.at(ms * 1000);
+    }
+    return (a, b) => turns.unturned(marks[a], marks[b]);
+  };
+  const still = track(() => [0.001, 0, 0]);
+  assert.equal(still(100, 5000), true, 'long after the kept motion samples');
+  assert.equal(track((ms) => [0.05 * Math.sin(ms / 50), 0, 0])(100, 5000), true, 'tremor');
+  const slow = track(() => [0, 0.02, 0]);
+  assert.equal(slow(100, 900), true);
+  assert.equal(slow(100, 1100), false, 'a slow turn adds up');
+  const gap = track(() => [0, 0, 0], { skip: (ms) => ms > 1000 && ms < 1200 });
+  assert.equal(gap(100, 1000), true);
+  assert.equal(gap(100, 1300), false, 'nothing is known across a gap');
+  assert.equal(gap(100, 1180), false, 'no recent motion sample');
+  const turns = createTurnTracker();
+  assert.equal(turns.unturned(turns.at(0), turns.at(0)), false, 'no motion sensor');
+  for (const bad of [null, [0, 0], [0, NaN, 0], ['0', 0, 0]])
+    turns.add({ t_us: '10', gyro_rps: bad });
+  turns.add({ t_us: 'x', gyro_rps: [0, 0, 0] });
+  turns.add();
+  assert.equal(turns.at(10), undefined);
+}
 
 // Floor geometry: a camera 1.4 m up pitched 45° down sees the floor 1.4 m
 // ahead at the image centre; rays above the horizon margin or beyond range

@@ -640,7 +640,9 @@ Phone-path tracking: #63. Simulated LiDAR
   within the documented bound (final error ≤ 5 % of path, every pose
   ≤ 0.25 m; measured 0.4 %) in `test-live-vo-unit.mjs`, and
   `test-live-vo.mjs` (headless Chromium, real workers and WASM core) shows
-  the trail moving only while it is on. A refused or inbox-dropped loss is
+  the trail moving only while it is on. Tracking continues through a pause in
+  orientation messages while the gyro shows no turn: a real 10 s hold-still
+  replays with 1 cm of drift (#135). A refused or inbox-dropped loss is
   retried with its original timestamp; a phone pause queues resume before
   the closing loss, stamped after resume so delayed depth is not placed.
   An in-flight pose from before the pause is dropped, and the VO line

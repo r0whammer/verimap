@@ -20,7 +20,7 @@
 // than injected after that loss. The status line then shows `lost`.
 // With `holdLosses`, a page-side inject is not delivery: the map confirms
 // once the Rust inbox has queued the loss, or reports a refusal.
-import { VO_SOURCE, orientationAt } from './live-vo.mjs';
+import { VO_SOURCE, createTurnTracker, orientationAt } from './live-vo.mjs';
 
 export const VO_MAX_FPS = 5;
 export const VO_HOLD_MS = 300;
@@ -51,6 +51,7 @@ export function createVoController(options) {
     onUpdate,
   } = options;
   const samples = [];
+  const turns = createTurnTracker();
   const counts = {
     offered: 0,
     rateSkipped: 0,
@@ -313,11 +314,19 @@ export function createVoController(options) {
     update();
   }
 
+  // The last orientation before `tUs`, if the gyro shows no turn since.
+  function stillAt(tUs) {
+    const before = samples.findLast((s) => s.tUs <= tUs);
+    return before && turns.unturned(before.mark, turns.at(tUs))
+      ? { q: before.q, held: false }
+      : null;
+  }
+
   // Sends the waiting frame when the worker is free and the frame's
   // orientation is known (bracketed by samples) or can no longer improve.
   function trySend() {
     if (!pending || busy || !worker || stopping || phonePaused || owed || unconfirmed) return;
-    const found = orientationAt(samples, pending.tUs);
+    const found = orientationAt(samples, pending.tUs) ?? stillAt(pending.tUs);
     const newest = samples.at(-1)?.tUs ?? -Infinity;
     const mayImprove = newest < pending.tUs && now() - pending.at < holdMs;
     if ((!found || found.held) && mayImprove) {
@@ -352,8 +361,13 @@ export function createVoController(options) {
       if (samples.some((s) => s.tUs === tUs)) return;
       let i = samples.length;
       while (i > 0 && samples[i - 1].tUs > tUs) i--;
-      samples.splice(i, 0, { tUs, q });
+      samples.splice(i, 0, { tUs, q, mark: turns.at(tUs) });
       if (samples.length > KEEP_ORIENTATIONS) samples.splice(0, samples.length - KEEP_ORIENTATIONS);
+      trySend();
+    },
+    /** A phone `motion` message: its gyro shows whether the phone is still. */
+    motion(dto) {
+      turns.add(dto);
       trySend();
     },
     /**
