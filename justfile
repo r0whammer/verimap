@@ -268,3 +268,8 @@ live-recording:
     cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl > /dev/null
     cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl --local > /dev/null
     node web/scripts/test-live-record-unit.mjs
+
+# Time one update of the surface coverage map for typical depth image sizes
+# (crates/verimap-coverage/README.md).
+surface-coverage-bench:
+    cargo run --release --locked -p verimap-coverage --example coverage_bench
