@@ -66,7 +66,7 @@ mutations:
     python3 scripts/mutations.py
 
 # Deterministic Rust and web unit/integration tests
-test: web-install chunk-replay live-replay live-recording
+test: web-install chunk-replay live-replay live-recording test-room
     just rust-test
     cd web && pnpm run test
 
@@ -276,6 +276,12 @@ live-recording:
     cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl > /dev/null
     cargo run -q -p verimap-sim --example live_recording -- fixtures/live-recording-v1/walk.jsonl --local > /dev/null
     node web/scripts/test-live-record-unit.mjs
+
+# Render the computer-generated test room with its exact answers into
+# target/test-room/<size>. size: small (under 2 minutes) or full (for real
+# reconstructions). Options: crates/verimap-testroom/README.md
+test-room size="small" *options:
+    cargo run --locked --release -p verimap-testroom -- {{ quote(size) }} {{ quote("target/test-room/" + size) }} {{ options }}
 
 # Time one update of the surface coverage map for typical depth image sizes
 # (crates/verimap-coverage/README.md).
