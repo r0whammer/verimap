@@ -376,7 +376,8 @@ def cmd_sweep(repo: str, url: str, api=gh_api, now: datetime | None = None) -> i
         except Exception as e:  # one unreadable pull request must not stop the others
             print(f"merge-gate: #{number}: {type(e).__name__}: {str(e)!a}", file=sys.stderr)
             state, text, broken = "error", "Could not check this pull request; see the run", True
-        rows.append(f"| #{number} | `{sha[:7]}` | {state} | {text} |")
+        shown = text.replace("*", "\\*")  # patterns, not Markdown
+        rows.append(f"| #{number} | `{sha[:7]}` | {state} | {shown} |")
         if results.get(sha, ("",))[0] != "success":
             results[sha] = (state, text)
     for sha, (state, text) in results.items():
