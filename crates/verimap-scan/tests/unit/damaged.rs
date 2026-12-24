@@ -292,6 +292,17 @@ const ATTEMPTS: &[Attempt] = &[
             assert!(build.phone_splats.is_some());
         })
     }),
+    (
+        "TooLarge",
+        "\"walking-surface.ply\" is too large",
+        |devices| {
+            add(devices, |build| {
+                let surface = &build.walking_surface.as_ref().unwrap().path;
+                let file = fs::OpenOptions::new().write(true).open(surface).unwrap();
+                file.set_len(80_000_001).unwrap();
+            })
+        },
+    ),
     ("BadFact", "direction up is not usable", |devices| {
         add(devices, |build| {
             build.up.as_mut().unwrap().direction = [f64::NAN; 3];

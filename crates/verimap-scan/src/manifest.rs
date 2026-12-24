@@ -8,9 +8,9 @@ use verimap_kernel::COORD_MAX_MM;
 
 use crate::{
     FORMAT, MAJOR, MAX_FILES, MAX_RECORDINGS, MAX_TOOLS, MINOR,
-    content::most_bytes,
     error::Refusal,
     hex::{FileHash, RoomId},
+    most_bytes,
     names::{is_safe, shown},
 };
 

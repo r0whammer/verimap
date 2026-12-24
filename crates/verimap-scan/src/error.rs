@@ -1,6 +1,6 @@
 //! Why a scan was refused or could not be saved.
 
-use std::{fmt, io};
+use std::{fmt, fs::TryLockError, io};
 
 use crate::{MAJOR, names::shown};
 
@@ -202,6 +202,16 @@ impl From<Refusal> for ScanError {
     }
 }
 
+/// For the lock that a save holds.
+impl From<TryLockError> for ScanError {
+    fn from(error: TryLockError) -> Self {
+        match error {
+            TryLockError::WouldBlock => Self::Busy,
+            TryLockError::Error(error) => Self::Write(error),
+        }
+    }
+}
+
 /// What went wrong while reading the content of one file.
 #[derive(Debug)]
 pub(crate) enum Problem {
@@ -266,6 +276,14 @@ mod tests {
             assert!(error.to_string().contains(text), "{error}");
             assert_eq!(error.source().is_some(), cause);
         }
+    }
+
+    #[test]
+    fn a_lock_that_fails_is_not_a_busy_room() {
+        let busy = ScanError::from(TryLockError::WouldBlock);
+        assert!(matches!(busy, ScanError::Busy));
+        let broken = TryLockError::Error(io::ErrorKind::Unsupported.into());
+        assert!(matches!(broken.into(), ScanError::Write(_)));
     }
 
     #[test]

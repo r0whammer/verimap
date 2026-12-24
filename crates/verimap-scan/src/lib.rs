@@ -86,6 +86,17 @@ pub const MAX_TOOLS: usize = 32;
 /// The largest `scan.json`, in bytes.
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
+/// The largest accepted file, in bytes.
+fn most_bytes(kind: &Kind) -> u64 {
+    match kind {
+        // 62 values of 4 bytes for each splat, and the header.
+        Kind::Splats | Kind::PhoneSplats => MAX_SPLATS as u64 * 248 + 65_536,
+        Kind::WalkingSurface => 80_000_000,
+        Kind::CameraPath => 32 << 20,
+        Kind::Unknown(_) => 256 << 20,
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/made_up/mod.rs"]
 mod made_up;

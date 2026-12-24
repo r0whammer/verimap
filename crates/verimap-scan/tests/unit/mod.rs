@@ -284,6 +284,17 @@ fn a_lock_that_cannot_be_made_is_not_a_busy_room() {
 }
 
 #[test]
+fn a_part_that_cannot_be_read_is_not_called_missing() {
+    let devices = Devices::new();
+    let mut build = devices.build();
+    build.splats.path = PathBuf::from("no\0path");
+    let before = snapshot(&devices.phone.folder);
+    let result = devices.phone.add(&build);
+    assert!(matches!(result, Err(ScanError::Read(_))));
+    assert_eq!(snapshot(&devices.phone.folder), before);
+}
+
+#[test]
 fn a_room_needs_a_place() {
     let temp = Folder::new();
     let nowhere = temp.path().join("none").join("room");

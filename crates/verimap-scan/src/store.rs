@@ -11,13 +11,14 @@ use verimap_kernel::{Decision, Slot, next_sequence, slot_upsert};
 
 use crate::{
     FORMAT, MAJOR, MAX_MANIFEST_BYTES, MINOR, SCAN_FILE, SEAL_FILE,
-    content::{self, Measured, most_bytes},
+    content::{self, Measured},
     disk::{Disk, RealDisk},
     error::{Refusal, ScanError},
     hex::{FileHash, RoomId},
     manifest::{
         self, Checked, Contents, FileEntry, Kind, Manifest, Recording, Scale, Tool, Up, seal,
     },
+    most_bytes,
     names::shown,
     path::CameraPath,
 };
@@ -536,10 +537,8 @@ impl RoomScans {
         let file = options
             .open(self.folder.join(LOCK))
             .map_err(ScanError::Write)?;
-        match file.try_lock().map_err(io::Error::from) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(ScanError::Busy),
-            result => result.map(|()| file).map_err(ScanError::Write),
-        }
+        file.try_lock()?;
+        Ok(file)
     }
 }
 
