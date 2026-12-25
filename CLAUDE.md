@@ -66,9 +66,7 @@ Start the pull request with what a busy owner needs: the result, what was checke
 
 ## Merge
 
-**Until #146 is closed, the owner approves every merge.** Do not merge or turn on automatic merging. Repository settings always need the owner's confirmation.
-
-Once #146 is closed, an agent may merge a low-risk pull request whose issue is `agent:auto`. The `merge-gate` check decides, from labels and changed files. [docs/merging.md](docs/merging.md) has its rules and limits.
+An agent may merge a low-risk pull request whose issue is `agent:auto`. The `merge-gate` check decides, from labels and changed files. Everything else waits for the owner's label. [docs/merging.md](docs/merging.md) has the rules and limits. Repository settings always need the owner's confirmation.
 
 1. Write `Closes #N` in the description, for the one issue the pull request finishes.
 2. Wait until `summary` and `scope` pass. If `main` has since changed the same code, merge `main` into the branch and wait again.
