@@ -61,7 +61,7 @@ offline has to bring them along.
 | Recording | Method |
 | --- | --- |
 | Calm | 3 to 4 frames per second, SIFT, neighbouring frames plus places seen before, either mapper. Simple and exact |
-| Shaky | ALIKED with LightGlue at 1280 px, then try two ways and keep the one that passes the checks: accept only pairs with at least 80 shared points, or drop pairs that contradict the global mapper (`agree.py`). Always the incremental mapper |
+| Shaky | ALIKED with LightGlue at 1280 px and the incremental mapper. The result depends on chance, so start it up to three times and keep one that passes the checks. If none does, accept only pairs with at least 80 shared points |
 
 No single setting worked for both of the owner's rooms.
 
@@ -102,8 +102,8 @@ its exposure while filming.
 | Unseen frames, Spirula: PSNR / SSIM | 26.3 / 0.92 | 26.8 / 0.88 | 26.7 / 0.89 |
 
 - **Placed the same way** is the share of all frames that two good tries put in
-  the same place, within 15% of the size of the path. Room 1: pairs filtered
-  with `agree.py` against at least 80 shared points. Room 2: at least 80 shared
+  the same place, within 15% of the size of the path. Room 1: all pairs
+  against at least 80 shared points. Room 2: at least 80 shared
   points against at least 40. Both tries use ALIKED and the incremental mapper,
   so agreement does not prove that a place is right. The office tries were
   really different (SIFT with either mapper, and ALIKED with the incremental
@@ -143,7 +143,7 @@ Same frames for every row: the sharpest one from each quarter second.
 | COLMAP ALIKED, global | 94% | 10% | 52x | 83% | Wrong |
 | COLMAP ALIKED, incremental | 87% | 28% | 2.1x | 93% | First 12 s tilted by about 30° |
 | The same, at least 80 shared points | 62%, 3 pieces | 5% | 2.0x | 94% | Honest but in pieces |
-| **The same, pairs filtered with `agree.py`** | **88%** | **5%** | **2.4x** | **94%** | **Best** |
+| **The same, another run** | **88%** | **5%** | **2.4x** | **94%** | **Best, by luck** |
 
 | Room 2 (292 frames) | Placed in the largest piece | Leaning | Fastest stretch | Explained | Verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -159,6 +159,15 @@ Same frames for every row: the sharpest one from each quarter second.
   part got the wrong size.
 - *Explained*: pairs with at least 50 shared points that fit the result. The
   correct office results reach 99.5% to 100%, the wrong one 93.6%.
+
+**Corrected on 2026-12-24 (#152):** this page first said that dropping the
+pairs that contradict the global mapper (`agree.py`) gave the best result for
+room 1. The kept files show that this run used all 1,050 pairs, so the filter
+had no effect and the good result was luck. Three more runs with all pairs
+placed 154 to 156 of 178 frames, but in two of them more than a quarter of the
+frames lean. With the pairs really dropped, only 58 to 64 were placed. In room
+2 the filter did drop pairs, and the path fell into five pieces. So it helped
+in neither room.
 
 For these rooms, recognizing and matching points with ALIKED took 5 to 9
 minutes with the dense search for places seen before, the global mapper about 1
@@ -232,6 +241,10 @@ speed, which is the main cause.
 
 ## Run it
 
+`just scan` does all of this with one command and chooses the method by itself:
+[`crates/verimap-scan-build`](../crates/verimap-scan-build/README.md). The
+scripts below are for comparing tools.
+
 The scripts in [`scripts/scan-trial`](../scripts/scan-trial) need Python 3.12
 with `numpy` 2.5.5, `opencv-python-headless` 5.1.0.95 and `scikit-image`
 0.26.0. Keep videos and results in the ignored `.cache` folder.
@@ -244,13 +257,12 @@ python frames.py pick VIDEO.mp4 motion.csv frames --every 0.25 --method sharp --
 # Calm recording
 python cameras.py find colmap.exe frames work --features sift --points 8192 --size 1920 --mapper global
 
-# Shaky recording: strict pairs
-python cameras.py find colmap.exe frames work --features aliked --size 1280 --loop-every 1 \
+# Shaky recording: run it again with other numbers, and compare
+python cameras.py find colmap.exe frames work2 --features aliked --size 1280 \
+    --mapper incremental --tag=-1 -- --default_random_seed 1
+# Shaky recording: strict pairs. A new folder, because it needs more pairs
+python cameras.py find colmap.exe frames work3 --features aliked --size 1280 --loop-every 1 \
     --mapper incremental --tag=-strict -- --Mapper.min_num_matches 80
-# Shaky recording: pairs filtered with the global mapper
-python cameras.py find colmap.exe frames work2 --features aliked --size 1280 --mapper global
-python agree.py work2/database.db work2/sparse-global/0 work3/database.db
-python cameras.py find colmap.exe frames work3 --features aliked --mapper incremental
 
 python splat.py prepare colmap.exe frames work/sparse-global/0 dataset
 python splat.py train spirula.exe dataset scan --steps 30000 --splats 600000
@@ -269,7 +281,7 @@ rooms reaches the last one.
 | `frames.py` | Measures blur and movement, picks frames |
 | `cameras.py` | Runs COLMAP and checks the result |
 | `links.py` | Checks a result against the points that frames share |
-| `agree.py` | Drops pairs that contradict the global mapper |
+| `agree.py` | Drops pairs that contradict the global mapper. Helped in neither room |
 | `splat.py` | Prepares, trains and scores a scan |
 | `views.py` | Draws a scan from places the camera never was. Needs Brush `f0c682c` |
 | `truth.py` | Compares a result with measured positions |

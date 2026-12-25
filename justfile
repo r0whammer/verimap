@@ -254,3 +254,12 @@ surface-coverage-bench:
 # (docs/scan-format.md).
 scan-check-bench:
     cargo run --release --locked -p verimap-scan --example scan_check
+
+# Build a 3D scan from a phone video or a folder of pictures with the graphics
+# card of this Windows computer (crates/verimap-scan-build/README.md). Run it
+# from WSL or Git Bash, not from the Nix shell.
+[positional-arguments]
+scan recording *options:
+    @convert=cygpath; if command -v wslpath > /dev/null; then convert=wslpath; fi; \
+    recording="$("$convert" -wa "$1")"; shift; \
+    cargo.exe run --quiet --locked --release --target-dir target/windows -p verimap-scan-build -- "$recording" "$@"

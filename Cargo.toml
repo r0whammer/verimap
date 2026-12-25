@@ -11,6 +11,8 @@ members = [
     "crates/verimap-testroom",
     "crates/verimap-coverage",
     "crates/verimap-scan",
+    "crates/verimap-scan-build",
+    "crates/verimap-windows",
 ]
 
 [workspace.package]

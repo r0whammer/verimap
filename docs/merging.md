@@ -3,9 +3,7 @@
 Changes reach `main` through pull requests that pass three checks: `summary`
 and `scope` ([checks in CI](ci.md)), and `merge-gate`. The last one answers
 one question: may this be merged? The steps for agents are in
-[`CLAUDE.md`](../CLAUDE.md#merge). Until
-[#146](https://github.com/r0whammer/verimap/issues/146) is closed, the owner
-approves every merge.
+[`CLAUDE.md`](../CLAUDE.md#merge).
 
 ## What the gate allows
 
