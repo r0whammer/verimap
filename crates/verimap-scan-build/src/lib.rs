@@ -4,7 +4,6 @@
 //! This crate fetches them, runs them within limits, checks what they write
 //! and explains what went wrong. The README lists the files of a build.
 
-mod build;
 mod cameras;
 pub mod cli;
 mod files;
@@ -12,6 +11,7 @@ mod model;
 mod path;
 mod picture;
 mod pictures;
+mod pipeline;
 mod problem;
 mod report;
 mod run;

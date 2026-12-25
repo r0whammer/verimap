@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
-use crate::build::Machine;
 use crate::files;
 use crate::model::Lens;
 use crate::model::tests::{LENS, write_model};
 use crate::path::tests::Walk;
+use crate::pipeline::Machine;
 use crate::run::{Limits, Watch};
 use crate::scan::tests::ply;
 use crate::tools::{Pack, pinned};

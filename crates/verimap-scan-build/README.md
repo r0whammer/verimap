@@ -111,7 +111,7 @@ pages, and are not part of this repository. `report.json` lists them.
 
 ## Code
 
-`build.rs` runs the steps. `tools.rs` pins and fetches the tools, `run.rs`
+`pipeline.rs` runs the steps. `tools.rs` pins and fetches the tools, `run.rs`
 starts them, and `stage.rs` keeps finished steps. `pictures.rs`, `cameras.rs`
 and `scan.rs` are the steps, `path.rs` holds the checks and `problem.rs` the
 messages. The tests use stand-ins for all tools (`tests/support`) and need no

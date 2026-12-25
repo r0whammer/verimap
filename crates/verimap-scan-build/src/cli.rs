@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use crate::build::{Machine, Options, build};
+use crate::pipeline::{Machine, Options, build};
 use crate::problem::Problem;
 use crate::report::Settings;
 
