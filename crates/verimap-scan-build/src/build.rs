@@ -267,14 +267,25 @@ fn already_built(out: &Path, made_from: &str) -> Result<bool, Problem> {
     )))
 }
 
+/// Holds a build folder until it goes away.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is not enough on Linux while a tool that is just
+        // starting still has a copy of it. If this fails, closing does it.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Makes the work folder and holds it until the result is dropped.
-fn lock(out: &Path, work: &Path) -> Result<File, Problem> {
+fn lock(out: &Path, work: &Path) -> Result<Lock, Problem> {
     fs::create_dir_all(work).map_err(at(work))?;
     let path = work.join("lock");
-    let lock = File::create(&path).map_err(at(&path))?;
+    let file = File::create(&path).map_err(at(&path))?;
     let busy = |_| Problem::Busy(out.into());
-    lock.try_lock().map_err(busy)?;
-    Ok(lock)
+    file.try_lock().map_err(busy)?;
+    Ok(Lock(file))
 }
 
 fn recording(kind: &'static str, sha256: String, bytes: u64, pictures: &Pictures) -> Recording {
