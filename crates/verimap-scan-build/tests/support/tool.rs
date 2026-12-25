@@ -15,6 +15,8 @@
 //! Relative FROM and FILE start at the plan's folder, TO at the current one.
 //! Every start is noted in `calls.txt` next to the plan. A file `.plan` with
 //! only `at FOLDER` means that the plan is in that folder instead.
+//!
+//! With `--copy-me-to FILE` it copies itself and does nothing else.
 
 use std::io::Write;
 use std::path::Path;
@@ -39,6 +41,12 @@ fn main() {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    if let [first, to] = &args[..]
+        && first == "--copy-me-to"
+    {
+        fs::copy(&me, to).unwrap();
+        return;
+    }
     let tool = me.file_stem().unwrap().to_string_lossy();
     let plan_name = format!("{tool}.plan");
     let near = fs::read_to_string(me.with_file_name(&plan_name)).unwrap_or_default();

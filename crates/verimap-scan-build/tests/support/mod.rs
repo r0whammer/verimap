@@ -47,7 +47,14 @@ impl Temp {
     pub fn tool(&self, inside: &str, plan: &str) -> PathBuf {
         let path = self.path(inside).with_extension(env::consts::EXE_EXTENSION);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(stand_in(), &path).unwrap();
+        // Another test may start a program at any moment. On Linux that would
+        // hold a program this process is writing, and it could not be started.
+        // So the stand-in copies itself.
+        let copy = Command::new(stand_in())
+            .arg("--copy-me-to")
+            .arg(&path)
+            .status();
+        assert!(copy.unwrap().success());
         self.write(&format!("{inside}.plan"), plan);
         path
     }
